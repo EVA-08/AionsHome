@@ -20,6 +20,9 @@ class _FakeCursor:
     async def fetchone(self):
         return None
 
+    async def fetchall(self):
+        return []
+
 
 class _RecordingDb:
     def __init__(self):

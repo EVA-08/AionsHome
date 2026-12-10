@@ -36,4 +36,5 @@ async def simulate_outside():
     print("   试着问: 附近有什么好吃的？")
     print("   测试完后运行: python test_simulate_home.py 恢复")
 
-asyncio.run(simulate_outside())
+if __name__ == "__main__":
+    asyncio.run(simulate_outside())
