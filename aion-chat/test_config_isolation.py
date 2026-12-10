@@ -17,6 +17,7 @@ import database
 
 
 LIVE_DATA_DIR = (Path(config.__file__).resolve().parent / "data").resolve()
+SESSION_DATA_DIR = Path(os.environ["AIONSHOME_DATA_DIR"]).resolve()
 
 
 def _file_state(path: Path):
@@ -113,3 +114,20 @@ def test_upload_probe_lands_only_in_the_temp_data_dir():
     assert probe.resolve().is_relative_to(Path(config.DATA_DIR).resolve())
     after = sorted(path.name for path in live_uploads.iterdir()) if live_uploads.exists() else []
     assert after == before
+
+
+def test_isolated_data_dir_fixture_rebinds_all_data_paths(isolated_data_dir):
+    root = Path(isolated_data_dir).resolve()
+
+    assert root != SESSION_DATA_DIR
+    assert Path(config.DATA_DIR).resolve() == root
+    assert Path(os.environ["AIONSHOME_DATA_DIR"]).resolve() == root
+    for name in config.DATA_PATH_NAMES:
+        assert Path(getattr(config, name)).resolve().is_relative_to(root)
+
+    config.save_settings({"gemini_key": "per-test"})
+    assert (root / "settings.json").is_file()
+
+    assert Path(database.DB_PATH).resolve() == root / "chat.db"
+    asyncio.run(database.init_db())
+    assert (root / "chat.db").is_file()
