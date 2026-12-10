@@ -6,8 +6,11 @@ import threading
 from functools import wraps
 from pathlib import Path
 
+from config import DATA_DIR
+
+# The play pool is an immutable checked-in content asset; runtime state is user data.
 _POOL_PATH = Path(__file__).resolve().parent / "data" / "intimacy_play_pool.json"
-_STATE_PATH = Path(__file__).resolve().parent / "data" / "intimacy_state.json"
+_STATE_PATH = DATA_DIR / "intimacy_state.json"
 _LOCK = threading.RLock()
 _ENABLED: set[str] = set()
 _SESSIONS: dict[str, dict] = {}

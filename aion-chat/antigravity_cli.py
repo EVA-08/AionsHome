@@ -15,11 +15,12 @@ import time
 from pathlib import Path
 
 from antigravity_image_hook import is_allowed_attachment_read
+from config import DATA_DIR
 
 
 AGENT_NAME = 'home-companion'
 VISION_AGENT_NAME = 'home-companion-vision'
-CHAT_WORKSPACE = Path(__file__).parent / 'data' / 'antigravity-login'
+CHAT_WORKSPACE = DATA_DIR / 'antigravity-login'
 PROFILE_SOURCE = Path(__file__).parent / 'prompts' / 'antigravity_companion.md'
 VISION_PROFILE_SOURCE = PROFILE_SOURCE.with_name('antigravity_companion_vision.md')
 CLI_SETTINGS = Path.home() / '.gemini' / 'antigravity-cli' / 'settings.json'

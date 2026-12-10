@@ -5,6 +5,7 @@ session-scoped temporary directory before any project module is imported.
 """
 
 import asyncio
+import importlib
 import json
 import os
 import sqlite3
@@ -131,3 +132,27 @@ def test_isolated_data_dir_fixture_rebinds_all_data_paths(isolated_data_dir):
     assert Path(database.DB_PATH).resolve() == root / "chat.db"
     asyncio.run(database.init_db())
     assert (root / "chat.db").is_file()
+
+
+@pytest.mark.parametrize(
+    ("module_name", "attribute"),
+    [
+        ("antigravity_cli", "CHAT_WORKSPACE"),
+        ("grok_cli", "CHAT_WORKSPACE"),
+        ("grok_image_gen", "IMAGE_WORKSPACE"),
+        ("home_assistant_events", "HA_CONFIG_PATH"),
+        ("home_assistant_events", "EVENT_CONFIG_PATH"),
+        ("home_assistant_events", "EVENT_LOG_PATH"),
+        ("mcp_servers.home_assistant_server", "CONFIG_PATH"),
+        ("mcp_servers.home_assistant_server", "ALIASES_PATH"),
+        ("routes.homecoming", "RETURN_QUARANTINE_ROOT"),
+        ("qq_social.worker", "DIRECTORY"),
+        ("intimacy_skill", "_STATE_PATH"),
+    ],
+)
+def test_module_level_data_paths_follow_the_temp_root(module_name, attribute):
+    module = importlib.import_module(module_name)
+    path = Path(getattr(module, attribute)).resolve()
+
+    assert path.is_relative_to(Path(config.DATA_DIR).resolve())
+    assert not path.is_relative_to(LIVE_DATA_DIR)

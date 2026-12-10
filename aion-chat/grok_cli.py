@@ -9,8 +9,9 @@ import subprocess
 import tempfile
 
 from generation_control import own_process, terminate_process_tree
+from config import DATA_DIR
 
-CHAT_WORKSPACE = Path(__file__).parent / 'data' / 'grok-chat'
+CHAT_WORKSPACE = DATA_DIR / 'grok-chat'
 CHAT_INSTRUCTIONS = '根据输入中的角色设定、记忆和对话继续回复，直接输出面向用户的正文。'
 _requests = asyncio.Semaphore(2)
 

@@ -1207,7 +1207,7 @@ async def call_gemini_cli(messages: list, model: str, meta: dict | None = None,
         debug_log = None
         if os.environ.get("GEMINI_CLI_DEBUG") == "1":
             from datetime import datetime
-            log_dir = Path(__file__).parent / "data" / "cli_debug"
+            log_dir = DATA_DIR / "cli_debug"
             log_dir.mkdir(parents=True, exist_ok=True)
             ts = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
             debug_log = log_dir / f"gemini_{ts}.log"
