@@ -8,8 +8,74 @@ from pathlib import Path
 # ── 路径 ─────────────────────────────────────────
 BASE_DIR = Path(__file__).parent
 PUBLIC_DIR = BASE_DIR.parent / "public"
-DATA_DIR = BASE_DIR / "data"
-DATA_DIR.mkdir(exist_ok=True)
+
+# The checked-in production data directory. Tests must never touch it.
+LIVE_DATA_DIR = BASE_DIR / "data"
+
+# Every runtime data path derives from DATA_DIR. AIONSHOME_DATA_DIR is a
+# transitional seam read at import time, before any path is created, so tests
+# can redirect settings/DB/uploads/caches in one place.
+_DATA_DIR_ENV = "AIONSHOME_DATA_DIR"
+
+# Directory-valued paths; parents are created before children.
+_DATA_DIR_NAMES = (
+    "DATA_DIR",
+    "UPLOADS_DIR",
+    "IMAGE_ANCHORS_DIR",
+    "ALBUM_DIR",
+    "ALBUM_IMAGES_DIR",
+    "IMAGE_STUDIO_DIR",
+    "SONGS_DIR",
+    "CHATS_DIR",
+    "SCREENSHOTS_DIR",
+    "MONITOR_LOGS_DIR",
+    "TTS_CACHE_DIR",
+    "EXPRESSIVE_VOICE_DIR",
+    "THEATER_TTS_CACHE_DIR",
+    "DIARY_TTS_CACHE_DIR",
+)
+
+# File-valued paths, relative to the data root.
+_DATA_FILE_PATHS = {
+    "DB_PATH": "chat.db",
+    "SETTINGS_PATH": "settings.json",
+    "WORLDBOOK_PATH": "worldbook.json",
+    "CHAT_STATUS_PATH": "chat_status.json",
+    "CAM_CONFIG_PATH": "cam_config.json",
+    "DIGEST_ANCHOR_PATH": "digest_anchor.json",
+    "DEFAULT_ROUTINE_PATH": "default_routine.json",
+    "INDEX_PATH": "chats/_index.json",
+    "ANTIGRAVITY_MODELS_PATH": "antigravity_models.json",
+}
+
+DATA_PATH_NAMES = _DATA_DIR_NAMES + tuple(_DATA_FILE_PATHS)
+
+
+def data_paths_for(root: Path) -> dict[str, Path]:
+    """Return every runtime data path derived from ``root``.
+
+    The test per-directory fixture reuses this so it cannot drift from the
+    import-time derivation.
+    """
+    root = Path(root)
+    paths = {
+        "DATA_DIR": root,
+        "UPLOADS_DIR": root / "uploads",
+        "IMAGE_ANCHORS_DIR": root / "image_anchors",
+        "ALBUM_DIR": root / "album",
+        "ALBUM_IMAGES_DIR": root / "album" / "images",
+        "IMAGE_STUDIO_DIR": root / "image_studio",
+        "SONGS_DIR": root / "songs",
+        "CHATS_DIR": root / "chats",
+        "SCREENSHOTS_DIR": root / "screenshots",
+        "MONITOR_LOGS_DIR": root / "monitor_logs",
+        "TTS_CACHE_DIR": root / "tts_cache",
+        "EXPRESSIVE_VOICE_DIR": root / "voice_keepsakes",
+        "THEATER_TTS_CACHE_DIR": root / "theater_tts_cache",
+        "DIARY_TTS_CACHE_DIR": root / "diary_tts_cache",
+    }
+    paths.update({name: root / relative for name, relative in _DATA_FILE_PATHS.items()})
+    return paths
 
 
 def _is_test_process() -> bool:
@@ -23,50 +89,33 @@ def _is_test_process() -> bool:
     )
 
 
-if _is_test_process():
-    _TEST_DB_DIR = Path(tempfile.mkdtemp(prefix=f"aionshome-tests-{os.getpid()}-"))
-    atexit.register(shutil.rmtree, _TEST_DB_DIR, ignore_errors=True)
-    DB_PATH = _TEST_DB_DIR / "chat.db"
-else:
-    DB_PATH = DATA_DIR / "chat.db"
-UPLOADS_DIR = DATA_DIR / "uploads"
-UPLOADS_DIR.mkdir(exist_ok=True)
-IMAGE_ANCHORS_DIR = DATA_DIR / "image_anchors"
-IMAGE_ANCHORS_DIR.mkdir(exist_ok=True)
-ALBUM_DIR = DATA_DIR / "album"
-ALBUM_IMAGES_DIR = ALBUM_DIR / "images"
-ALBUM_IMAGES_DIR.mkdir(parents=True, exist_ok=True)
-IMAGE_STUDIO_DIR = (_TEST_DB_DIR if _is_test_process() else DATA_DIR) / "image_studio"
-IMAGE_STUDIO_DIR.mkdir(parents=True, exist_ok=True)
-SONGS_DIR = DATA_DIR / "songs"
-SONGS_DIR.mkdir(exist_ok=True)
+def _resolve_data_root() -> tuple[Path, bool]:
+    """Return ``(data_root, owned)``.
+
+    ``owned`` means this process created the directory and may delete it on
+    exit. A caller-supplied AIONSHOME_DATA_DIR is never deleted: it may point
+    at real user data.
+    """
+    override = os.environ.get(_DATA_DIR_ENV, "").strip()
+    if override:
+        return Path(override).expanduser(), False
+    if _is_test_process():
+        return Path(tempfile.mkdtemp(prefix=f"aionshome-tests-{os.getpid()}-")), True
+    return LIVE_DATA_DIR, False
+
+
+_data_root, _OWNS_DATA_DIR = _resolve_data_root()
+globals().update(data_paths_for(_data_root))
+for _path_name in _DATA_DIR_NAMES:
+    globals()[_path_name].mkdir(parents=True, exist_ok=True)
+if _OWNS_DATA_DIR:
+    atexit.register(shutil.rmtree, _data_root, ignore_errors=True)
+
 CODEX_UPLOADS_DIR = BASE_DIR.parent / "Connor-Codex" / "uploads"
 CODEX_UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-CHATS_DIR = DATA_DIR / "chats"
-CHATS_DIR.mkdir(exist_ok=True)
-SCREENSHOTS_DIR = DATA_DIR / "screenshots"
-SCREENSHOTS_DIR.mkdir(exist_ok=True)
-MONITOR_LOGS_DIR = DATA_DIR / "monitor_logs"
-MONITOR_LOGS_DIR.mkdir(exist_ok=True)
-TTS_CACHE_DIR = DATA_DIR / "tts_cache"
-TTS_CACHE_DIR.mkdir(exist_ok=True)
 TTS_CACHE_MAX_BYTES = 500 * 1024 * 1024
 # Directed speech is a keepsake, not an evictable playback cache.
-EXPRESSIVE_VOICE_DIR = DATA_DIR / "voice_keepsakes"
-EXPRESSIVE_VOICE_DIR.mkdir(exist_ok=True)
-THEATER_TTS_CACHE_DIR = DATA_DIR / "theater_tts_cache"
-THEATER_TTS_CACHE_DIR.mkdir(exist_ok=True)
 THEATER_TTS_SEGMENT_DELETE_DELAY_SECONDS = 2 * 60 * 60
-DIARY_TTS_CACHE_DIR = DATA_DIR / "diary_tts_cache"
-DIARY_TTS_CACHE_DIR.mkdir(exist_ok=True)
-
-SETTINGS_PATH = DATA_DIR / "settings.json"
-WORLDBOOK_PATH = DATA_DIR / "worldbook.json"
-CHAT_STATUS_PATH = DATA_DIR / "chat_status.json"
-CAM_CONFIG_PATH = DATA_DIR / "cam_config.json"
-DIGEST_ANCHOR_PATH = DATA_DIR / "digest_anchor.json"
-DEFAULT_ROUTINE_PATH = (_TEST_DB_DIR if _is_test_process() else DATA_DIR) / "default_routine.json"
-INDEX_PATH = CHATS_DIR / "_index.json"
 
 # ── Settings ─────────────────────────────────────
 RETIRED_FLOWAI_MODELS = ('jimeng_imgref_v4.5', 'seedream_5_0_flash', 'grok_imagine_image_2_0')
@@ -276,7 +325,6 @@ CUSTOM_REASONING_EFFORTS = {"low", "high", "max"}
 MODEL_TRANSPORT_MODES = {"legacy", "safe_live"}
 DEPRECATED_MODEL_PROVIDERS = {"gemini_cli"}
 DEPRECATED_MODEL_KEYS = {"CLI-3.1pro", "AGY-3.1pro"}
-ANTIGRAVITY_MODELS_PATH = DATA_DIR / "antigravity_models.json"
 
 # AGY 只走 ACP 线路。开关：只展示列出的官方 slug，修改后重启服务器、刷新页面。
 # antigravity_models.json 是自动生成的缓存，不要在那里修改开关。
