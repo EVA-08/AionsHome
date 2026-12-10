@@ -27,11 +27,11 @@ class MemoryEvidenceTests(unittest.IsolatedAsyncioTestCase):
                     keywords TEXT DEFAULT '', importance REAL DEFAULT 0.5, embedding BLOB,
                     evidence_summary TEXT DEFAULT '', archive_state TEXT DEFAULT 'active',
                     compression_batch_id TEXT DEFAULT '', source_memory_ids TEXT)''')
-            await db.execute('CREATE TABLE messages (id TEXT, conv_id TEXT, role TEXT, content TEXT, created_at REAL)')
+            await db.execute('CREATE TABLE messages (id TEXT, conv_id TEXT, role TEXT, content TEXT, reasoning_content TEXT, created_at REAL)')
             await db.execute('CREATE TABLE chatroom_rooms (id TEXT, type TEXT)')
             await db.execute('CREATE TABLE chatroom_messages (id TEXT, room_id TEXT, sender TEXT, content TEXT, created_at REAL)')
             await db.executemany('INSERT INTO chatroom_rooms VALUES (?,?)', [('group','group'), ('private','connor_1v1')])
-            await db.executemany('INSERT INTO messages VALUES (?,?,?,?,?)', [
+            await db.executemany('INSERT INTO messages (id, conv_id, role, content, created_at) VALUES (?,?,?,?,?)', [
                 ('a','one','user','那家店叫星河面馆',100), ('b','one','assistant','就在车站旁边',101),
                 ('other','two','user','不应展开别的窗口',101)])
             await db.executemany('INSERT INTO chatroom_messages VALUES (?,?,?,?,?)', [
