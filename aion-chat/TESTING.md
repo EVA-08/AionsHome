@@ -91,7 +91,8 @@ not requires_cli and not requires_network and not requires_playwright and not sl
   ```
 
 - 已知挂起用例：`test_idle_autonomy_friend_visit.py::test_activity_timeline_builds_safe_autonomous_visit_cards`
-  会启动一个永不退出的 `node -e` 子进程（页面顶层 `setInterval` 未被测试桩覆盖）。
-  处置优先级：先在测试桩里覆盖 `setInterval`（#16）；在彻底修复前，若它仍会挂起，
-  给它打 `slow` mark，并在两个 `check` 脚本中同时 `--deselect` 该完整 node id，
-  在 PR 描述里写明原因，不得让它悄悄回到默认套件。OS 级超时是最后防线。
+  曾因页面顶层 `setInterval` 未被测试桩覆盖，启动一个永不退出的 `node -e` 子进程；
+  现在测试桩已覆盖 `setInterval`，该用例可在 1 秒内结束。后续若再出现挂起用例：
+  优先修测试桩；无法及时修复时给它打 `slow` mark，并在两个 `check` 脚本中同时
+  `--deselect` 该完整 node id，在 PR 描述里写明原因，不得让它悄悄回到默认套件。
+  OS 级超时始终是最后防线。
