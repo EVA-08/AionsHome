@@ -4,15 +4,23 @@ These tests must pass because ``conftest.py`` points ``AIONSHOME_DATA_DIR`` at a
 session-scoped temporary directory before any project module is imported.
 """
 
+import asyncio
+import json
 import os
+import sqlite3
 from pathlib import Path
 
 import pytest
 
 import config
+import database
 
 
 LIVE_DATA_DIR = (Path(config.__file__).resolve().parent / "data").resolve()
+
+
+def _file_state(path: Path):
+    return (path.stat().st_mtime_ns, path.stat().st_size) if path.exists() else None
 
 
 def test_data_dir_comes_from_environment_and_not_live_data():
@@ -60,3 +68,48 @@ def test_every_derived_path_lives_under_the_data_dir(attribute, relative):
 
 def test_test_database_directory_keeps_the_isolation_prefix():
     assert "aionshome-tests-" in str(config.DB_PATH.parent).lower()
+
+
+def test_settings_write_lands_only_in_the_temp_data_dir():
+    live_settings = LIVE_DATA_DIR / "settings.json"
+    before = _file_state(live_settings)
+
+    config.save_settings({"gemini_key": "isolation-probe"})
+
+    assert Path(config.SETTINGS_PATH).resolve() == (
+        Path(config.DATA_DIR) / "settings.json"
+    ).resolve()
+    written = json.loads(Path(config.SETTINGS_PATH).read_text(encoding="utf-8"))
+    assert written["gemini_key"] == "isolation-probe"
+    assert _file_state(live_settings) == before
+
+
+def test_database_init_creates_only_the_temp_database():
+    live_db = LIVE_DATA_DIR / "chat.db"
+    before = _file_state(live_db)
+
+    asyncio.run(database.init_db())
+
+    assert Path(database.DB_PATH).resolve() == Path(config.DB_PATH).resolve()
+    assert Path(config.DB_PATH).is_file()
+    with sqlite3.connect(config.DB_PATH) as connection:
+        tables = {
+            row[0]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+    assert {"conversations", "messages"} <= tables
+    assert _file_state(live_db) == before
+
+
+def test_upload_probe_lands_only_in_the_temp_data_dir():
+    live_uploads = LIVE_DATA_DIR / "uploads"
+    before = sorted(path.name for path in live_uploads.iterdir()) if live_uploads.exists() else []
+
+    probe = Path(config.UPLOADS_DIR) / "isolation-probe.txt"
+    probe.write_text("probe", encoding="utf-8")
+
+    assert probe.resolve().is_relative_to(Path(config.DATA_DIR).resolve())
+    after = sorted(path.name for path in live_uploads.iterdir()) if live_uploads.exists() else []
+    assert after == before
