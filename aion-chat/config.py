@@ -337,12 +337,15 @@ def apply_settings(
         legacy_settings_path=SETTINGS_PATH,
     )
     _STORE_STATE = state
-    # Update (do not clear) the compatibility view: expand-phase readers may
-    # still hold keys the new store has not mapped yet.
+    # Refresh mapped keys instead of only updating: a value that returns to
+    # its code default disappears from the overrides and must not stay stale
+    # in the compatibility view (for example image_gen_provider -> existing).
+    # Unknown legacy keys are preserved through ``passthrough``.
+    for key in config_store.SUPPORTED_CONFIG_KEYS:
+        SETTINGS.pop(key, None)
+    for name in config_store.TOP_LEVEL_SECRET_NAMES:
+        SETTINGS.pop(name, None)
     SETTINGS.update(state.to_flat_settings())
-    # ``update`` cannot remove keys, so explicitly dropped top-level secrets
-    # would otherwise stay readable through the legacy ``SETTINGS`` fallback
-    # in ``get_secret``. Nested clears are covered by the hydrated flat lists.
     for name in clear_secrets or ():
         SETTINGS.pop(name, None)
     return state
@@ -638,8 +641,15 @@ def _clean_text(value) -> str:
     return str(value or "").strip()
 
 
-def normalize_custom_model_routes(value) -> list[dict]:
-    """把设置页保存的自定义 OpenAI 兼容线路清洗成稳定结构。"""
+def normalize_custom_model_routes(value, *, hydrate_keys: bool = True) -> list[dict]:
+    """把设置页保存的自定义 OpenAI 兼容线路清洗成稳定结构。
+
+    Runtime refreshes (the default) resolve each route's API key through
+    :func:`get_secret` by stable route id; the flat/nested snapshot's
+    ``api_key`` is never trusted. The settings write path passes
+    ``hydrate_keys=False`` because its submitted items already carry the
+    validated (possibly brand-new) key.
+    """
     if not isinstance(value, list):
         return []
     routes: list[dict] = []
@@ -649,7 +659,6 @@ def normalize_custom_model_routes(value) -> list[dict]:
         if not isinstance(item, dict):
             continue
         base_url = _clean_text(item.get("base_url")).rstrip("/")
-        api_key = _clean_text(item.get("api_key"))
         raw_models = item.get("models")
         if not base_url or not isinstance(raw_models, list):
             continue
@@ -658,6 +667,10 @@ def normalize_custom_model_routes(value) -> list[dict]:
         while route_id in seen_route_ids:
             route_id = f"{route_id}_{idx}"
         seen_route_ids.add(route_id)
+        if hydrate_keys:
+            api_key = get_secret(f"custom_model_routes.{route_id}.api_key")
+        else:
+            api_key = _clean_text(item.get("api_key"))
         route_name = _clean_text(item.get("name")) or f"自定义线路 {idx}"
         models: list[dict] = []
         for raw_model in raw_models:

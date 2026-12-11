@@ -390,9 +390,6 @@ class ModelsConfig(_StrictModel):
     image_active_preset_id: str = ""
     image_provider: str = "existing"
     flowai_image_model: str = DEFAULT_FLOWAI_IMAGE_MODEL
-    # Legacy image fields stay until T5 deletes them.
-    image_base_url: str = ""
-    image_model: str = ""
     sentinel: SentinelConfig = Field(default_factory=SentinelConfig)
     embedding: EmbeddingConfig = Field(default_factory=EmbeddingConfig)
     vertex_credentials_path: str = Field(default_factory=_default_vertex_credentials_path)
@@ -434,7 +431,6 @@ _TOP_LEVEL_SECRET_NAMES: tuple[str, ...] = (
     "embedding_api_key",
     "asr_api_key",
     "luckin_mcp_token",
-    "image_gen_api_key",
     "openrouter_key",
     "wechat_bridge_webhook_token",
     "wechat_bridge_inbound_token",
@@ -652,8 +648,6 @@ _FLAT_CONFIG_PATHS: dict[str, tuple[str, ...]] = {
     "wechat_bridge_last_send": ("integrations", "wechat", "last_send"),
     "image_gen_provider": ("models", "image_provider"),
     "flowai_image_model": ("models", "flowai_image_model"),
-    "image_gen_base_url": ("models", "image_base_url"),
-    "image_gen_model": ("models", "image_model"),
     "image_gen_active_preset_id": ("models", "image_active_preset_id"),
     "sentinel_route": ("models", "sentinel", "route"),
     "sentinel_base_url": ("models", "sentinel", "base_url"),
@@ -873,6 +867,35 @@ def _read_json_file(path: Path) -> Any:
         raise ConfigValidationError(
             f"{path.name}: 无法读取或解析 JSON（{exc}）"
         ) from None
+
+
+_LEGACY_MODEL_FIELDS = ("image_base_url", "image_model")
+_LEGACY_IMAGE_SECRET_NAMES = ("image_gen_api_key",)
+
+
+def _scrub_legacy_image_fields(
+    raw_config: Mapping[str, Any] | None,
+    raw_secrets: Mapping[str, Any] | None,
+) -> None:
+    """Remove fields retired in #41 before validation (extra="forbid").
+
+    Stored files written by an older build (or a shadow write) may still carry
+    the legacy image triple. They are dropped on load so the next write stores
+    only the preset path, and the unknown-field contract stays strict for new
+    input.
+    """
+    if isinstance(raw_config, dict):
+        models = raw_config.get("models")
+        if isinstance(models, dict):
+            for key in _LEGACY_MODEL_FIELDS:
+                if models.pop(key, None) is not None:
+                    logger.warning("config.json: 已移除废弃字段 models.%s", key)
+    if isinstance(raw_secrets, dict):
+        secrets = raw_secrets.get("secrets")
+        if isinstance(secrets, dict):
+            for name in _LEGACY_IMAGE_SECRET_NAMES:
+                if secrets.pop(name, None) is not None:
+                    logger.warning("secrets.json: 已移除废弃密钥 %s", name)
 
 
 def _validate_config_file(raw: Mapping[str, Any]) -> ConfigFileModel:
@@ -1312,12 +1335,17 @@ def _load_state_unlocked(
             raw_config = loaded
         else:
             raw_config = {"schema_version": SCHEMA_VERSION}
-        config_model = _validate_config_file(raw_config)
 
+        loaded_secrets: Mapping[str, Any] | None = None
         if secrets_path.exists():
             loaded_secrets = _read_json_file(secrets_path)
             if not isinstance(loaded_secrets, dict):
                 raise ConfigValidationError("secrets.json: 顶层必须是 JSON 对象")
+
+        _scrub_legacy_image_fields(raw_config, loaded_secrets)
+        config_model = _validate_config_file(raw_config)
+
+        if loaded_secrets is not None:
             secret_model = _validate_secret_file(loaded_secrets)
         else:
             secret_model = _validate_secret_file(
@@ -1447,6 +1475,7 @@ def _existing_file_secrets(root: Path) -> dict[str, str]:
     raw = _read_json_file(path)
     if not isinstance(raw, dict):
         raise ConfigValidationError("secrets.json: 顶层必须是 JSON 对象")
+    _scrub_legacy_image_fields(None, raw)
     return _plain_secrets(_validate_secret_file(raw))
 
 

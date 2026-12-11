@@ -168,9 +168,14 @@ def test_main_path_smoke(smoke_app, smoke_settings, smoke_fake_providers):
     assert body["siliconflow_key_masked"] == "****"
     # Exactly 8 characters must also collapse to the fixed mask, never echo.
     assert body["tavily_api_key_masked"] == "****"
-    _assert_mask_covers(
-        body["image_gen_api_key_masked"], image_secret, "image_gen_api_key_masked"
-    )
+    # The retired legacy triple must not reappear, masked or raw.
+    for legacy_field in (
+        "image_gen_base_url",
+        "image_gen_api_key",
+        "image_gen_model",
+        "image_gen_api_key_masked",
+    ):
+        assert legacy_field not in body
 
     preset = body["image_gen_api_presets"][0]
     assert "api_key" not in preset
