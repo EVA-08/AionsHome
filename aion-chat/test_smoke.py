@@ -1,0 +1,143 @@
+"""End-to-end main-path smoke (#19) at the FastAPI HTTP boundary.
+
+The app is served by a plain ``TestClient`` (never used as a context manager),
+so the lifespan that starts cameras/schedules/QQ/funds does not run. The
+``smoke_app`` fixture initializes the schema explicitly, and the
+``smoke_fake_providers`` fixture replaces every external provider entry point.
+
+Runs only with ``pytest -m smoke``; the default selection excludes it.
+
+Masking of the seeded settings secrets is ticket #20's job. This file leaves
+the seeded values reachable through the ``smoke_settings`` fixture and only
+checks that the settings endpoint is usable.
+"""
+
+import asyncio
+import json
+
+import pytest
+
+pytestmark = pytest.mark.smoke
+
+
+def _sse_events(raw: str) -> list[dict]:
+    """Parse the server-sent events out of a fully buffered stream body."""
+    events = []
+    for block in raw.split("\n\n"):
+        block = block.strip()
+        if not block or block.startswith(":"):
+            continue
+        for line in block.splitlines():
+            if not line.startswith("data:"):
+                continue
+            payload = line[len("data:"):].strip()
+            if payload:
+                events.append(json.loads(payload))
+    return events
+
+
+async def _fetchall(query: str, params: tuple = ()):
+    import database
+
+    async with database.get_db() as db:
+        cur = await db.execute(query, params)
+        return await cur.fetchall()
+
+
+async def _fetchone(query: str, params: tuple = ()):
+    import aiosqlite
+    import database
+
+    async with database.get_db() as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute(query, params)
+        return await cur.fetchone()
+
+
+def test_main_path_smoke(smoke_app, smoke_settings, smoke_fake_providers):
+    client = smoke_app
+    fakes = smoke_fake_providers
+
+    # 1. A private streamed reply at the real HTTP boundary. ``fast_mode``
+    #    skips RAG/sentinel/embedding calls, and plain text skips link previews.
+    conversation = client.post("/api/conversations", json={"title": "smoke"})
+    assert conversation.status_code == 200
+    conv_id = conversation.json()["id"]
+
+    stream = client.post(
+        f"/api/conversations/{conv_id}/send",
+        json={"content": "冒烟测试消息", "fast_mode": True},
+    )
+    assert stream.status_code == 200
+    assert stream.headers["content-type"].startswith("text/event-stream")
+
+    events = _sse_events(stream.text)
+    visible_chunks = [
+        event.get("content", "") for event in events if event.get("type") == "chunk"
+    ]
+    assert "".join(visible_chunks) == fakes.reply_text
+    assert not [event for event in events if event.get("type") == "stream_error"]
+    assert fakes.chat_calls == 1
+
+    # The reply is committed before the stream closes, so a fully-read stream
+    # guarantees the assistant row exists.
+    rows = asyncio.run(
+        _fetchall(
+            "SELECT role, content FROM messages WHERE conv_id=? ORDER BY created_at, rowid",
+            (conv_id,),
+        )
+    )
+    assert [row[0] for row in rows] == ["user", "assistant"]
+    assert rows[0][1] == "冒烟测试消息"
+    assert rows[1][1] == fakes.reply_text
+
+    # 2. Public TTS entry point returns the provider's fixed bytes.
+    tts = client.post(
+        "/api/tts",
+        json={"text": "晚安。", "voice": "edge:zh-CN-XiaoxiaoNeural"},
+    )
+    assert tts.status_code == 200
+    assert tts.headers["content-type"].startswith("audio/mpeg")
+    assert tts.content == fakes.tts_bytes
+    assert fakes.tts_calls == 1
+
+    # 3. Image generation through the chat delivery path; the attachment is
+    #    persisted on a message row.
+    from chat_image_delivery import deliver_chat_image
+
+    delivered = asyncio.run(deliver_chat_image(conv_id, "smoke draw", False))
+    assert fakes.image_calls == 1
+    assert delivered["conv_id"] == conv_id
+    attachments = delivered["attachments"]
+    assert len(attachments) == 1
+    assert attachments[0]["type"] == "image"
+    assert attachments[0]["url"] == f"/uploads/{fakes.image_filename}"
+
+    stored = asyncio.run(
+        _fetchone("SELECT attachments FROM messages WHERE id=?", (delivered["id"],))
+    )
+    assert stored is not None
+    assert json.loads(stored["attachments"]) == attachments
+
+    # 4. Memory write -> read-back through the HTTP API. Embeddings are faked
+    #    off so the seeded API keys can never trigger a provider call.
+    memory_token = "smoke-memory-roundtrip-42"
+    created = client.post("/api/memories", json={"content": memory_token, "type": "event"})
+    assert created.status_code == 200
+    assert created.json()["content"] == memory_token
+    assert fakes.embedding_calls == 1
+
+    listing = client.get("/api/memories", params={"q": memory_token, "limit": 10})
+    assert listing.status_code == 200
+    assert [item["content"] for item in listing.json()["items"]] == [memory_token]
+
+    # 5. Settings endpoint stays usable. Ticket #20 will recurse over this
+    #    structure and assert the seeded secrets never appear in it.
+    settings_response = client.get("/api/settings")
+    assert settings_response.status_code == 200
+    body = settings_response.json()
+    assert isinstance(body, dict)
+    assert body["image_gen_active_preset_id"] == smoke_settings["image_gen_active_preset_id"]
+    assert body["image_gen_active_preset_id"] == "smoke"
+    assert [preset["id"] for preset in body["image_gen_api_presets"]] == ["smoke"]
+    assert [route["id"] for route in body["custom_model_routes"]] == ["smoke_route"]
