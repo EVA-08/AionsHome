@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import json as _json
 import logging
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -186,11 +187,10 @@ class HttpJsonClient:
         retryable: bool = True,
         secret: str = "",
     ) -> Any:
-        """POST a JSON body and return the decoded JSON response.
+        """Perform one JSON request with the shared retry/error policy.
 
-        Errors are normalized exactly like :meth:`iter_sse`; retries only
-        happen before a response has been accepted, so a non-idempotent
-        request is never replayed after it succeeded once.
+        Raises a :class:`ProviderError` subclass for transport failures, HTTP
+        errors and bodies that cannot be parsed as JSON.
         """
         attempt = 0
         while True:
@@ -199,16 +199,20 @@ class HttpJsonClient:
             )
             try:
                 async with self._make_client(timeout) as client:
-                    response = await client.request(
-                        method, url, headers=headers, json=json
-                    )
+                    if method.upper() == "POST":
+                        response = await client.post(url, headers=headers, json=json)
+                    else:
+                        response = await client.request(
+                            method, url, headers=headers, json=json
+                        )
+                    body = await response.aread()
                 self._guard_cancel(
                     cancel_event, provider=provider, capability=capability, model=model
                 )
                 if response.status_code != 200:
-                    detail = _detail_from_body(response.content, secret)
+                    detail = _detail_from_body(body, secret)
                     retry_after = _retry_after_seconds(
-                        response.headers.get("retry-after")
+                        getattr(response, "headers", {}).get("retry-after")
                     )
                     if (
                         retryable
@@ -229,19 +233,25 @@ class HttpJsonClient:
                         provider=provider,
                         capability=capability,
                         model=model,
+                        raw_body=redact(
+                            (body or b"").decode("utf-8", errors="replace"), secret
+                        ),
                     )
                 try:
-                    return response.json()
-                except ValueError:
+                    return _json.loads(body or b"")
+                except (TypeError, ValueError):
                     raise UpstreamError(
-                        "Provider 返回了非 JSON 响应",
+                        "Provider 返回内容无法解析",
                         provider=provider,
                         capability=capability,
                         model=model,
-                        detail=redact(response.text[:200], secret),
+                        detail=redact(
+                            (body or b"").decode("utf-8", errors="replace"), secret
+                        ),
                         code="invalid_json",
                         retryable=False,
                     ) from None
+
             except ProviderError:
                 raise
             except httpx.TimeoutException as exc:
@@ -409,7 +419,7 @@ class HttpJsonClient:
                             body = await response.aread()
                             detail = _detail_from_body(body, secret)
                             retry_after = _retry_after_seconds(
-                                response.headers.get("retry-after")
+                                getattr(response, "headers", {}).get("retry-after")
                             )
                             if (
                                 retryable
@@ -430,6 +440,10 @@ class HttpJsonClient:
                                 provider=provider,
                                 capability=capability,
                                 model=model,
+                                raw_body=redact(
+                                    (body or b"").decode("utf-8", errors="replace"),
+                                    secret,
+                                ),
                             )
 
                         async for line in response.aiter_lines():

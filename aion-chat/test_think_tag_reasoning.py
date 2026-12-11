@@ -63,7 +63,7 @@ class ThinkTagStreamActivityTests(unittest.IsolatedAsyncioTestCase):
                 yield chunk
         meta = {}
         with patch.dict(ai_providers.MODELS, {'test-relay': {'provider': 'custom_openai', 'model': 'fake'}}), patch.object(
-            ai_providers, 'call_custom_openai', relay
+            ai_providers, '_call_custom_openai_via_registry', relay
         ):
             chunks = [c async for c in ai_providers.stream_ai([], 'test-relay', meta, include_device_context=False)]
         self.assertEqual(''.join(chunks), 'reply')

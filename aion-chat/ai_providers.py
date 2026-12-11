@@ -16,7 +16,7 @@ import tempfile
 import hashlib
 import io
 
-from config import get_key, MODELS, UPLOADS_DIR, ALBUM_IMAGES_DIR, CODEX_UPLOADS_DIR, SCREENSHOTS_DIR, SETTINGS, get_sentinel_config, DATA_DIR, resolve_model_key, is_model_deprecated, GEMINI_SAFETY_SETTINGS, openai_compatible_url
+from config import get_key, MODELS, UPLOADS_DIR, ALBUM_IMAGES_DIR, CODEX_UPLOADS_DIR, SCREENSHOTS_DIR, SETTINGS, get_sentinel_config, DATA_DIR, resolve_model_key, is_model_deprecated, GEMINI_SAFETY_SETTINGS, openai_compatible_url, config_snapshot
 from codex_app_server import (
     build_codex_app_server_command,
     stream_codex_app_server,
@@ -459,14 +459,24 @@ async def call_gemini(
 _vertex_refresh_lock = Lock()
 
 
-@lru_cache(maxsize=1)
-def _vertex_credentials():
+@lru_cache(maxsize=4)
+def _vertex_credentials_for_path(path: str):
     from google.oauth2.service_account import Credentials
 
     return Credentials.from_service_account_file(
-        str(VERTEX_CREDENTIALS_PATH),
+        path,
         scopes=["https://www.googleapis.com/auth/cloud-platform"],
     )
+
+
+def _vertex_credentials():
+    # Follow the effective config snapshot so a settings change does not keep
+    # using the path captured at import time.
+    path = (
+        config_snapshot().get("models", {}).get("vertex_credentials_path")
+        or str(VERTEX_CREDENTIALS_PATH)
+    )
+    return _vertex_credentials_for_path(str(path))
 
 
 def _vertex_endpoint(model: str):
@@ -586,12 +596,28 @@ def _runtime_registry():
     generation = hashlib.sha256(
         json.dumps([snapshot, models, secret], sort_keys=True, default=str).encode("utf-8")
     ).hexdigest()
+
+    def _registry_secret(name: str) -> str:
+        # Custom relay keys live on their model config entry, not in the
+        # secret store; resolve them by model key.
+        if name.startswith("custom_openai:"):
+            key = name.split(":", 1)[1]
+            entry = config_module.MODELS.get(key) or {}
+            return str(entry.get("api_key") or "")
+        return config_module.get_secret(name)
+
+    def _vertex_endpoint_for_registry(model: str):
+        # Resolve the module global at call time so tests can patch the
+        # legacy credential/endpoint seams.
+        return _vertex_endpoint(model)
+
     if _RUNTIME_REGISTRY is None or _RUNTIME_REGISTRY_GENERATION != generation:
         _RUNTIME_REGISTRY = build_registry(
             snapshot,
-            config_module.get_secret,
+            _registry_secret,
             models=models,
             generation=generation,
+            probes={"vertex_endpoint_provider": _vertex_endpoint_for_registry},
         )
         _RUNTIME_REGISTRY_GENERATION = generation
     return _RUNTIME_REGISTRY
@@ -743,7 +769,258 @@ async def _call_gemini_via_registry(
         raise
 
 
+@logged_ai_call("vertex")
+async def _call_vertex_via_registry(
+    messages: list,
+    model: str,
+    meta: dict | None = None,
+    temperature: float | None = None,
+    max_tokens: int | None = None,
+    include_audio: bool = False,
+    include_thoughts: bool = False,
+    *,
+    thinking_level: str | None = None,
+    cancel_event=None,
+):
+    """Vertex chat through the Provider Registry, preserving legacy chunks."""
+    request = _gemini_chat_request(
+        messages,
+        model,
+        max_tokens=max_tokens,
+        include_audio=include_audio,
+        include_thoughts=include_thoughts,
+        thinking_level=thinking_level,
+        cancel_event=cancel_event,
+    )
+    await record_sent_messages(_gemini_log_messages(request))
+    provider = _runtime_registry().chat_by_provider("vertex", model=model)
+    try:
+        async for event in provider.stream(request):
+            if isinstance(event, ReasoningChunk):
+                if meta is not None:
+                    meta["reasoning_content"] = meta.get("reasoning_content", "") + event.text
+                yield StreamActivity()
+            elif isinstance(event, TextChunk):
+                yield event.text
+            elif isinstance(event, UsageChunk):
+                if meta is not None:
+                    meta["prompt_tokens"] = event.prompt_tokens
+                    meta["completion_tokens"] = event.completion_tokens
+                    meta["total_tokens"] = event.total_tokens
+                    meta["raw"] = dict(event.raw)
+            elif isinstance(event, StatusChunk):
+                yield f"{CLI_STATUS_PREFIX}{event.text}"
+            elif isinstance(event, ActivityChunk):
+                yield StreamActivity()
+            elif isinstance(event, ToolCallChunk):
+                continue
+    except ProviderCancelledError:
+        return
+    except RegistryProviderError as error:
+        if error.category == "config":
+            reason = error.detail or type(error).__name__
+            yield (
+                f"[Gemini错误] Vertex 认证失败（{reason}），"
+                "请检查本机凭证和到 Google 的网络连接。"
+            )
+            return
+        if error.status_code:
+            yield f"[Gemini错误 {error.status_code}] {error.detail or error.user_message}"
+            return
+        if error.code == "empty_stream":
+            return
+        raise
+
+
 # ── 自定义 OpenAI 兼容中转站 ─────────────────────────
+def _decode_data_url(url: str) -> tuple[bytes, str]:
+    if not isinstance(url, str) or not url.startswith("data:"):
+        return b"", ""
+    header, _, payload = url[5:].partition(",")
+    mime = header.split(";", 1)[0]
+    try:
+        return base64.b64decode(payload), mime
+    except (ValueError, TypeError):
+        return b"", mime
+
+
+def _openai_chat_message(message: dict) -> ChatMessage:
+    """Convert one legacy OpenAI-format message into the chat contract."""
+    content = message.get("content")
+    if isinstance(content, list):
+        parts = []
+        for part in content:
+            if not isinstance(part, dict):
+                continue
+            kind = part.get("type")
+            if kind == "text":
+                parts.append(ChatPart(kind="text", text=part.get("text", "")))
+            elif kind == "image_url":
+                url = (part.get("image_url") or {}).get("url", "")
+                data, mime = _decode_data_url(url)
+                parts.append(ChatPart(kind="image", data=data, mime_type=mime))
+            elif kind == "video_url":
+                url = (part.get("video_url") or {}).get("url", "")
+                data, mime = _decode_data_url(url)
+                parts.append(ChatPart(kind="video", data=data, mime_type=mime))
+            elif kind == "input_audio":
+                audio = part.get("input_audio") or {}
+                try:
+                    data = base64.b64decode(audio.get("data") or "")
+                except (ValueError, TypeError):
+                    data = b""
+                fmt = str(audio.get("format") or "wav")
+                parts.append(
+                    ChatPart(kind="audio", data=data, mime_type=f"audio/{fmt}")
+                )
+        return ChatMessage(
+            role=str(message.get("role") or "user"),
+            content="" if content is not None else None,
+            parts=tuple(parts),
+        )
+    return ChatMessage(
+        role=str(message.get("role") or "user"),
+        content=content,
+        tool_call_id=str(message.get("tool_call_id") or ""),
+        name=str(message.get("name") or ""),
+        tool_calls=tuple(message.get("tool_calls") or ()),
+    )
+
+
+def _openai_route_config(cfg: dict) -> dict:
+    keys = (
+        "base_url",
+        "model",
+        "route_id",
+        "route_name",
+        "use_default_reasoning_effort",
+        "reasoning_effort",
+        "vision",
+        "audio",
+        "video",
+    )
+    return {key: cfg[key] for key in keys if key in cfg}
+
+
+def _openai_chat_request(
+    messages: list,
+    cfg: dict,
+    *,
+    max_tokens: int | None,
+    request_timeout: float,
+    cancel_event=None,
+    model_key: str = "",
+    tools: list | None = None,
+    temperature: float | None = None,
+) -> ChatRequest:
+    metadata = {"_route": _openai_route_config(cfg)}
+    api_key = str(cfg.get("api_key") or "").strip()
+    if api_key:
+        metadata["_api_key"] = api_key
+    return ChatRequest(
+        model=(cfg.get("model") or "").strip(),
+        messages=tuple(_openai_chat_message(item) for item in messages),
+        model_key=model_key,
+        tools=tuple(tools or ()),
+        max_tokens=max_tokens,
+        temperature=temperature,
+        timeout=request_timeout,
+        cancel_event=cancel_event,
+        metadata=metadata,
+    )
+
+
+@logged_ai_call("custom_openai")
+async def _call_custom_openai_via_registry(
+    messages: list,
+    cfg: dict,
+    meta: dict | None = None,
+    temperature: float | None = None,
+    max_tokens: int | None = None,
+    request_timeout: float = 120,
+    cancel_event=None,
+    model_key: str = "",
+):
+    """OpenAI-compatible streaming chat through the Provider Registry."""
+    url, model, _headers = _custom_openai_request(cfg)
+    if not url or not model:
+        yield "[自定义中转站错误] 缺少 API 地址或模型名称"
+        return
+    try:
+        # Audio conversion must not block other chats on the event loop.
+        api_messages = await asyncio.to_thread(
+            build_multimodal_messages, messages,
+            include_audio=bool(cfg.get("audio", False)),
+            include_video=bool(cfg.get("video", False)),
+        )
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        yield f"[自定义中转站错误] 附件处理失败：{error}"
+        return
+    await record_sent_messages(api_messages)
+
+    request = _openai_chat_request(
+        api_messages,
+        cfg,
+        max_tokens=max_tokens,
+        request_timeout=request_timeout,
+        cancel_event=cancel_event,
+        model_key=model_key,
+    )
+    provider = _runtime_registry().chat_by_provider(
+        "custom_openai", model=model, model_key=model_key
+    )
+    reasoning_status_sent = False
+    content_started = False
+    try:
+        async for event in provider.stream(request):
+            if isinstance(event, ReasoningChunk):
+                if meta is not None:
+                    meta["reasoning_content"] = meta.get("reasoning_content", "") + event.text
+                if not reasoning_status_sent and not content_started:
+                    yield f"{CLI_STATUS_PREFIX}正在思考..."
+                    reasoning_status_sent = True
+                # Reasoning is real stream activity even before visible text.
+                yield StreamActivity()
+            elif isinstance(event, TextChunk):
+                content_started = True
+                yield event.text
+            elif isinstance(event, UsageChunk):
+                if meta is not None:
+                    meta["prompt_tokens"] = event.prompt_tokens
+                    meta["completion_tokens"] = event.completion_tokens
+                    meta["total_tokens"] = event.total_tokens
+                    meta["raw"] = dict(event.raw)
+            elif isinstance(event, StatusChunk):
+                yield f"{CLI_STATUS_PREFIX}{event.text}"
+            elif isinstance(event, ActivityChunk):
+                yield StreamActivity()
+            elif isinstance(event, ToolCallChunk):
+                continue
+    except ProviderCancelledError:
+        return
+    except RegistryProviderError as error:
+        if error.category == "timeout":
+            if meta is not None:
+                meta["provider_timeout"] = request_timeout
+            raise
+        if error.status_code:
+            body = error.raw_body or error.detail or error.user_message
+            if meta is not None:
+                meta["provider_error"] = f"HTTP {error.status_code}: {body}"
+            yield body
+            return
+        if error.code == "stream_error":
+            body = error.detail or error.user_message
+            if meta is not None:
+                meta["provider_error"] = body
+            yield body
+            return
+        if error.code == "empty_stream":
+            # Preserve the legacy quiet end for an empty 200 stream.
+            return
+        raise
+
+
 def _custom_openai_request(cfg: dict) -> tuple[str, str, dict]:
     """Build the shared URL, model name and auth headers for a relay route."""
     url = openai_compatible_url(cfg.get("base_url", ""))
@@ -789,44 +1066,49 @@ async def call_custom_openai_completion(
     extraction with :func:`call_custom_openai`. Returns the first choice's
     ``{"content": ..., "tool_calls": ...}``.
     """
-    url, model, headers = _custom_openai_request(cfg)
+    url, model, _headers = _custom_openai_request(cfg)
     if not url or not model:
         raise RuntimeError("[自定义中转站错误] 缺少 API 地址或模型名称")
-    payload: dict = {"model": model, "messages": messages, "stream": False}
-    if tools:
-        payload["tools"] = tools
-    if temperature is not None:
-        payload["temperature"] = temperature
-    _openai_payload_options(payload, cfg, url, max_tokens)
 
-    async with httpx.AsyncClient(timeout=request_timeout) as client:
-        resp = await client.post(url, json=payload, headers=headers)
-        body = await resp.aread()
-        if resp.status_code != 200:
-            error_text = _decode_relay_body(body)
-            if meta is not None:
-                meta["provider_error"] = f"HTTP {resp.status_code}: {error_text}"
-            raise RuntimeError(f"AI 调用失败 [{resp.status_code}]: {error_text[:500]}")
-
+    request = _openai_chat_request(
+        messages,
+        cfg,
+        max_tokens=max_tokens,
+        request_timeout=request_timeout,
+        tools=tools,
+        model_key=str(cfg.get("_model_key") or ""),
+        temperature=temperature,
+    )
+    provider = _runtime_registry().chat_by_provider("custom_openai", model=model)
     try:
-        data = json.loads(body)
-    except ValueError:
-        raise RuntimeError(f"AI 调用失败: 无法解析响应 {_decode_relay_body(body)[:500]}")
-    if isinstance(data, dict) and data.get("error"):
-        error = data["error"]
-        error_text = error if isinstance(error, str) else json.dumps(error, ensure_ascii=False)
-        if meta is not None:
-            meta["provider_error"] = error_text
-        raise RuntimeError(f"AI 调用失败: {error_text[:500]}")
-    if isinstance(data, dict):
-        _apply_openai_usage(meta, data.get("usage"))
-        choice = (data.get("choices") or [{}])[0]
-        message = choice.get("message") or {}
-        return {
-            "content": message.get("content"),
-            "tool_calls": message.get("tool_calls"),
-        }
-    raise RuntimeError("AI 调用失败: 响应格式无效")
+        result = await provider.complete(request)
+    except RegistryProviderError as error:
+        if error.status_code:
+            body = error.raw_body or error.detail or error.user_message
+            if meta is not None:
+                meta["provider_error"] = f"HTTP {error.status_code}: {body}"
+            raise RuntimeError(f"AI 调用失败 [{error.status_code}]: {body[:500]}")
+        if error.code in ("stream_error", "provider_error"):
+            body = error.detail or error.user_message
+            if meta is not None:
+                meta["provider_error"] = body
+            raise RuntimeError(f"AI 调用失败: {body[:500]}")
+        if error.code == "invalid_json":
+            body = error.detail or ""
+            raise RuntimeError(f"AI 调用失败: 无法解析响应 {body[:500]}")
+        raise RuntimeError(f"AI 调用失败: {error.user_message}")
+
+    if meta is not None and result.usage is not None:
+        meta["prompt_tokens"] = result.usage.prompt_tokens
+        meta["completion_tokens"] = result.usage.completion_tokens
+        meta["total_tokens"] = result.usage.total_tokens
+        meta["raw"] = dict(result.usage.raw)
+    message = result.raw.get("message") if result.raw else {}
+    message = message if isinstance(message, dict) else {}
+    return {
+        "content": message.get("content"),
+        "tool_calls": message.get("tool_calls"),
+    }
 
 
 @logged_ai_call("custom_openai")
@@ -1837,15 +2119,21 @@ async def stream_ai(messages: list, model_key: str, meta: dict | None = None, te
             ):
                 yield chunk
         elif cfg["provider"] == "vertex":
-            async for chunk in call_vertex(
+            async for chunk in _call_vertex_via_registry(
                 normalized, cfg["model"], meta, temperature, max_tokens,
                 include_audio=bool(cfg.get("audio", False)),
                 include_thoughts=include_thoughts,
                 thinking_level=cfg.get("thinking_level"),
+                cancel_event=cancel_event,
             ):
                 yield chunk
         elif cfg["provider"] == "custom_openai":
-            async for chunk in call_custom_openai(normalized, cfg, meta, temperature, max_tokens, request_timeout=request_timeout):
+            async for chunk in _call_custom_openai_via_registry(
+                normalized, cfg, meta, temperature, max_tokens,
+                request_timeout=request_timeout,
+                cancel_event=cancel_event,
+                model_key=model_key,
+            ):
                 yield chunk
         elif cfg["provider"] == "antigravity_acp":
             async for chunk in call_antigravity_acp(normalized, cfg["model"], meta):

@@ -57,6 +57,7 @@ class ProviderError(Exception):
         detail: str = "",
         status_code: int | None = None,
         code: str = "",
+        raw_body: str = "",
     ) -> None:
         self.provider = provider
         self.capability = capability
@@ -66,6 +67,9 @@ class ProviderError(Exception):
         self.detail = detail or ""
         self.status_code = status_code
         self.code = code or ""
+        # Redacted upstream body kept only for compatibility entry points that
+        # historically surfaced it.  Never included in ``str``/``repr``.
+        self.raw_body = raw_body or ""
         self.user_message = message or self.default_message
         super().__init__(self.user_message)
 
@@ -128,6 +132,7 @@ def _make_error(
     provider: str,
     capability: str,
     model: str,
+    raw_body: str = "",
 ) -> ProviderError:
     return cls(
         f"{message}（HTTP {status_code}）",
@@ -137,6 +142,7 @@ def _make_error(
         retry_after=retry_after,
         detail=detail,
         status_code=status_code,
+        raw_body=raw_body,
     )
 
 
@@ -148,6 +154,7 @@ def error_for_status(
     provider: str = "",
     capability: str = "",
     model: str = "",
+    raw_body: str = "",
 ) -> ProviderError:
     """Map an HTTP status to the normalized provider class.
 
@@ -160,6 +167,7 @@ def error_for_status(
         "provider": provider,
         "capability": capability,
         "model": model,
+        "raw_body": raw_body,
     }
     if status_code in (401, 403):
         return _make_error(AuthError, "Provider 鉴权失败", **kwargs)
