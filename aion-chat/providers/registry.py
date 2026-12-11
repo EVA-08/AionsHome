@@ -13,8 +13,11 @@ from dataclasses import dataclass, replace
 from typing import Any, AsyncIterator, Callable, Mapping
 
 from .catalog import ModelCatalog
+from .chat.acp import AcpChatProvider
+from .chat.codex import CodexChatProvider
 from .chat.contracts import ChatChunk, ChatProvider, ChatRequest, UsageChunk
 from .chat.gemini import GeminiChatProvider
+from .cli import CliTransport
 from .errors import CancelledError as ProviderCancelledError
 from .errors import ConfigError, ProviderError
 from .http import HttpJsonClient
@@ -187,6 +190,15 @@ class ProviderRegistry:
         )
 
 
+def _cli_transport(transports: Mapping[str, Any], provider: str) -> CliTransport:
+    factory = transports.get("cli")
+    if isinstance(factory, Mapping):
+        factory = factory.get(provider)
+    if isinstance(factory, CliTransport):
+        return factory
+    return CliTransport(factory)
+
+
 def _http_client(transports: Mapping[str, Any] | None) -> HttpJsonClient:
     options = dict(transports or {})
     return HttpJsonClient(
@@ -220,10 +232,19 @@ def build_registry(
     """
     if transports is not None and not isinstance(transports, Mapping):
         transports = {"http": transports}
-    http = _http_client(transports)
+    options = dict(transports or {})
+    http = _http_client(options)
     resolved_catalog = catalog or ModelCatalog(models)
     adapters: dict[str, ChatProvider] = {
         "gemini": GeminiChatProvider(get_secret, http=http),
+        "codex_cli": CodexChatProvider(
+            _cli_transport(options, "codex_cli"),
+            **dict(options.get("codex") or {}),
+        ),
+        "antigravity_acp": AcpChatProvider(
+            _cli_transport(options, "antigravity_acp"),
+            **dict(options.get("acp") or {}),
+        ),
     }
     return ProviderRegistry(
         catalog=resolved_catalog,

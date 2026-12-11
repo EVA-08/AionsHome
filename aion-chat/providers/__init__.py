@@ -7,6 +7,8 @@ modules, which pass a read-only snapshot and a ``get_secret`` callable into
 """
 
 from .catalog import BUILTIN_GEMINI_MODELS, ModelCatalog, ModelInfo
+from .chat.acp import AcpChatProvider, normalize_acp_usage
+from .chat.codex import CodexChatProvider, normalize_codex_usage
 from .chat.contracts import (
     ActivityChunk,
     ChatChunk,
@@ -24,6 +26,14 @@ from .chat.contracts import (
     complete,
 )
 from .chat.gemini import DEFAULT_GEMINI_SAFETY_SETTINGS, GeminiChatProvider
+from .cli import (
+    CliEvent,
+    CliRequest,
+    CliStreamFactory,
+    CliTransport,
+    CliTransportError,
+    default_cli_stream_factory,
+)
 from .errors import (
     AuthError,
     BadRequestError,
@@ -60,6 +70,16 @@ __all__ = [
     "complete",
     "DEFAULT_GEMINI_SAFETY_SETTINGS",
     "GeminiChatProvider",
+    "AcpChatProvider",
+    "normalize_acp_usage",
+    "CodexChatProvider",
+    "normalize_codex_usage",
+    "CliEvent",
+    "CliRequest",
+    "CliStreamFactory",
+    "CliTransport",
+    "CliTransportError",
+    "default_cli_stream_factory",
     "AuthError",
     "BadRequestError",
     "CancelledError",
