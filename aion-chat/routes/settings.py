@@ -4,8 +4,10 @@
 
 import asyncio
 import copy
+import importlib.util
 import json
 import re
+import shutil
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response, FileResponse
@@ -26,6 +28,7 @@ from config import ANTIGRAVITY_MODELS, replace_antigravity_models
 from asr import ASR_FIELDS, normalize_asr_settings
 from image_gen import normalize_image_gen_presets
 from settings_serialization import serialize_settings_response
+from providers import ModelCatalog, build_registry as build_provider_registry
 
 router = APIRouter()
 
@@ -49,6 +52,37 @@ async def _refresh_agy_catalog():
         print(f"[AGY models] {error}")
 
 
+def _provider_registry():
+    """Registry for read-only status endpoints (no network/subprocess work)."""
+    import ai_providers
+
+    probe = {
+        "codex_script": lambda: ai_providers._CODEX_SCRIPT,
+        "which": shutil.which,
+        "find_spec": importlib.util.find_spec,
+    }
+    return build_provider_registry(
+        config.config_snapshot(),
+        config.get_secret,
+        models=config.model_catalog_entries(),
+        probes=probe,
+        data_dir=config.DATA_DIR,
+        source_dir=config.BASE_DIR,
+    )
+
+
+def _provider_integration_statuses() -> dict[str, dict[str, Any]]:
+    """Registry-backed overlays for the six capabilities' integration ids."""
+    return {
+        integration_id: {
+            "enabled": status.enabled,
+            "ready": status.ready,
+            "reason": status.reason,
+        }
+        for integration_id, status in _provider_registry().integration_statuses().items()
+    }
+
+
 @router.get("/api/models")
 async def list_models():
     global _agy_catalog_refresh
@@ -57,17 +91,36 @@ async def list_models():
         _agy_catalog_refresh = asyncio.create_task(_refresh_agy_catalog())
     if not ANTIGRAVITY_MODELS and _agy_catalog_refresh:
         await asyncio.shield(_agy_catalog_refresh)  # First run has no saved catalog yet.
-    rows = [
-        {
-            "key": k,
-            "provider": v["provider"],
-            "custom": v.get("provider") == "custom_openai",
-            "route_name": v.get("route_name", ""),
-            "transport_mode": resolve_model_transport_mode(k),
-            "supports_safe_live": model_supports_safe_live(k),
-        }
-        for k, v in iter_visible_models()
-    ]
+    # Rendering comes from the Catalog built over the effective visible view;
+    # the response contract (fields and relay-last ordering) is unchanged.
+    visible = [(key, cfg) for key, cfg in iter_visible_models() if isinstance(cfg, dict)]
+    catalog = ModelCatalog(
+        {key: cfg for key, cfg in visible},
+        include_builtins=False,
+    )
+    rows = []
+    for key, cfg in visible:
+        info = catalog.get(key)
+        if info is not None and info.disabled:
+            continue
+        provider = info.provider if info is not None else str(cfg.get("provider") or "")
+        if not provider:
+            continue
+        rows.append(
+            {
+                "key": key,
+                "provider": provider,
+                "custom": provider == "custom_openai",
+                "route_name": (
+                    info.route_name
+                    if info is not None
+                    else str(cfg.get("route_name") or "")
+                )
+                or "",
+                "transport_mode": resolve_model_transport_mode(key),
+                "supports_safe_live": model_supports_safe_live(key),
+            }
+        )
     return sorted(rows, key=lambda item: 1 if item["provider"] in RELAY_MODEL_PROVIDERS else 0)
 
 # ── 设置 ──────────────────────────────────────────
@@ -324,10 +377,15 @@ async def get_settings():
         "config_schema_version": config.CONFIG_SCHEMA_VERSION,
         "legacy_import_detected": config.legacy_import_detected(),
         # Pure-local status: no network, subprocess, or optional imports.
-        "integrations": integration_registry.integration_statuses(
-            config_snapshot=config.config_snapshot(),
-            get_secret=config.get_secret,
-        ),
+        # Registry statuses own the six capabilities; out-of-scope integrations
+        # stay with the integration registry.
+        "integrations": {
+            **integration_registry.integration_statuses(
+                config_snapshot=config.config_snapshot(),
+                get_secret=config.get_secret,
+            ),
+            **_provider_integration_statuses(),
+        },
     })
     return serialize_settings_response(payload)
 
@@ -957,8 +1015,51 @@ async def theater_tts_audio(msg_id: str):
         return Response(status_code=404)
     return FileResponse(cache_path, media_type="audio/mpeg", filename=f"{safe_id}.mp3")
 
+def _tts_provider_statuses() -> dict[str, Any]:
+    """TTS readiness from the Registry.
+
+    The snapshot/secret inputs come from the module-level accessors so existing
+    settings patches keep describing the effective configuration; the readiness
+    decision itself is never reimplemented here.
+    """
+    elevenlabs = config.integration_enabled("elevenlabs")
+    snapshot = {
+        "integrations": {
+            "minimax_tts": {"enabled": config.integration_enabled("minimax_tts")},
+            "elevenlabs": {
+                "enabled": elevenlabs,
+                "expressive_voice_enabled": bool(
+                    config.get_integration("elevenlabs").get(
+                        "expressive_voice_enabled"
+                    )
+                ),
+            },
+        }
+    }
+    secrets = {
+        "siliconflow_key": get_key("siliconflow"),
+        "minimax_tts_key": get_key("minimax"),
+        "elevenlabs_tts_key": get_key("elevenlabs"),
+    }
+
+    def secret(name: str) -> str:
+        return secrets.get(name, config.get_secret(name))
+
+    registry = build_provider_registry(
+        snapshot,
+        secret,
+        probes={"find_spec": importlib.util.find_spec, "which": shutil.which},
+    )
+    return {
+        status.provider: status
+        for status in registry.statuses()
+        if status.capability == "tts"
+    }
+
+
 @router.get("/api/tts/voices")
 async def tts_voice_list():
+    tts_status = _tts_provider_statuses()
     eleven_voices = []
     eleven_error = ""
     selected_eleven_ids = list(dict.fromkeys(
@@ -966,9 +1067,8 @@ async def tts_voice_list():
         if (voice_id := str(SETTINGS.get(f"elevenlabs_{sender}_voice_id") or "").strip())
     ))
     if (
-        get_key("elevenlabs")
-        and selected_eleven_ids
-        and config.integration_enabled("elevenlabs")
+        selected_eleven_ids
+        and tts_status["elevenlabs"].ready
     ):
         catalog = {}
         try:
@@ -978,9 +1078,11 @@ async def tts_voice_list():
         for voice_id in selected_eleven_ids:
             uri = elevenlabs_tts.VOICE_PREFIX + voice_id
             eleven_voices.append(catalog.get(uri) or {"uri": uri, "customName": voice_id, "provider": "elevenlabs"})
-    edge_voices = [v for v in EDGE_VOICES if v["uri"] in SETTINGS.get("edge_tts_favorites", [])]
+    edge_voices = [
+        v for v in EDGE_VOICES if v["uri"] in SETTINGS.get("edge_tts_favorites", [])
+    ]
     minimax_voices = []
-    if get_key("minimax") and config.integration_enabled("minimax_tts"):
+    if tts_status["minimax"].ready:
         try:
             from chatroom import get_chatroom_names
             _user_name, aion_name, connor_name = get_chatroom_names()
@@ -997,7 +1099,7 @@ async def tts_voice_list():
                     "provider": "minimax",
                 })
     key = get_key("siliconflow")
-    if not key:
+    if not tts_status["siliconflow"].ready:
         return {"voices": minimax_voices + eleven_voices + edge_voices, "error": eleven_error}
     try:
         async with httpx.AsyncClient(timeout=15) as client:

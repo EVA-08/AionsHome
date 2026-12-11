@@ -65,8 +65,18 @@ def _safe_raw(value: Mapping[str, Any]) -> dict[str, Any]:
 
 
 class ModelCatalog:
-    def __init__(self, models: Mapping[str, Mapping[str, Any]] | None = None) -> None:
-        merged: dict[str, Mapping[str, Any]] = dict(BUILTIN_GEMINI_MODELS)
+    def __init__(
+        self,
+        models: Mapping[str, Mapping[str, Any]] | None = None,
+        *,
+        include_builtins: bool = True,
+    ) -> None:
+        # Runtime callers pass the complete effective mapping, so built-ins are
+        # already present; ``include_builtins=False`` avoids duplicating them
+        # when rendering an already-composed (and possibly filtered) view.
+        merged: dict[str, Mapping[str, Any]] = (
+            dict(BUILTIN_GEMINI_MODELS) if include_builtins else {}
+        )
         if models:
             merged.update(models)
         entries: "OrderedDict[str, ModelInfo]" = OrderedDict()

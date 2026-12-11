@@ -8,9 +8,13 @@ imports the root ``config`` module; runtime composition passes a snapshot in.
 from __future__ import annotations
 
 import asyncio
+import importlib.util
+import json
 import os
+import shutil
 import time
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Mapping
 
 import httpx
@@ -26,6 +30,7 @@ from .chat.contracts import (
     ChatProvider,
     ChatRequest,
     ChatResult,
+    TextChunk,
     UsageChunk,
     aggregate_events,
 )
@@ -36,6 +41,7 @@ from .cli import CliTransport
 from .embedding.gemini import GeminiEmbeddingProvider
 from .embedding.openai import OpenAIEmbeddingProvider
 from .embedding.types import EmbeddingProvider, EmbeddingRequest, EmbeddingResult
+from .errors import BadRequestError
 from .errors import CancelledError as ProviderCancelledError
 from .errors import ConfigError, ProviderError
 from .http import HttpJsonClient
@@ -97,6 +103,44 @@ class SentinelRoute:
     model: str
     metadata: Mapping[str, Any] = field(default_factory=dict)
     max_tokens: int | None = None
+
+
+# Readiness probes the registry may reuse from the integration registry's
+# vocabulary.  Every one is cheap and local: no sockets, no subprocesses.
+CAPABILITIES: tuple[str, ...] = ("chat", "tts", "asr", "image", "embedding", "search")
+
+_AGY_CHAT_DENIALS = (
+    "write_file(*)",
+    "command(*)",
+    "unsandboxed(*)",
+    "mcp(*)",
+    "execute_url(*)",
+)
+
+
+def _fallback_error(error: ProviderError, attempted: list[str]) -> ProviderError:
+    """Re-raise the last failure naming every attempted provider, no secrets."""
+    if len(attempted) <= 1:
+        return error
+    message = f"{error.user_message}（已尝试：{'、'.join(attempted)}）"
+    try:
+        return type(error)(
+            message,
+            provider=error.provider,
+            capability=error.capability,
+            model=error.model,
+            retryable=error.retryable,
+            retry_after=error.retry_after,
+            detail=error.detail,
+            status_code=error.status_code,
+            code=error.code,
+        )
+    except TypeError:  # pragma: no cover - defensive for custom subclasses
+        return error
+
+
+def _chat_chunk_visible(chunk: Any) -> bool:
+    return isinstance(chunk, TextChunk) and bool(chunk.text)
 
 
 class BoundChatProvider:
@@ -780,42 +824,546 @@ class ProviderRegistry:
             )
         return BoundAsrProvider(adapter, sink=self._usage_sink)
 
-    def asr_status(self, provider_id: str = "dashscope") -> RegistryStatus:
-        """Readiness mirroring ``integration_registry`` semantics.
+    # ── readiness probes ────────────────────────────────────────────────
+    def _section(self, *path: str) -> Mapping[str, Any]:
+        value: Any = self._config
+        for key in path:
+            if not isinstance(value, Mapping):
+                return {}
+            value = value.get(key)
+        return value if isinstance(value, Mapping) else {}
 
-        DashScope is gated by ``integrations.dashscope_asr.enabled`` and needs
-        ``asr_api_key``; the disabled reason and missing-secret reason match
-        the integration registry exactly.
-        """
-        integrations = self._config.get("integrations") or {}
-        if provider_id == "dashscope":
-            enabled = bool((integrations.get("dashscope_asr") or {}).get("enabled"))
-            if not enabled:
-                return RegistryStatus(
-                    provider=provider_id,
-                    capability="asr",
-                    enabled=False,
-                    ready=False,
-                    reason="未开启",
+    def _which(self, name: str) -> str:
+        probe = self._probes.get("which") or shutil.which
+        try:
+            return str(probe(name) or "")
+        except Exception:  # pragma: no cover - probe failures stay non-fatal
+            return ""
+
+    def _find_spec(self, name: str) -> Any:
+        probe = self._probes.get("find_spec") or importlib.util.find_spec
+        try:
+            return probe(name)
+        except Exception:  # pragma: no cover - probe failures stay non-fatal
+            return None
+
+    def _path_is_file(self, path: Any) -> bool:
+        probe = self._probes.get("path_is_file") or self._probes.get("path_exists")
+        if callable(probe):
+            try:
+                return bool(probe(path))
+            except Exception:  # pragma: no cover
+                return False
+        try:
+            return Path(path).is_file()
+        except (OSError, TypeError):
+            return False
+
+    def _path_is_dir(self, path: Any) -> bool:
+        probe = self._probes.get("path_is_dir")
+        if callable(probe):
+            try:
+                return bool(probe(path))
+            except Exception:  # pragma: no cover
+                return False
+        try:
+            return Path(path).is_dir()
+        except (OSError, TypeError):
+            return False
+
+    def _home_dir(self) -> Path:
+        return Path(self._probes.get("home_dir") or Path.home())
+
+    def _source_dir(self) -> Path:
+        return Path(self._probes.get("source_dir") or Path.cwd())
+
+    def _codex_home(self) -> Path:
+        configured = str(self._section("integrations", "codex").get("home") or "")
+        return Path(configured).expanduser() if configured else self._home_dir() / ".codex"
+
+    def _codex_script(self) -> str:
+        probe = self._probes.get("codex_script")
+        if callable(probe):
+            try:
+                return str(probe() or "")
+            except Exception:  # pragma: no cover
+                return ""
+        if probe:
+            return str(probe)
+        candidate = (
+            self._source_dir().parent
+            / "Connor-Codex"
+            / "node_modules"
+            / "@openai"
+            / "codex"
+            / "bin"
+            / "codex.js"
+        )
+        return str(candidate) if self._path_is_file(candidate) else ""
+
+    def _acp_binary(self) -> str:
+        probe = self._probes.get("acp_binary")
+        if callable(probe):
+            try:
+                return str(probe() or "")
+            except Exception:  # pragma: no cover
+                return ""
+        if probe:
+            return str(probe)
+        for name in ("agy", "agy.exe"):
+            found = self._which(name)
+            if found:
+                return found
+        local = os.environ.get("LOCALAPPDATA")
+        candidate = Path(local) / "agy" / "bin" / "agy.exe" if local else None
+        return str(candidate) if candidate and self._path_is_file(candidate) else ""
+
+    def _acp_permissions_ok(self) -> bool:
+        probe = self._probes.get("acp_permissions")
+        if callable(probe):
+            try:
+                return bool(probe())
+            except Exception:  # pragma: no cover
+                return False
+        configured = self._probes.get("acp_settings_path")
+        path = (
+            Path(configured)
+            if configured
+            else self._home_dir() / ".gemini" / "antigravity-cli" / "settings.json"
+        )
+        if not self._path_is_file(path):
+            return False
+        try:
+            settings = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            return False
+        permission = settings.get("permissions") if isinstance(settings, dict) else None
+        denied = permission.get("deny", []) if isinstance(permission, dict) else []
+        mode = settings.get("toolPermission") or "request-review" if isinstance(settings, dict) else ""
+        return (
+            mode in {"strict", "request-review"}
+            and isinstance(denied, list)
+            and all(rule in denied for rule in _AGY_CHAT_DENIALS)
+        )
+
+    @staticmethod
+    def _status(
+        provider: str,
+        capability: str,
+        *,
+        enabled: bool = True,
+        ready: bool = False,
+        reason: str = "",
+    ) -> RegistryStatus:
+        return RegistryStatus(
+            provider=provider,
+            capability=capability,
+            enabled=bool(enabled),
+            ready=bool(ready) if enabled else False,
+            reason="" if (ready and enabled) else (reason or "未就绪"),
+        )
+
+    def _gated_status(
+        self,
+        provider: str,
+        capability: str,
+        integration: str,
+        *,
+        secret_names: tuple[str, ...],
+        label: str,
+        enabled_path: str = "enabled",
+    ) -> RegistryStatus:
+        """Integration-backed provider: enabled from the switch, secret to be ready."""
+        enabled = bool(self._section("integrations", integration).get(enabled_path))
+        if not enabled:
+            return self._status(
+                provider, capability, enabled=False, ready=False, reason="未开启"
+            )
+        ready = any(bool(self._get_secret(name)) for name in secret_names)
+        return self._status(
+            provider,
+            capability,
+            enabled=True,
+            ready=ready,
+            reason="" if ready else f"缺少{label}",
+        )
+
+    def _cli_integration_status(
+        self, provider: str, capability: str, integration: str
+    ) -> RegistryStatus:
+        """Image CLI providers: integration switch + node + Codex login dir."""
+        enabled = bool(self._section("integrations", integration).get("enabled"))
+        if not enabled:
+            return self._status(
+                provider, capability, enabled=False, ready=False, reason="未开启"
+            )
+        if not self._which("node"):
+            return self._status(
+                provider, capability, enabled=True, ready=False,
+                reason="未找到本地命令：node",
+            )
+        if not self._path_is_dir(self._codex_home()):
+            return self._status(
+                provider, capability, enabled=True, ready=False,
+                reason="未找到目录：Codex 登录目录",
+            )
+        return self._status(provider, capability, enabled=True, ready=True)
+
+    def _gemini_status(self, capability: str) -> RegistryStatus:
+        ready = bool(self._get_secret("gemini_key"))
+        return self._status(
+            "gemini",
+            capability,
+            enabled=True,
+            ready=ready,
+            reason="" if ready else "缺少 Gemini 密钥",
+        )
+
+    def _vertex_status(self) -> RegistryStatus:
+        path = str(self._section("models").get("vertex_credentials_path") or "")
+        ready = bool(path) and self._path_is_file(path)
+        if not path:
+            reason = "未配置 Vertex 凭证路径"
+        elif not ready:
+            reason = "缺少 Vertex 凭证文件"
+        else:
+            reason = ""
+        return self._status("vertex", "chat", enabled=True, ready=ready, reason=reason)
+
+    def _custom_chat_status(self) -> RegistryStatus:
+        entries = [
+            info
+            for info in self.catalog.iter_entries()
+            if info.provider == "custom_openai"
+        ]
+        if not entries:
+            return self._status(
+                "custom_openai", "chat", enabled=False, ready=False,
+                reason="未配置自定义线路",
+            )
+        for info in entries:
+            if not bool(info.raw.get("base_url")):
+                return self._status(
+                    "custom_openai", "chat", enabled=True, ready=False,
+                    reason="自定义线路缺少 API 地址",
                 )
-            ready = bool(self._get_secret("asr_api_key"))
-            return RegistryStatus(
-                provider=provider_id,
-                capability="asr",
-                enabled=True,
-                ready=ready,
-                reason="" if ready else "缺少语音转文字 API Key",
+            route_id = str(info.route_id or info.raw.get("route_id") or "")
+            key = (
+                self._get_secret(f"custom_model_routes.{route_id}.api_key")
+                if route_id
+                else ""
+            )
+            if not key:
+                return self._status(
+                    "custom_openai", "chat", enabled=True, ready=False,
+                    reason="自定义线路缺少 API Key",
+                )
+        return self._status("custom_openai", "chat", enabled=True, ready=True)
+
+    def _codex_chat_status(self) -> RegistryStatus:
+        if not self._codex_script():
+            return self._status(
+                "codex_cli", "chat", enabled=True, ready=False,
+                reason="缺少 Codex CLI",
+            )
+        if not self._which("node"):
+            return self._status(
+                "codex_cli", "chat", enabled=True, ready=False,
+                reason="未找到本地命令：node",
+            )
+        if not self._path_is_dir(self._codex_home()):
+            return self._status(
+                "codex_cli", "chat", enabled=True, ready=False,
+                reason="未找到 Codex 登录目录",
+            )
+        return self._status("codex_cli", "chat", enabled=True, ready=True)
+
+    def _acp_status(self) -> RegistryStatus:
+        if not self._acp_binary():
+            return self._status(
+                "antigravity_acp", "chat", enabled=True, ready=False,
+                reason="未找到本地命令：agy",
+            )
+        if not self._acp_permissions_ok():
+            return self._status(
+                "antigravity_acp", "chat", enabled=True, ready=False,
+                reason="AGY 权限配置缺失",
+            )
+        return self._status("antigravity_acp", "chat", enabled=True, ready=True)
+
+    def _openai_image_status(self) -> RegistryStatus:
+        presets = [
+            item
+            for item in (self._section("models").get("image_presets") or [])
+            if isinstance(item, Mapping)
+        ]
+        if not presets:
+            return self._status(
+                "openai_api", "image", enabled=False, ready=False,
+                reason="未配置生图预设",
+            )
+        active_id = str(
+            self._section("models").get("image_active_preset_id") or ""
+        ).strip()
+        active = next(
+            (item for item in presets if str(item.get("id") or "") == active_id),
+            presets[0],
+        )
+        if not bool(active.get("base_url")):
+            return self._status(
+                "openai_api", "image", enabled=True, ready=False,
+                reason="生图预设缺少 API 地址",
+            )
+        preset_id = str(active.get("id") or "")
+        key = (
+            self._get_secret(f"image_gen_api_presets.{preset_id}.api_key")
+            if preset_id
+            else ""
+        )
+        if not key:
+            return self._status(
+                "openai_api", "image", enabled=True, ready=False,
+                reason="生图预设缺少 API Key",
+            )
+        return self._status("openai_api", "image", enabled=True, ready=True)
+
+    def _embedding_statuses(self) -> tuple[RegistryStatus, RegistryStatus]:
+        gemini_key = bool(
+            self._get_secret("gemini_free_key") or self._get_secret("gemini_key")
+        )
+        gemini = self._status(
+            "gemini",
+            "embedding",
+            enabled=True,
+            ready=gemini_key,
+            reason="" if gemini_key else "缺少 Gemini 密钥",
+        )
+        base_url = str(
+            self._section("models", "embedding").get("base_url") or ""
+        ).strip()
+        if not base_url:
+            custom = self._status(
+                "custom_openai", "embedding", enabled=False, ready=False,
+                reason="未配置嵌入模型地址",
+            )
+        elif not self._get_secret("embedding_api_key"):
+            custom = self._status(
+                "custom_openai", "embedding", enabled=True, ready=False,
+                reason="缺少嵌入模型 API Key",
+            )
+        else:
+            custom = self._status(
+                "custom_openai", "embedding", enabled=True, ready=True
+            )
+        return gemini, custom
+
+    def _asr_status(self, provider_id: str) -> RegistryStatus:
+        if provider_id == "dashscope":
+            return self._gated_status(
+                "dashscope",
+                "asr",
+                "dashscope_asr",
+                secret_names=("asr_api_key",),
+                label="语音转文字 API Key",
             )
         ready = bool(
             self._get_secret("asr_api_key") or self._get_secret("siliconflow_key")
         )
-        return RegistryStatus(
-            provider=provider_id,
-            capability="asr",
+        return self._status(
+            "openai",
+            "asr",
             enabled=True,
             ready=ready,
             reason="" if ready else "缺少语音转文字 API Key",
         )
+
+    def _tavily_status(self) -> RegistryStatus:
+        if self._search_adapter is None:
+            return self._status(
+                "tavily", "search", enabled=True, ready=False,
+                reason="缺少Tavily API Key",
+            )
+        ready, reason = self._search_adapter.readiness()
+        return self._status(
+            "tavily",
+            "search",
+            enabled=bool(getattr(self._search_adapter, "enabled", True)),
+            ready=ready,
+            reason=reason,
+        )
+
+    def asr_status(self, provider_id: str = "dashscope") -> RegistryStatus:
+        """Backward-compatible single-provider ASR readiness view."""
+        return self._asr_status(provider_id)
+
+    # ── capability defaults / explicit fallback ─────────────────────────
+    def default_chat_model(self) -> str:
+        configured = str(
+            (self._section("models").get("defaults") or {}).get("chat") or ""
+        ).strip()
+        if configured:
+            info = self.catalog.get(configured)
+            if info is not None and not info.disabled:
+                return configured
+        for key in self.catalog.model_keys(visible_only=True):
+            return key
+        return ""
+
+    def default_for(self, capability: str) -> str:
+        """Resolve one capability's default provider (chat: a model key)."""
+        capability = str(capability or "").strip()
+        configured = str(
+            (self._section("models").get("defaults") or {}).get(capability) or ""
+        ).strip()
+        if capability == "chat":
+            return self.default_chat_model()
+        if capability == "tts":
+            return configured if configured in self._tts_adapters else "siliconflow"
+        if capability == "asr":
+            if configured in self._asr_adapters:
+                return configured
+            configured_section = str(
+                self._section("integrations", "asr").get("provider") or ""
+            ).strip()
+            return configured_section if configured_section in self._asr_adapters else "openai"
+        if capability == "image":
+            if configured in self._image_adapters:
+                return configured
+            active = str(
+                self._section("models").get("image_provider") or "existing"
+            ).strip()
+            if active in ("codex", "flowai", "gemini"):
+                return active
+            return "openai_api" if self._openai_image_status().ready else "gemini"
+        if capability == "embedding":
+            if configured in ("gemini", "custom_openai"):
+                return configured
+            base_url = str(
+                self._section("models", "embedding").get("base_url") or ""
+            ).strip()
+            return "custom_openai" if base_url else "gemini"
+        if capability == "search":
+            return "tavily"
+        return configured
+
+    def fallbacks_for(self, capability: str) -> tuple[str, ...]:
+        value = self._section("models").get("fallbacks")
+        if not isinstance(value, Mapping):
+            return ()
+        items = value.get(str(capability or "").strip())
+        if not isinstance(items, (list, tuple)):
+            return ()
+        return tuple(str(item).strip() for item in items if str(item).strip())
+
+    def fallback_chain(
+        self, capability: str, *, primary: str | None = None
+    ) -> tuple[str, ...]:
+        """The default plus the explicit fallbacks; empty fallbacks yield one entry."""
+        first = str(primary or "").strip() or self.default_for(capability)
+        chain: list[str] = []
+        for item in (first, *self.fallbacks_for(capability)):
+            if item and item not in chain:
+                chain.append(item)
+        return tuple(chain)
+
+    async def call_with_fallback(
+        self,
+        capability: str,
+        factory: Callable[[str], Any],
+        *,
+        primary: str | None = None,
+        label: Callable[[str], str] | None = None,
+    ) -> Any:
+        """Await one provider attempt, retrying only explicit fallbacks.
+
+        Cancellation and bad requests are never replayed; other provider
+        failures advance through the configured order.  The final failure names
+        every attempted provider without exposing secrets.
+        """
+        chain = self.fallback_chain(capability, primary=primary)
+        attempted: list[str] = []
+        for index, name in enumerate(chain):
+            attempted.append(label(name) if label is not None else name)
+            try:
+                return await factory(name)
+            except (ProviderCancelledError, BadRequestError):
+                raise
+            except ProviderError as error:
+                if index == len(chain) - 1:
+                    raise _fallback_error(error, attempted) from None
+                continue
+        raise ConfigError(
+            f"{capability} 没有可用 Provider",
+            capability=capability,
+            code="no_provider",
+        )  # pragma: no cover - chain is never empty unless default_for fails
+
+    async def stream_with_fallback(
+        self,
+        capability: str,
+        factory: Callable[[str], AsyncIterator[Any]],
+        *,
+        primary: str | None = None,
+        is_visible: Callable[[Any], bool] | None = None,
+        label: Callable[[str], str] | None = None,
+    ) -> AsyncIterator[Any]:
+        """Stream one provider attempt, stopping fallback after visible output."""
+        chain = self.fallback_chain(capability, primary=primary)
+        visible_emitted = False
+        attempted: list[str] = []
+        for index, name in enumerate(chain):
+            attempted.append(label(name) if label is not None else name)
+            try:
+                async for item in factory(name):
+                    if is_visible is not None and is_visible(item):
+                        visible_emitted = True
+                    yield item
+                return
+            except (ProviderCancelledError, BadRequestError):
+                raise
+            except ProviderError as error:
+                if visible_emitted or index == len(chain) - 1:
+                    raise _fallback_error(error, attempted) from None
+                continue
+
+    async def stream_chat_with_fallback(
+        self,
+        request: ChatRequest,
+        *,
+        model_key: str | None = None,
+    ) -> AsyncIterator[ChatChunk]:
+        """Chat stream honoring ``models.defaults.chat`` and explicit fallbacks.
+
+        Fallback entries are model keys when present in the catalog; a bare
+        provider id is accepted as well.  Every attempt goes through its bound
+        adapter so the usage sink records one entry per attempt.
+        """
+        primary = str(model_key or "").strip() or self.default_chat_model()
+
+        def _factory(name: str) -> AsyncIterator[ChatChunk]:
+            info = self.catalog.get(name)
+            if info is not None:
+                bound = self.chat(name)
+                candidate_request = replace(
+                    request, model=info.model, model_key=name
+                )
+            else:
+                bound = self.chat_by_provider(name)
+                candidate_request = replace(request, model="", model_key="")
+            return bound.stream(candidate_request)
+
+        def _label(name: str) -> str:
+            info = self.catalog.get(name)
+            return info.provider if info is not None else name
+
+        async for chunk in self.stream_with_fallback(
+            "chat",
+            _factory,
+            primary=primary,
+            is_visible=_chat_chunk_visible,
+            label=_label,
+        ):
+            yield chunk
 
     def image(self, provider_id: str) -> BoundImageProvider:
         adapter = self._image_adapters.get(provider_id)
@@ -866,158 +1414,125 @@ class ProviderRegistry:
         return BoundSearchProvider(adapter, sink=self._usage_sink)
 
     def statuses(self) -> tuple[RegistryStatus, ...]:
-        statuses = []
-        gemini_ready = bool(self._get_secret("gemini_key"))
+        """The single readiness source: one entry per provider/capability.
 
-        models_config = self._config.get("models") or {}
-        vertex_path = str(models_config.get("vertex_credentials_path") or "")
-        path_exists = self._probes.get("path_exists", os.path.isfile)
-        vertex_ready = bool(vertex_path) and bool(path_exists(vertex_path))
-        if not vertex_path:
-            vertex_reason = "未配置 Vertex 凭证路径"
-        elif not vertex_ready:
-            vertex_reason = "缺少 Vertex 凭证文件"
-        else:
-            vertex_reason = ""
-
-        custom_entries = [
-            info
-            for info in self.catalog.iter_entries()
-            if info.provider == "custom_openai"
-        ]
-        custom_enabled = bool(custom_entries)
-        custom_ready = custom_enabled and all(
-            bool(info.raw.get("base_url")) for info in custom_entries
-        )
-        if not custom_enabled:
-            custom_reason = "未配置自定义线路"
-        elif not custom_ready:
-            custom_reason = "自定义线路缺少 API 地址"
-        else:
-            custom_reason = ""
-
-        statuses.append(
-            RegistryStatus(
-                provider="gemini",
-                capability="chat",
-                enabled=True,
-                ready=gemini_ready,
-                reason="" if gemini_ready else "缺少 Gemini 密钥",
-            )
-        )
-
-        def section(*path: str) -> Mapping[str, Any]:
-            value: Any = self._config
-            for key in path:
-                if not isinstance(value, Mapping):
-                    return {}
-                value = value.get(key)
-            return value if isinstance(value, Mapping) else {}
-
+        Integration-backed providers reuse the integration registry's
+        ``enabled -> 未开启`` and missing-requirement semantics; core providers
+        probe their own key/credential/binary/module/path requirements.  Every
+        reason is Chinese, explainable and secret-free.
+        """
         silicon_ready = bool(self._get_secret("siliconflow_key"))
-        statuses.append(
-            RegistryStatus(
-                provider="siliconflow",
-                capability="tts",
-                enabled=True,
-                ready=silicon_ready,
-                reason="" if silicon_ready else "缺少硅基流动 API Key",
-            )
-        )
-
-        find_spec = self._probes.get("find_spec")
         edge_ready = True
         edge_reason = ""
+        find_spec = self._probes.get("find_spec")
         if callable(find_spec):
-            try:
-                edge_ready = bool(find_spec("edge_tts"))
-            except Exception:  # pragma: no cover - probe failures stay non-fatal
-                edge_ready = True
+            edge_ready = bool(self._find_spec("edge_tts"))
             if not edge_ready:
                 edge_reason = "缺少 edge_tts 依赖"
-        statuses.append(
-            RegistryStatus(
-                provider="edge",
-                capability="tts",
-                enabled=True,
-                ready=edge_ready,
-                reason=edge_reason,
-            )
-        )
 
-        minimax = section("integrations", "minimax_tts")
-        minimax_enabled = bool(minimax.get("enabled", False))
-        minimax_ready = minimax_enabled and bool(self._get_secret("minimax_tts_key"))
-        if not minimax_enabled:
-            minimax_reason = "未开启"
-        elif not minimax_ready:
-            minimax_reason = "缺少 MiniMax API Key"
-        else:
-            minimax_reason = ""
-        statuses.append(
-            RegistryStatus(
-                provider="minimax",
-                capability="tts",
-                enabled=minimax_enabled,
-                ready=minimax_ready,
-                reason=minimax_reason,
-            )
-        )
-
-        elevenlabs = section("integrations", "elevenlabs")
+        elevenlabs_section = self._section("integrations", "elevenlabs")
         elevenlabs_enabled = bool(
-            elevenlabs.get("enabled", False)
-            or elevenlabs.get("expressive_voice_enabled", False)
+            elevenlabs_section.get("enabled", False)
+            or elevenlabs_section.get("expressive_voice_enabled", False)
         )
         elevenlabs_ready = elevenlabs_enabled and bool(
             self._get_secret("elevenlabs_tts_key")
         )
-        if not elevenlabs_enabled:
-            elevenlabs_reason = "未开启"
-        elif not elevenlabs_ready:
-            elevenlabs_reason = "缺少 ElevenLabs API Key"
-        else:
-            elevenlabs_reason = ""
-        statuses.append(
-            RegistryStatus(
-                provider="elevenlabs",
-                capability="tts",
+        embedding_gemini, embedding_custom = self._embedding_statuses()
+
+        return (
+            # chat
+            self._gemini_status("chat"),
+            self._vertex_status(),
+            self._custom_chat_status(),
+            self._codex_chat_status(),
+            self._acp_status(),
+            # tts
+            self._status(
+                "siliconflow",
+                "tts",
+                enabled=True,
+                ready=silicon_ready,
+                reason="" if silicon_ready else "缺少硅基流动 API Key",
+            ),
+            self._status(
+                "edge",
+                "tts",
+                enabled=True,
+                ready=edge_ready,
+                reason=edge_reason,
+            ),
+            self._gated_status(
+                "minimax",
+                "tts",
+                "minimax_tts",
+                secret_names=("minimax_tts_key",),
+                label="MiniMax API Key",
+            ),
+            self._status(
+                "elevenlabs",
+                "tts",
                 enabled=elevenlabs_enabled,
                 ready=elevenlabs_ready,
-                reason=elevenlabs_reason,
-            )
+                reason=(
+                    "未开启"
+                    if not elevenlabs_enabled
+                    else ("" if elevenlabs_ready else "缺少ElevenLabs API Key")
+                ),
+            ),
+            # asr
+            self._asr_status("openai"),
+            self._asr_status("dashscope"),
+            # image
+            self._gemini_status("image"),
+            self._openai_image_status(),
+            self._cli_integration_status("codex", "image", "codex_image"),
+            self._cli_integration_status("flowai", "image", "flowwall_image"),
+            # embedding
+            embedding_gemini,
+            embedding_custom,
+            # search
+            self._tavily_status(),
         )
 
-        statuses.append(
-            RegistryStatus(
-                provider="vertex",
-                capability="chat",
-                enabled=True,
-                ready=vertex_ready,
-                reason=vertex_reason,
-            )
-        )
-        statuses.append(
-            RegistryStatus(
-                provider="custom_openai",
-                capability="chat",
-                enabled=custom_enabled,
-                ready=custom_ready,
-                reason=custom_reason,
-            )
-        )
-        if self._search_adapter is not None:
-            ready, reason = self._search_adapter.readiness()
-            statuses.append(
-                RegistryStatus(
-                    provider=getattr(self._search_adapter, "provider_id", "tavily"),
-                    capability="search",
-                    enabled=bool(getattr(self._search_adapter, "enabled", True)),
-                    ready=ready,
-                    reason=reason,
-                )
-            )
-        return tuple(statuses)
+    def integration_statuses(self) -> dict[str, RegistryStatus]:
+        """The six-capability integration ids backed by registry semantics.
+
+        Out-of-scope integrations stay in ``integration_registry``; callers
+        overlay this mapping on top of it.
+        """
+        return {
+            "dashscope_asr": self._asr_status("dashscope"),
+            "minimax_tts": self._gated_status(
+                "minimax",
+                "tts",
+                "minimax_tts",
+                secret_names=("minimax_tts_key",),
+                label="MiniMax API Key",
+            ),
+            "elevenlabs": self._gated_status(
+                "elevenlabs",
+                "tts",
+                "elevenlabs",
+                secret_names=("elevenlabs_tts_key",),
+                label="ElevenLabs API Key",
+            ),
+            "expressive_voice": self._gated_status(
+                "elevenlabs",
+                "tts",
+                "elevenlabs",
+                secret_names=("elevenlabs_tts_key",),
+                label="ElevenLabs API Key",
+                enabled_path="expressive_voice_enabled",
+            ),
+            "codex_image": self._cli_integration_status(
+                "codex", "image", "codex_image"
+            ),
+            "flowwall_image": self._cli_integration_status(
+                "flowai", "image", "flowwall_image"
+            ),
+            "tavily": self._tavily_status(),
+        }
 
 
 def _cli_transport(transports: Mapping[str, Any], provider: str) -> CliTransport:
@@ -1094,6 +1609,9 @@ def build_registry(
     usage_sink: UsageSink | None = None,
     embedding: Mapping[str, Any] | None = None,
     embedding_client: httpx.AsyncClient | None = None,
+    data_dir: str | Path | None = None,
+    source_dir: str | Path | None = None,
+    home_dir: str | Path | None = None,
 ) -> ProviderRegistry:
     """Single composition seam used by every provider contract test.
 
@@ -1116,6 +1634,15 @@ def build_registry(
     embedding_http = _http_client(options, client=embedding_client)
     resolved_catalog = catalog or ModelCatalog(models)
     probe_options = dict(probes or {})
+    # Directory roots feed the cheap readiness probes (Codex login dir, ACP
+    # settings, integration paths); explicit ``probes`` values still win.
+    for name, value in (
+        ("data_dir", data_dir),
+        ("source_dir", source_dir),
+        ("home_dir", home_dir),
+    ):
+        if value is not None:
+            probe_options.setdefault(name, str(value))
     models_config = dict(config_snapshot.get("models") or {})
     vertex_credentials_path = str(
         models_config.get("vertex_credentials_path") or ""

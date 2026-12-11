@@ -9,6 +9,7 @@ import re
 import httpx
 from websockets.asyncio.client import connect
 
+import config as config_module
 from config import SETTINGS, get_key, get_secret, integration_enabled
 from providers import AsrRequest, build_registry
 from providers.asr.base import to_pcm as _to_pcm
@@ -45,16 +46,44 @@ def normalize_asr_settings(settings: dict) -> dict:
     return config
 
 
+def _asr_readiness(provider: str):
+    """Registry-backed ASR readiness; no independent key/switch logic here."""
+    snapshot = {
+        'integrations': {
+            'dashscope_asr': {
+                'enabled': bool(integration_enabled('dashscope_asr')),
+            }
+        }
+    }
+
+    def secret(name: str) -> str:
+        if name == 'asr_api_key':
+            return get_secret('asr_api_key') or get_key('siliconflow')
+        if name == 'siliconflow_key':
+            return get_key('siliconflow')
+        return get_secret(name)
+
+    return build_registry(snapshot, secret).asr_status(provider)
+
+
 def get_asr_config() -> dict:
     # The flat view intentionally has no key; only get_secret may resolve it.
     values = {**SETTINGS, 'asr_api_key': get_secret('asr_api_key')}
+    if not str(SETTINGS.get('asr_provider') or '').strip():
+        configured = config_module.configured_default('asr')
+        if configured in ('openai', 'dashscope'):
+            values['asr_provider'] = configured
     config = normalize_asr_settings(values)
-    if config['asr_provider'] == 'dashscope' and not integration_enabled('dashscope_asr'):
-        raise ValueError('DashScope 语音转写集成未开启')
+    status = _asr_readiness(config['asr_provider'])
+    if not status.enabled:
+        if config['asr_provider'] == 'dashscope':
+            raise ValueError('DashScope 语音转写集成未开启')
+        raise ValueError(status.reason or '语音转写集成未开启')
     if not config['asr_base_url']:
         config.update(asr_base_url=OPENAI_URL, asr_model=OPENAI_MODEL,
                       asr_api_key=get_key('siliconflow'))
-    if not config['asr_api_key']:
+    status = _asr_readiness(config['asr_provider'])
+    if not status.ready:
         raise ValueError('请先在设置中填写语音转文字 API Key')
     return config
 
