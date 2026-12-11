@@ -5,7 +5,6 @@ let privateMessageRevision = 0;
 let serverMessageIds = new Set();
 let models = [];
 let privateModelReady = Promise.resolve();
-const DEPRECATED_MODEL_PROVIDERS = new Set(["gemini_cli"]);
 let sending = false;
 let streamingAiId = null;
 let privateTypingStatus = null;
@@ -981,25 +980,6 @@ const remoteVoice = {
     voiceMicSource = 'remote';
   }
   $('voiceMicSource').value = voiceMicSource;
-})();
-
-// ── CLI 工具调用开关（通话、生图、生歌统一由工具能力管理） ──
-async function toggleGeminiCliTools() {
-  const enabled = $('geminiCliToolsToggle').checked;
-  try {
-    await fetch('/api/settings/gemini-cli-tools', {
-      method: 'PUT',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ enabled })
-    });
-  } catch(e) { console.warn('保存 CLI 工具设置失败', e); }
-}
-(async function initGeminiCliToolsToggle() {
-  try {
-    const r = await fetch('/api/settings/gemini-cli-tools');
-    const d = await r.json();
-    $('geminiCliToolsToggle').checked = !!d.gemini_cli_tools_enabled;
-  } catch(e) {}
 })();
 
 // ── TTS 语音合成（服务端流式 TTS via WebSocket） ──
@@ -2419,8 +2399,7 @@ function formatPrivateSystemNoticeContent(content) {
 
 // ── 渲染 ──
 function renderModelSelect() {
-  const visibleModels = models.filter(m => !DEPRECATED_MODEL_PROVIDERS.has(m.provider));
-  $("modelSelect").innerHTML = visibleModels.map(m =>
+  $("modelSelect").innerHTML = models.map(m =>
     `<option value="${m.key}">${m.key}</option>`
   ).join("");
 }
@@ -2459,7 +2438,7 @@ function renderPrivateRandomPool() {
   if (toggle) toggle.checked = enabled;
   if (listEl) {
     const visibleKeys = normalizePrivateRandomModels([
-      ...models.filter(m => !DEPRECATED_MODEL_PROVIDERS.has(m.provider)).map(m => m.key),
+      ...models.map(m => m.key),
       ...selectedList,
     ]);
     listEl.innerHTML = visibleKeys.length
