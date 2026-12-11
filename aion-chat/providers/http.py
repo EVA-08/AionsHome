@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any, AsyncIterator, Callable, Mapping
@@ -90,6 +91,25 @@ def _detail_from_body(body: bytes, secret: str) -> str:
     return redact(text, secret)
 
 
+_SAFE_CODE = re.compile(r"[a-z][a-z0-9_]{0,79}")
+
+
+def _error_code_from_body(body: bytes) -> str:
+    """Return a safe upstream error code (``moderation_blocked`` etc.)."""
+    try:
+        payload = json.loads((body or b"").decode("utf-8", errors="replace"))
+    except (ValueError, UnicodeDecodeError):
+        return ""
+    error = payload.get("error") if isinstance(payload, dict) else None
+    if not isinstance(error, dict):
+        return ""
+    for key in ("code", "type"):
+        value = error.get(key)
+        if isinstance(value, str) and _SAFE_CODE.fullmatch(value.strip()):
+            return value.strip()
+    return ""
+
+
 def _is_cancelled(cancel_event: Any) -> bool:
     return bool(cancel_event is not None and getattr(cancel_event, "is_set", lambda: False)())
 
@@ -127,6 +147,10 @@ class HttpJsonClient:
         """Mark the client closed for the application lifecycle."""
         self._closed = True
 
+    def make_client(self, timeout: float | None = None) -> httpx.AsyncClient:
+        """Create a client for one call (shared timeout/transport setup)."""
+        return self._make_client(timeout)
+
     def _make_client(self, timeout: float | None) -> httpx.AsyncClient:
         kwargs: dict[str, Any] = {
             "timeout": self._default_timeout if timeout is None else timeout,
@@ -134,6 +158,33 @@ class HttpJsonClient:
         if self._transport is not None:
             kwargs["transport"] = self._transport
         return httpx.AsyncClient(**kwargs)
+
+    def classify_response(
+        self,
+        status_code: int,
+        content: bytes = b"",
+        headers: Mapping[str, str] | None = None,
+        *,
+        secret: str = "",
+        provider: str = "",
+        capability: str = "",
+        model: str = "",
+    ) -> ProviderError:
+        """Map an HTTP response to the normalized provider error class."""
+        detail = _detail_from_body(content, secret)
+        retry_after = _retry_after_seconds((headers or {}).get("retry-after"))
+        error = error_for_status(
+            status_code,
+            detail=detail,
+            retry_after=retry_after,
+            provider=provider,
+            capability=capability,
+            model=model,
+        )
+        code = _error_code_from_body(content)
+        if code:
+            error.code = code
+        return error
 
     def _delay(self, attempt: int, retry_after: float | None) -> float:
         if retry_after is not None:

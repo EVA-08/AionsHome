@@ -3,36 +3,40 @@ AI 生图模块：订阅 CLI、Flow AI 或 OpenAI 兼容接口，未配置时沿
 支持 SELFIE（自拍）和 DRAW（自由绘图），两者均可带人物锚点
 """
 
-import base64, json, re, mimetypes, shutil, time, uuid
+import hashlib, json, re, mimetypes, shutil, time, uuid
 from contextvars import ContextVar
 from pathlib import Path
-from urllib.parse import urlsplit
 
 import httpx
 
-from config import SETTINGS, get_key, get_secret, PUBLIC_DIR, GEMINI_SAFETY_SETTINGS
+from config import SETTINGS, get_key, get_secret, PUBLIC_DIR
 from album import save_generated_image
 from system_logs import logged_ai_call
+from providers import (
+    ConfigError as ProviderConfigError,
+    ImageReference,
+    ImageRequest,
+    ProviderError,
+    TimeoutError as ProviderTimeoutError,
+    build_registry as build_provider_registry,
+)
+from providers.image.openai_api import (
+    GIF_MODELS,
+    STREAM_IDLE_TIMEOUT,
+    openai_preset_capabilities,
+    will_stream_official,
+)
 
 # 参考图位置（用于 SELFIE 模式）
 REFERENCE_IMAGE_PATH = PUBLIC_DIR / "生图锚点.jpg"
 SECONDARY_REFERENCE_IMAGE_PATH = PUBLIC_DIR / "2号机生图锚点.jpg"
 IMAGE_GEN_MODEL = "gemini-3.1-flash-lite-image"
 IMAGE_GEN_TIMEOUT = 600  # 静图、动图统一等待 10 分钟
-GIF_MODELS = {'gpt-image-2.6-flare', 'gpt-image-2.6-sunburst'}
 STUDIO_PROVIDERS = ('codex', 'flowai', 'openai_api', 'gemini')
 FLOWAI_PRESET_MODELS = (
     ('gpt_image2_5_flare', 'Image 2.5 Flare', 16),
     ('seedream_5_5', 'Seedream 5.5', 10),
 )
-# 代理隧道静默约 60 秒会被掐断：OpenAI 官方图片接口用流式 + 中间预览图保持连接上有数据。
-STREAM_IDLE_TIMEOUT = 90
-STREAM_PARTIAL_IMAGES = 2
-
-
-class _ImageStreamError(Exception):
-    """流式响应里的失败事件，只带错误码。"""
-
 
 _retry_selfie_reference = ContextVar('retry_selfie_reference', default=None)
 _model_label_override: ContextVar[str | None] = ContextVar('model_label_override', default=None)
@@ -152,14 +156,14 @@ def resolve_openai_image_preset(preset_id: str | None = None, settings: dict | N
 
 
 def preset_supports_gif(preset: dict | None) -> bool:
+    """GIF capability comes from provider/catalog metadata, not ad-hoc checks."""
     if not preset:
         return False
-    return (
-        (preset.get("model") or "").strip() in GIF_MODELS
-        and bool((preset.get("api_key") or "").strip())
-        and bool((preset.get("base_url") or "").strip())
-        and not str(preset.get("base_url") or "").rstrip("/").endswith("/chat/completions")
-    )
+    return openai_preset_capabilities(
+        model=str(preset.get("model") or ""),
+        base_url=str(preset.get("base_url") or ""),
+        has_key=bool(str(preset.get("api_key") or "").strip()),
+    ).supports_gif
 
 
 def supports_openai_api_gif(preset_id: str | None = None) -> bool:
@@ -177,32 +181,79 @@ def supports_gif_generation() -> bool:
     )
 
 
-def _openai_image_source(data: dict, *, output_format: str = 'png') -> str | None:
-    """兼容图片接口的 data 和聊天接口返回的图片内容。"""
-    def extract(value):
-        if isinstance(value, list):
-            return next((source for item in value if (source := extract(item))), None)
-        if isinstance(value, dict):
-            if value.get("b64_json"):
-                mime = 'image/gif' if data.get('output_format', output_format) == 'gif' else 'image/png'
-                return f"data:{mime};base64," + value["b64_json"]
-            for key in ("image_urls", "images", "image_url", "url", "content", "text"):
-                source = extract(value.get(key))
-                if source:
-                    return source
-        if isinstance(value, str):
-            value = value.strip()
-            if value.startswith(("https://", "http://", "data:image/")) and not re.search(r"\s", value):
-                return value
-            match = re.search(r"!\[[^\]]*\]\(\s*<?([^\s>]+?)>?(?:\s+\"[^\"]*\")?\s*\)", value)
-            if match:
-                return match.group(1)
-        return None
+# ── P3 Image Provider Registry ─────────────────────────────
+_IMAGE_REGISTRY = None
+_IMAGE_REGISTRY_GENERATION = None
 
-    choices = data.get("choices") or []
-    return (extract(data.get("data"))
-            or extract(choices[0].get("message", {}) if choices else {})
-            or extract(data.get("image_urls")))
+
+def _image_secret(name: str) -> str:
+    """Resolve image secrets through the existing business accessors.
+
+    Kept in this module so tests (and P2 callers) that patch
+    ``image_gen.get_key`` / ``image_gen.get_secret`` keep working.
+    """
+    if name == "gemini_key":
+        return get_key("gemini")
+    return get_secret(name)
+
+
+def _runtime_image_registry():
+    """Build/cache the registry from the current image config generation."""
+    global _IMAGE_REGISTRY, _IMAGE_REGISTRY_GENERATION
+    import config as config_module
+
+    snapshot = config_module.config_snapshot()
+    generation = hashlib.sha256(
+        json.dumps(
+            [snapshot, get_image_gen_presets(), get_key("gemini")],
+            sort_keys=True,
+            default=str,
+        ).encode("utf-8")
+    ).hexdigest()
+    if _IMAGE_REGISTRY is None or _IMAGE_REGISTRY_GENERATION != generation:
+        _IMAGE_REGISTRY = build_provider_registry(
+            snapshot, _image_secret, generation=generation
+        )
+        _IMAGE_REGISTRY_GENERATION = generation
+    return _IMAGE_REGISTRY
+
+
+def _prepare_image_references(is_selfie: bool, source_identity: str, references):
+    """Resolve selfie anchors and freeze references/labels for one provider call.
+
+    Reference resolution and label composition stay in the business layer; the
+    provider only receives paths, MIME types and pre-rendered labels.
+    """
+    from image_anchors import format_reference_label
+
+    refs = list(references or [])
+    reference_bytes = None
+    has_character_ref = any(r.get('kind') != 'user_ref' for r in refs)
+    if is_selfie and not has_character_ref:
+        reference = _selfie_reference_path(source_identity)
+        if reference.exists():
+            reference_bytes = reference.read_bytes()
+            refs.insert(0, {'name': '', 'path': reference, 'legacy_selfie': True})
+            print(f"[image_gen] SELFIE 模式，已附带参考图: {reference}")
+        else:
+            print(f"[image_gen] 参考图不存在: {reference}，降级为 DRAW 模式")
+
+    prepared = []
+    for index, ref in enumerate(refs, 1):
+        path = Path(ref['path'])
+        prepared.append(
+            ImageReference(
+                path=str(path),
+                name=str(ref.get('name') or ''),
+                kind=str(ref.get('kind') or ''),
+                purpose=str(ref.get('purpose') or ''),
+                mime_type=mimetypes.guess_type(path.name)[0] or 'image/jpeg',
+                label_inline=format_reference_label(index, ref, inline=True),
+                label_indexed=format_reference_label(index, ref, inline=False),
+                legacy_selfie=bool(ref.get('legacy_selfie')),
+            )
+        )
+    return tuple(prepared), reference_bytes
 
 
 def _rejection_message(detail: str, code) -> str:
@@ -214,172 +265,116 @@ def _rejection_message(detail: str, code) -> str:
     return f'{reason}（{detail}' + (f'，{code}' if code else '') + '）'
 
 
-async def _post_image_stream(client, url: str, api_key: str, request: dict) -> dict:
-    """流式请求图片接口，返回与非流式相同结构的结果；连接中断或长时间没有数据时重试一次。"""
-    timeout = httpx.Timeout(IMAGE_GEN_TIMEOUT, read=STREAM_IDLE_TIMEOUT)
-    for attempt in (1, 2):
-        try:
-            async with client.stream('POST', url, headers={"Authorization": f"Bearer {api_key}"},
-                                     timeout=timeout, **request) as response:
-                if response.status_code >= 400 or 'text/event-stream' not in response.headers.get('content-type', ''):
-                    await response.aread()
-                    response.raise_for_status()
-                    return response.json()
-                async for line in response.aiter_lines():
-                    if not line.startswith('data:'):
-                        continue
-                    try:
-                        event = json.loads(line[5:])
-                    except ValueError:
-                        continue
-                    kind = str(event.get('type') or '')
-                    if kind.endswith('.completed') and event.get('b64_json'):
-                        return {'data': [{'b64_json': event['b64_json']}],
-                                'output_format': event.get('output_format', 'png')}
-                    if kind == 'error' or kind.endswith('.failed'):
-                        error = event.get('error') if isinstance(event.get('error'), dict) else event
-                        raise _ImageStreamError(error.get('code') or error.get('type') or '')
-                raise httpx.RemoteProtocolError('image stream ended before completion')
-        except httpx.TransportError as exc:
-            if attempt == 2:
-                raise
-            print(f"[image_gen] 流式生图连接中断（{type(exc).__name__}），重试一次")
+def _image_error_message(exc: ProviderError, *, provider: str, stream: bool = False) -> str:
+    """Translate a normalized provider error into the legacy visible text."""
+    if provider == 'gemini':
+        if isinstance(exc, ProviderConfigError):
+            return '尚未配置 Gemini 生图 API Key'
+        if isinstance(exc, ProviderTimeoutError):
+            return 'Gemini 生图请求超时'
+        if exc.status_code:
+            return f"Gemini 生图请求失败（HTTP {exc.status_code}）"
+        return f"Gemini 生图连接或响应异常（{type(exc).__name__}）"
+
+    if isinstance(exc, ProviderTimeoutError):
+        if stream:
+            return (f"生图请求超时（{STREAM_IDLE_TIMEOUT} 秒没有收到数据，已重试一次），"
+                    "请稍后重试")
+        return f"生图请求超时（等待上限 {IMAGE_GEN_TIMEOUT} 秒），请稍后重试"
+    if exc.status_code:
+        return _rejection_message(f'HTTP {exc.status_code}', exc.code)
+    if stream and exc.code and exc.code != 'bad_response':
+        return _rejection_message('生成中途失败', exc.code)
+    return f"图片服务连接或响应异常（{type(exc).__name__}）"
+
+
+def _raise_legacy_image_error(exc: ProviderError, message: str) -> None:
+    if isinstance(exc, ProviderTimeoutError):
+        raise TimeoutError(message) from None
+    raise ValueError(message) from None
 
 
 async def _generate_openai_image(prompt: str, is_selfie: bool, source_identity: str,
                                  base_url: str, api_key: str, model: str, references=None,
                                  *, output_format: str | None = None, raise_errors=False) -> str | None:
-    stream = False
+    """Business wrapper: resolve references, delegate to the Registry, save album."""
+    stream = will_stream_official(
+        base_url=base_url, model=model, output_format=output_format
+    )
     try:
-        from image_anchors import format_reference_label
-        refs = list(references or [])
-        reference_bytes = None
-        has_character_ref = any(r.get('kind') != 'user_ref' for r in refs)
-        if is_selfie and not has_character_ref:
-            reference = _selfie_reference_path(source_identity)
-            if reference.exists():
-                reference_bytes = reference.read_bytes()
-                refs.insert(0, {'name': '', 'path': reference})
-            else:
-                print(f"[image_gen] 参考图不存在: {reference}，降级为 DRAW 模式")
-
-        url = base_url.rstrip("/")
-        # Relays often prefix GPT Image IDs with their billing labels.
-        image_endpoint = url.endswith(("/images/generations", "/images/edits"))
-        image_model_tokens = ("gpt-image", "h3-image", "minimax-image")
-        use_images = (image_endpoint
-                      or (any(tok in model.lower() for tok in image_model_tokens)
-                          and not url.endswith("/chat/completions")))
-        content = [{"type": "text", "text": prompt}]
-        files, labels = [], []
-        for index, ref in enumerate(refs, 1):
-            path = Path(ref['path'])
-            mime = mimetypes.guess_type(path.name)[0] or 'image/jpeg'
-            data = reference_bytes if (reference_bytes is not None and index == 1) else path.read_bytes()
-            label = format_reference_label(index, ref, inline=not use_images)
-            if use_images:
-                files.append(('image[]', (f'anchor-{index}{path.suffix}', data, mime)))
-                if label:
-                    labels.append(label)
-            else:
-                if label:
-                    content.append({'type': 'text', 'text': label})
-                encoded = base64.b64encode(data).decode('ascii')
-                content.append({'type': 'image_url', 'image_url': {'url': f'data:{mime};base64,{encoded}'}})
-
-        if use_images:
-            url = url.removesuffix("/images/generations").removesuffix("/images/edits")
-            if not image_endpoint and not url.endswith("/v1"):
-                url += "/v1"
-            if files:
-                url += "/images/edits"
-                request = {'data': {'model': model, 'prompt': '\n'.join([*labels, prompt]), 'n': '1'},
-                           'files': files}
-            else:
-                url += "/images/generations"
-                request = {'json': {'model': model, 'prompt': prompt, 'n': 1}}
-            if output_format == 'gif':
-                animation = {'output_format': 'gif', 'frame_count': 9,
-                             'frame_duration_ms': 200, 'size': 'auto'}
-                if files:
-                    request['data'].update({key: str(value) for key, value in animation.items()})
-                else:
-                    request['json'].update(animation)
-            elif urlsplit(url).hostname == 'api.openai.com':
-                stream = True
-                if files:
-                    request['data'].update(stream='true', partial_images=str(STREAM_PARTIAL_IMAGES))
-                else:
-                    request['json'].update(stream=True, partial_images=STREAM_PARTIAL_IMAGES)
-        else:
-            if not url.endswith("/chat/completions"):
-                url += "/chat/completions" if url.endswith("/v1") else "/v1/chat/completions"
-            request = {'json': {"model": model, "stream": False, "messages": [{"role": "user", "content": content}]}}
-        async with httpx.AsyncClient(timeout=IMAGE_GEN_TIMEOUT) as client:
-            print(f"[image_gen] 使用自定义生图模型: {model}")
-            if stream:
-                body = await _post_image_stream(client, url, api_key, request)
-            else:
-                response = await client.post(
-                    url,
-                    headers={"Authorization": f"Bearer {api_key}"},
-                    **request,
-                )
-                response.raise_for_status()
-                body = response.json()
-            source = _openai_image_source(body, output_format=output_format or 'png')
-            if not source:
-                print("[image_gen] 自定义接口响应中未找到图片")
-                return None
-            if source.startswith("data:image/"):
-                header, encoded = source.split(",", 1)
-                if ";base64" not in header:
-                    raise ValueError("图片数据不是 Base64 格式")
-                image_bytes = base64.b64decode(encoded, validate=True)
-            elif source.startswith(("https://", "http://")):
-                # 图片通常位于独立 CDN，不向下载地址传递中转站的 Key。
-                image_response = await client.get(source, follow_redirects=True)
-                image_response.raise_for_status()
-                image_bytes = image_response.content
-            else:
-                raise ValueError("不支持的图片地址格式")
-
-        return await save_generated_image(image_bytes, prompt=prompt, model=model,
-                                          actor=source_identity, kind="selfie" if is_selfie else "draw",
-                                          reference_bytes=reference_bytes)
-    except httpx.TimeoutException as exc:
-        if stream:
-            print(f"[image_gen] 自定义生图超时（{type(exc).__name__}，{STREAM_IDLE_TIMEOUT} 秒没有收到数据，已重试一次），未切换至 Gemini")
-            if raise_errors:
-                raise TimeoutError(f"生图请求超时（{STREAM_IDLE_TIMEOUT} 秒没有收到数据，已重试一次），请稍后重试") from exc
+        prepared, reference_bytes = _prepare_image_references(
+            is_selfie, source_identity, references
+        )
+        request = ImageRequest(
+            prompt=prompt,
+            model=model,
+            is_selfie=is_selfie,
+            references=prepared,
+            output_format=output_format or 'png',
+            base_url=base_url,
+            api_key=api_key,
+        )
+        print(f"[image_gen] 使用自定义生图模型: {model}")
+        result = await _runtime_image_registry().image("openai_api").generate(request)
+        return await save_generated_image(
+            result.data, prompt=prompt, model=model, actor=source_identity,
+            kind="selfie" if is_selfie else "draw", reference_bytes=reference_bytes,
+        )
+    except ProviderError as exc:
+        message = _image_error_message(exc, provider='openai_api', stream=stream)
+        if exc.code in ('no_image', 'empty_image'):
+            print(f"[image_gen] {message}")
             return None
-        print(f"[image_gen] 自定义生图超时（{type(exc).__name__}，等待上限 {IMAGE_GEN_TIMEOUT} 秒），未切换至 Gemini")
-        if raise_errors:
-            raise TimeoutError(f"生图请求超时（等待上限 {IMAGE_GEN_TIMEOUT} 秒），请稍后重试") from exc
-    except httpx.HTTPStatusError as exc:
-        code = ''
-        try:
-            body = exc.response.json()
-            error = body.get('error') if isinstance(body, dict) else None
-            if isinstance(error, dict):
-                code = error.get('code') or error.get('type') or ''
-        except ValueError:
-            pass
-        message = _rejection_message(f'HTTP {exc.response.status_code}', code)
         print(f"[image_gen] {message}，未切换至 Gemini")
         if raise_errors:
-            raise ValueError(message) from None
-    except _ImageStreamError as exc:
-        message = _rejection_message('生成中途失败', exc.args[0])
-        print(f"[image_gen] {message}，未切换至 Gemini")
-        if raise_errors:
-            raise ValueError(message) from None
+            _raise_legacy_image_error(exc, message)
+        return None
     except Exception as exc:
-        # 不打印请求 URL、响应正文等可能包含凭据的内容。
+        # Album/reference failures keep the legacy "no fallback" behavior.
         print(f"[image_gen] 自定义生图失败（{type(exc).__name__}），未切换至 Gemini")
         if raise_errors:
             raise ValueError(f"图片服务连接或响应异常（{type(exc).__name__}）") from None
-    return None
+        return None
+
+
+async def _generate_gemini_image(prompt: str, is_selfie: bool, source_identity: str, *,
+                                 references=None, output_format: str | None = None,
+                                 raise_errors=False) -> str | None:
+    """Gemini route through the Registry; album/naming stay here."""
+    try:
+        prepared, reference_bytes = _prepare_image_references(
+            is_selfie, source_identity, references
+        )
+        request = ImageRequest(
+            prompt=prompt,
+            model=IMAGE_GEN_MODEL,
+            is_selfie=is_selfie,
+            references=prepared,
+            output_format=output_format or 'png',
+        )
+        result = await _runtime_image_registry().image("gemini").generate(request)
+        return await save_generated_image(
+            result.data, prompt=prompt, model=IMAGE_GEN_MODEL, actor=source_identity,
+            kind="selfie" if is_selfie else "draw", reference_bytes=reference_bytes,
+        )
+    except ProviderError as exc:
+        message = _image_error_message(exc, provider='gemini')
+        if exc.code in ('no_image', 'empty_image'):
+            print(f"[image_gen] {message}")
+            return None
+        if isinstance(exc, ProviderConfigError):
+            print("[image_gen] 没有 Gemini API Key，无法生图")
+        else:
+            print(f"[image_gen] {message}")
+        if raise_errors:
+            _raise_legacy_image_error(exc, message)
+        return None
+    except Exception as exc:
+        message = f"Gemini 生图连接或响应异常（{type(exc).__name__}）"
+        print(f"[image_gen] {message}")
+        if raise_errors:
+            raise ValueError(message) from None
+        return None
 
 
 async def _generate_codex_image(prompt, is_selfie, source_identity, *, references=None, raise_errors=False):
@@ -520,6 +515,7 @@ async def generate_image(prompt: str, is_selfie: bool = False, source_identity: 
     elif output_format == 'gif' and (flow_model or not supports_gif_generation()):
         raise ValueError('当前生图线路不支持 GIF，请使用 GPT Image 2.6 的图片 API。')
 
+    # ── CLI / non-HTTP routes (P3-T10 / #59 migrates these) ──
     use_flowai = (provider == 'flowai') if provider is not None else bool(flow_model or SETTINGS.get('image_gen_provider') == 'flowai')
     if use_flowai:
         from flowai_image_gen import generate_flowai_image, FLARE
@@ -538,6 +534,7 @@ async def generate_image(prompt: str, is_selfie: bool = False, source_identity: 
             return await _generate_codex_image(prompt, is_selfie, source_identity, references=references, raise_errors=True)
         return await _generate_codex_image(prompt, is_selfie, source_identity, references=references)
 
+    # ── HTTP routes (Gemini / custom image API) via the Provider Registry ──
     if provider == 'openai_api':
         try:
             preset = resolve_openai_image_preset(openai_preset_id)
@@ -583,96 +580,10 @@ async def generate_image(prompt: str, is_selfie: bool = False, source_identity: 
                 **options,
             )
 
-    api_key = get_key("gemini")
-    if not api_key:
-        if raise_errors:
-            raise ValueError("尚未配置 Gemini 生图 API Key")
-        print("[image_gen] 没有 Gemini API Key，无法生图")
-        return None
-
-    # 构建请求内容
-    from image_anchors import format_reference_label
-    refs = list(references or [])
-    ref_bytes = None
-    has_character_ref = any(r.get('kind') != 'user_ref' for r in refs)
-    if is_selfie and not has_character_ref:
-        reference_image_path = _selfie_reference_path(source_identity)
-        if reference_image_path.exists():
-            ref_bytes = reference_image_path.read_bytes()
-            refs.insert(0, {'name': '', 'path': reference_image_path})
-            print(f"[image_gen] SELFIE 模式，已附带参考图: {reference_image_path}")
-        else:
-            print(f"[image_gen] 参考图不存在: {reference_image_path}，降级为 DRAW 模式")
-
-    parts = [{"text": prompt}]
-    for index, ref in enumerate(refs, 1):
-        path = Path(ref['path'])
-        label = format_reference_label(index, ref, inline=True)
-        if label:
-            parts.append({'text': label})
-        data = ref_bytes if (ref_bytes is not None and index == 1) else path.read_bytes()
-        mime = 'image/jpeg' if (ref_bytes is not None and index == 1) else (mimetypes.guess_type(path.name)[0] or 'image/jpeg')
-        parts.append({'inlineData': {'mimeType': mime,
-                                     'data': base64.b64encode(data).decode('ascii')}})
-
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{IMAGE_GEN_MODEL}:generateContent?key={api_key}"
-
-    payload = {
-        "contents": [{"parts": parts}],
-        "generationConfig": {
-            "responseModalities": ["IMAGE", "TEXT"],
-        },
-        "safetySettings": GEMINI_SAFETY_SETTINGS,
-    }
-
-    try:
-        async with httpx.AsyncClient(timeout=IMAGE_GEN_TIMEOUT) as client:
-            print(f"[image_gen] 开始生图... prompt: {prompt[:80]}")
-            resp = await client.post(url, json=payload)
-            resp.raise_for_status()
-            data = resp.json()
-
-            # 解析响应，提取图片
-            candidates = data.get("candidates", [])
-            if not candidates:
-                error_msg = data.get("error", {}).get("message", "未知错误")
-                print(f"[image_gen] API 返回空 candidates: {error_msg}")
-                return None
-
-            content_parts = candidates[0].get("content", {}).get("parts", [])
-            image_data = None
-
-            for part in content_parts:
-                inline = part.get("inlineData")
-                if inline and inline.get("mimeType", "").startswith("image/"):
-                    image_data = inline["data"]
-                    break
-
-            if not image_data:
-                print("[image_gen] 响应中未找到图片数据")
-                return None
-
-            return await save_generated_image(base64.b64decode(image_data), prompt=prompt,
-                                              model=IMAGE_GEN_MODEL, actor=source_identity,
-                                              kind="selfie" if is_selfie else "draw", reference_bytes=ref_bytes)
-
-    except httpx.TimeoutException:
-        if raise_errors:
-            raise TimeoutError('Gemini 生图请求超时') from None
-        print("[image_gen] Gemini 生图请求超时")
-        return None
-    except httpx.HTTPStatusError as e:
-        message = f"Gemini 生图请求失败（HTTP {e.response.status_code}）"
-        print(f"[image_gen] {message}")
-        if raise_errors:
-            raise ValueError(message) from None
-        return None
-    except Exception as e:
-        message = f"Gemini 生图连接或响应异常（{type(e).__name__}）"
-        print(f"[image_gen] {message}")
-        if raise_errors:
-            raise ValueError(message) from None
-        return None
+    return await _generate_gemini_image(
+        prompt, is_selfie, source_identity,
+        references=references, output_format=output_format, raise_errors=raise_errors,
+    )
 
 
 async def generate_chat_image(prompt: str, is_selfie: bool = False, source_identity: str = '', *, on_prepared=None, user_references=None):
