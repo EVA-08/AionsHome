@@ -172,6 +172,71 @@ class HttpJsonClient:
                 "调用已取消", provider=provider, capability=capability, model=model
             )
 
+    async def post(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: Mapping[str, str] | None = None,
+        json: Any = None,
+        data: Any = None,
+        files: Any = None,
+        timeout: float | None = None,
+        cancel_event: Any = None,
+        provider: str = "",
+        capability: str = "",
+        model: str = "",
+        secret: str = "",
+    ) -> httpx.Response:
+        """One non-streaming request with normalized error mapping.
+
+        Used by multipart/JSON capabilities (ASR, TTS, embedding, search).
+        Deliberately does not retry: the caller's capability decides whether a
+        repeated request is safe.
+        """
+        self._guard_cancel(
+            cancel_event, provider=provider, capability=capability, model=model
+        )
+        try:
+            async with self._make_client(timeout) as client:
+                response = await client.post(
+                    url,
+                    headers=headers,
+                    json=json,
+                    data=data,
+                    files=files,
+                )
+        except ProviderError:
+            raise
+        except httpx.TimeoutException as exc:
+            raise ProviderTimeoutError(
+                "Provider 请求超时",
+                provider=provider,
+                capability=capability,
+                model=model,
+                detail=redact(type(exc).__name__, secret),
+            ) from None
+        except httpx.HTTPError as exc:
+            raise UpstreamError(
+                "Provider 上游连接失败",
+                provider=provider,
+                capability=capability,
+                model=model,
+                detail=redact(type(exc).__name__, secret),
+            ) from None
+
+        if response.status_code != 200:
+            body = await response.aread()
+            raise error_for_status(
+                response.status_code,
+                detail=_detail_from_body(body, secret),
+                retry_after=_retry_after_seconds(response.headers.get("retry-after")),
+                provider=provider,
+                capability=capability,
+                model=model,
+            )
+        return response
+
     async def post_json(
         self,
         url: str,
