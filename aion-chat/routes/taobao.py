@@ -1,7 +1,7 @@
 """Standalone shopping API: only verified search candidates can be collected."""
 import asyncio
 import time
-from typing import Literal
+from typing import Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -35,7 +35,8 @@ class SaveBody(ActorBody):
 class SettingsBody(BaseModel):
     transport: Literal["native_bridge", "http"]
     url: str = Field(max_length=500)
-    autonomy_enabled: bool = True
+    # Omitted means "keep the stored/default autonomy switch" (#47).
+    autonomy_enabled: Optional[bool] = None
 
 
 @router.get("/state")
@@ -80,11 +81,13 @@ async def settings(body: SettingsBody):
         raise HTTPException(409, "正在逛淘宝，请结束后再修改连接设置")
     try:
         values = normalize_connection_settings(body.model_dump())
-        config.update_integration("taobao", {
+        updates = {
             "transport": values["transport"],
             "url": values["url"],
-            "enabled": values["autonomy_enabled"],
-        })
+        }
+        if body.autonomy_enabled is not None:
+            updates["enabled"] = bool(body.autonomy_enabled)
+        config.update_integration("taobao", updates)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
     except config.ConfigValidationError as exc:

@@ -888,27 +888,55 @@ def _read_json_file(path: Path) -> Any:
         ) from None
 
 
-_LEGACY_MODEL_FIELDS = ("image_base_url", "image_model")
+_LEGACY_MODEL_FIELDS = (
+    "image_base_url",
+    "image_model",
+    "image_gen_base_url",
+    "image_gen_model",
+    "image_gen_api_key",
+)
+_LEGACY_TOP_LEVEL_CONFIG_FIELDS = (
+    "image_base_url",
+    "image_model",
+    "image_gen_base_url",
+    "image_gen_model",
+    "image_gen_api_key",
+    # Removed in P1; never reintroduce.
+    "model_transport_modes",
+)
+_LEGACY_IDLE_AUTONOMY_RUNTIME_FIELDS = ("next_delay_minutes", "last_actor")
 _LEGACY_IMAGE_SECRET_NAMES = ("image_gen_api_key",)
 
 
-def _scrub_legacy_image_fields(
+def _scrub_legacy_fields(
     raw_config: Mapping[str, Any] | None,
     raw_secrets: Mapping[str, Any] | None,
 ) -> None:
-    """Remove fields retired in #41 before validation (extra="forbid").
+    """Remove fields retired before T11 so an old config still loads.
 
-    Stored files written by an older build (or a shadow write) may still carry
-    the legacy image triple. They are dropped on load so the next write stores
-    only the preset path, and the unknown-field contract stays strict for new
-    input.
+    ``extra="forbid"`` stays strict for every *new* write; only these known
+    retired paths are silently dropped (with a warning) so a file written by a
+    previous build does not brick startup.
     """
     if isinstance(raw_config, dict):
+        for key in _LEGACY_TOP_LEVEL_CONFIG_FIELDS:
+            if raw_config.pop(key, None) is not None:
+                logger.warning("config.json: 已移除废弃字段 %s", key)
         models = raw_config.get("models")
         if isinstance(models, dict):
             for key in _LEGACY_MODEL_FIELDS:
                 if models.pop(key, None) is not None:
                     logger.warning("config.json: 已移除废弃字段 models.%s", key)
+        core = raw_config.get("core")
+        if isinstance(core, dict):
+            idle = core.get("idle_autonomy")
+            if isinstance(idle, dict):
+                for key in _LEGACY_IDLE_AUTONOMY_RUNTIME_FIELDS:
+                    if idle.pop(key, None) is not None:
+                        logger.warning(
+                            "config.json: 已移除运行期字段 core.idle_autonomy.%s",
+                            key,
+                        )
     if isinstance(raw_secrets, dict):
         secrets = raw_secrets.get("secrets")
         if isinstance(secrets, dict):
@@ -1319,7 +1347,12 @@ def load_state(
     legacy_settings_path: str | Path | None = None,
     timeout: float = DEFAULT_LOCK_TIMEOUT,
 ) -> StoreState:
-    """Load both files (or fall back to the legacy flat settings file)."""
+    """Load both new files, or code defaults.
+
+    The legacy flat file is only read when a caller passes
+    ``legacy_settings_path`` explicitly (the one-time import and its tests);
+    runtime callers never do.
+    """
     root = Path(data_root)
     with locked(root, timeout=timeout):
         return _load_state_unlocked(
@@ -1367,7 +1400,7 @@ def _load_state_unlocked(
             if not isinstance(loaded_secrets, dict):
                 raise ConfigValidationError("secrets.json: 顶层必须是 JSON 对象")
 
-        _scrub_legacy_image_fields(raw_config, loaded_secrets)
+        _scrub_legacy_fields(raw_config, loaded_secrets)
         config_model = _validate_config_file(raw_config)
 
         if loaded_secrets is not None:
@@ -1379,11 +1412,9 @@ def _load_state_unlocked(
 
         passthrough: dict[str, Any] = {}
         legacy_path = (
-            Path(legacy_settings_path)
-            if legacy_settings_path is not None
-            else root / "settings.json"
+            Path(legacy_settings_path) if legacy_settings_path is not None else None
         )
-        if legacy_path.exists():
+        if legacy_path is not None and legacy_path.exists():
             try:
                 legacy_raw = _read_json_file(legacy_path)
             except ConfigValidationError:
@@ -1400,12 +1431,10 @@ def _load_state_unlocked(
         )
 
     legacy_path = (
-        Path(legacy_settings_path)
-        if legacy_settings_path is not None
-        else root / "settings.json"
+        Path(legacy_settings_path) if legacy_settings_path is not None else None
     )
     legacy_flat: dict[str, Any] = {}
-    if legacy_path.exists():
+    if legacy_path is not None and legacy_path.exists():
         loaded = _read_json_file(legacy_path)
         if not isinstance(loaded, dict):
             raise ConfigValidationError("settings.json: 顶层必须是 JSON 对象")
@@ -1434,7 +1463,7 @@ def _load_state_unlocked(
     return _build_state(
         config_model,
         secret_model,
-        legacy=True,
+        legacy=legacy_path is not None,
         legacy_flat=legacy_flat,
         environ=environ,
     )
@@ -1500,7 +1529,7 @@ def _existing_file_secrets(root: Path) -> dict[str, str]:
     raw = _read_json_file(path)
     if not isinstance(raw, dict):
         raise ConfigValidationError("secrets.json: 顶层必须是 JSON 对象")
-    _scrub_legacy_image_fields(None, raw)
+    _scrub_legacy_fields(None, raw)
     return _plain_secrets(_validate_secret_file(raw))
 
 
@@ -1516,7 +1545,7 @@ def write_from_flat(
 
     ``legacy_settings_path`` keeps the legacy ``settings.json`` write during
     the expand phase (removed in T11). The legacy payload is the exact flat
-    dict, matching the pre-P2 ``save_settings`` behaviour.
+    dict, matching the pre-P2 whole-file rewrite behaviour.
 
     Secrets that already exist in ``secrets.json`` but are not represented in
     the flat input (store-only names such as
@@ -1541,35 +1570,6 @@ def write_from_flat(
             strict_cross_domain=False,
             passthrough=_unknown_flat_keys(flat),
         )
-
-
-_CROSS_DOMAIN_CONFIG_KEYS = frozenset({
-    "asr_provider",
-    "asr_base_url",
-    "asr_model",
-    "image_gen_api_presets",
-    "image_gen_active_preset_id",
-    "custom_model_routes",
-})
-_CROSS_DOMAIN_SECRET_NAMES = frozenset({"asr_api_key"})
-
-
-def _touches_cross_domain(
-    updates: Mapping[str, Any], clears: list[str]
-) -> bool:
-    """Only validate the domains this request actually changes.
-
-    The store is the source of truth, but during the expand phase another
-    endpoint may still have written a partial flat view. Rejecting an unrelated
-    request because of stale state elsewhere would make the settings page
-    permanently unsaveable; the request's own domains are still validated
-    against the merged state.
-    """
-    if any(key in _CROSS_DOMAIN_CONFIG_KEYS for key in updates):
-        return True
-    if any(key in _CROSS_DOMAIN_SECRET_NAMES for key in updates):
-        return True
-    return any(name in _CROSS_DOMAIN_SECRET_NAMES for name in clears)
 
 
 def apply_settings(
@@ -1621,7 +1621,7 @@ def apply_settings(
             environ=environ,
             legacy_settings_path=legacy_settings_path,
             legacy_flat=dict(flat) if legacy_settings_path is not None else None,
-            strict_cross_domain=_touches_cross_domain(updates, clears),
+            strict_cross_domain=True,
             passthrough=_unknown_flat_keys(flat),
         )
 
@@ -1650,7 +1650,9 @@ def update_config(
         flat = current.to_flat_settings()
         flat.update(updates)
         overrides = _config_from_flat(flat)
-        secrets = _nested_secrets_from_flat(flat)
+        # Preserve secrets this flat view cannot represent (domain-scoped and
+        # nested names). ``updates`` never carries secrets on this API.
+        secrets = {**current.plain_secrets(), **_nested_secrets_from_flat(flat)}
         return _persist_state(
             root,
             overrides,
@@ -1658,7 +1660,7 @@ def update_config(
             environ=environ,
             legacy_settings_path=None,
             legacy_flat=None,
-            strict_cross_domain=_touches_cross_domain(updates, []),
+            strict_cross_domain=True,
             passthrough=_unknown_flat_keys(flat),
         )
 
@@ -1704,7 +1706,7 @@ def update_integration(
             environ=environ,
             legacy_settings_path=None,
             legacy_flat=None,
-            strict_cross_domain=False,
+            strict_cross_domain=True,
             passthrough=current.passthrough,
         )
 
@@ -1742,9 +1744,7 @@ def _mutate_secret(
             environ=environ,
             legacy_settings_path=None,
             legacy_flat=None,
-            # Only validate the domain this secret belongs to; stale partial
-            # state elsewhere must not block an unrelated secret write.
-            strict_cross_domain=name in _CROSS_DOMAIN_SECRET_NAMES,
+            strict_cross_domain=True,
             passthrough=_unknown_flat_keys(flat),
         )
 

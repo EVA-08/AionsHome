@@ -9,6 +9,13 @@ from unittest.mock import AsyncMock, patch
 import aiosqlite
 
 
+def _reset_store(config):
+    """Drop both runtime config files, then reload the shared view."""
+    for path in (config.CONFIG_PATH, config.SECRETS_PATH):
+        Path(path).unlink(missing_ok=True)
+    config.reload_settings()
+
+
 class KitchenFixture(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         import config
@@ -18,9 +25,7 @@ class KitchenFixture(unittest.IsolatedAsyncioTestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.path = Path(self.tmp.name) / 'kitchen.db'
         # Seed state through the store, never by mutating a module-level dict.
-        config.save_settings({})
-        config.SETTINGS.clear()
-        config.SETTINGS.update(config.load_settings())
+        _reset_store(config)
         # This module may have been imported after a prior test rebound the
         # shared view; point its alias at the current one.
         kitchen.SETTINGS = config.SETTINGS
@@ -33,9 +38,7 @@ class KitchenFixture(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         for p in reversed(self.patches):
             p.stop()
-        self.config.save_settings({})
-        self.config.SETTINGS.clear()
-        self.config.SETTINGS.update(self.config.load_settings())
+        _reset_store(self.config)
         self.tmp.cleanup()
 
     def connect(self):
@@ -56,11 +59,8 @@ class KitchenTests(KitchenFixture):
             (Path(self.config.DATA_DIR) / 'config.json').read_text(encoding='utf-8')
         )
         assert stored['core']['kitchen_enabled'] is True
-        # The legacy flat file is no longer the write path for this toggle.
-        legacy = json.loads(
-            (Path(self.config.SETTINGS_PATH)).read_text(encoding='utf-8')
-        )
-        assert legacy == {}
+        # The legacy flat file is never written by the toggle.
+        assert not Path(self.config.SETTINGS_PATH).exists()
 
     async def test_two_first_options_can_be_served_at_different_meals(self):
         egg = {'name':'蒸蛋','minutes':10,'ingredients':[{'name':'鸡蛋','amount':1,'unit':'颗'}],'steps':['蒸熟']}

@@ -16,15 +16,15 @@ from urllib.parse import parse_qs, quote, urlparse
 import httpx
 
 from config import (
-    BASE_DIR, DATA_DIR, UPLOADS_DIR, clear_secret, get_integration, get_secret,
-    load_worldbook, set_secret, update_integration,
+    BASE_DIR, DATA_DIR, UPLOADS_DIR, XHS_LITE_RUNTIME_PATH, clear_secret,
+    get_integration, get_secret, load_worldbook, set_secret, update_integration,
 )
 
 
-# Configuration lives in config.json / secrets.json (#43). This file keeps
-# only runtime account state (logged-in identity) so an existing deployment's
-# login display survives; config values are never read back from it.
-CONFIG_PATH = DATA_DIR / "xhs_lite_config.json"
+# Configuration lives in config.json / secrets.json (#43). This dedicated
+# runtime file keeps only the logged-in account display state; the legacy
+# ``xhs_lite_config.json`` is never read at runtime (#47).
+RUNTIME_STATE_PATH = XHS_LITE_RUNTIME_PATH
 LOG_PATH = DATA_DIR / "xhs_lite_runs.jsonl"
 MENTIONS_STATE_PATH = DATA_DIR / "xhs_lite_mentions_state.json"
 ROAM_STATE_PATH = DATA_DIR / "xhs_lite_roam_state.json"
@@ -107,7 +107,7 @@ _CONFIG_SECRET_NAMES = {
     "target_xsec_token": "integrations.xhs.target_xsec_token",
 }
 
-# Runtime/domain state that stays in ``xhs_lite_config.json`` (never config).
+# Runtime/domain state that stays in ``xhs_lite_runtime.json`` (never config).
 _RUNTIME_KEYS = (
     "logged_in_user_id",
     "logged_in_nickname",
@@ -172,11 +172,11 @@ def _nested_set(target: dict, path: tuple[str, ...], value: Any) -> None:
 
 
 def _read_runtime_state() -> dict[str, Any]:
-    """Read only the runtime account fields from the legacy-named file."""
-    if not CONFIG_PATH.exists():
+    """Read only the runtime account display fields from the dedicated file."""
+    if not RUNTIME_STATE_PATH.exists():
         return {}
     try:
-        raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        raw = json.loads(RUNTIME_STATE_PATH.read_text(encoding="utf-8"))
     except Exception:
         return {}
     if not isinstance(raw, dict):
@@ -187,7 +187,7 @@ def _read_runtime_state() -> dict[str, Any]:
 def _write_runtime_state(updates: dict[str, Any]) -> None:
     state = _read_runtime_state()
     state.update({key: updates[key] for key in _RUNTIME_KEYS if key in updates})
-    _atomic_write_json(CONFIG_PATH, state)
+    _atomic_write_json(RUNTIME_STATE_PATH, state)
 
 
 def _mask_secret(value: Any) -> str:

@@ -1,26 +1,24 @@
-"""HTTP serialization for settings payloads (P0 minimal masking, #20).
+"""HTTP serialization for settings payloads (P0 masking, #20 / #47).
 
-Secrets live in ``settings.json`` exactly as before; only the response layer is
-changed. The settings and preset endpoints in scope for #20 all go through
-:func:`serialize_settings_response`, so there is a single place that decides
-which fields are secret. The WeChat-bridge token endpoints
-(``GET/PUT /api/settings/wechat-bridge``) intentionally remain outside P0 scope
-and are unchanged.
+Secrets live in ``secrets.json``; only the response layer decides which fields
+are masked. The settings and preset endpoints all go through
+:func:`serialize_settings_response`, so there is a single place that knows the
+secret field list.
 
-The stored format is unchanged deliberately: P2 owns splitting configuration
-and secrets into separate files.
+The list is derived from the public ``config`` facade (never from the internal
+store) so business modules still only import ``config``.
 """
 
 from __future__ import annotations
 
 from typing import Any, Iterable, Mapping
 
-import config_store
+import config
 
 
 # Top-level settings keys whose values must never leave the process in clear.
-# Derived from the secret model so adding a secret only updates one place.
-SECRET_FIELDS: tuple[str, ...] = config_store.TOP_LEVEL_SECRET_NAMES
+# Derived from the secret model exposed by the facade.
+SECRET_FIELDS: tuple[str, ...] = config.TOP_LEVEL_SECRET_NAMES
 
 
 # Collections whose items carry a nested ``api_key``.

@@ -38,7 +38,7 @@ def test_mood_status_lifecycle_duration_and_history_cap(isolated_mood_env, isola
     assert snap["active"]["emoji"] == "🌧️"
     assert snap["active"]["duration_hours"] == 6.0
     assert snap["default_duration_hours"] == 6.0
-    assert config.SETTINGS[user_mood_status.DEFAULT_HOURS_SETTING_KEY] == 6.0
+    assert config.SETTINGS.get(user_mood_status.DEFAULT_HOURS_SETTING_KEY) == 6.0
     stored = json.loads(
         (Path(isolated_data_dir) / "config.json").read_text(encoding="utf-8")
     )

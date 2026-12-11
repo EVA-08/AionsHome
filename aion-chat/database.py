@@ -73,13 +73,17 @@ async def _bootstrap_english_corner_schema(
     if schema_already_existed:
         return False
 
-    if settings is None or persist_settings is None:
-        from config import SETTINGS, save_settings
+    if settings is None:
+        from config import SETTINGS
 
-        if settings is None:
-            settings = SETTINGS
-        if persist_settings is None:
-            persist_settings = save_settings
+        settings = SETTINGS
+    if persist_settings is None:
+        def persist_settings(current):
+            from config import update_config
+
+            update_config(
+                {"ai_prompt_capabilities": current.get("ai_prompt_capabilities") or {}}
+            )
 
     capability_settings = settings.get("ai_prompt_capabilities")
     existing_capabilities = (
@@ -96,8 +100,14 @@ async def _bootstrap_english_corner_schema(
 
     updated_capabilities = dict(existing_capabilities)
     updated_capabilities["english_corner_reminder"] = True
-    settings["ai_prompt_capabilities"] = updated_capabilities
-    persist_settings(settings)
+    # Injected callers pass a mutable dict and assert it was updated; the
+    # production read-only view cannot be mutated, so persist a copy instead.
+    try:
+        settings["ai_prompt_capabilities"] = updated_capabilities
+        persisted = settings
+    except TypeError:
+        persisted = {**settings, "ai_prompt_capabilities": updated_capabilities}
+    persist_settings(persisted)
     return True
 
 

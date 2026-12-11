@@ -1,8 +1,8 @@
-"""Facade tests for the expand-phase config/secrets split (#37).
+"""Facade tests for the config/secrets split (#37 / #47).
 
-``config`` stays the public face: the existing mutable flat ``SETTINGS`` dict
-keeps working, ``save_settings`` shadow-writes both new files, and startup
-loads the new files before the legacy ``settings.json``.
+``config`` is the public face: ``SETTINGS`` is a read-only, secret-free view,
+``apply_settings`` writes both new files atomically, and the runtime never
+reads the legacy ``settings.json``.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ def test_config_and_secrets_paths_derive_from_the_data_dir(isolated_data_dir):
     assert "SECRETS_PATH" in config.DATA_PATH_NAMES
 
 
-def test_save_settings_shadow_writes_both_files_and_legacy(isolated_data_dir):
+def test_apply_settings_writes_both_files_and_no_legacy(isolated_data_dir):
     import config
 
     values = {
@@ -44,10 +44,10 @@ def test_save_settings_shadow_writes_both_files_and_legacy(isolated_data_dir):
         ],
         "image_gen_active_preset_id": "p1",
     }
-    config.save_settings(values)
+    config.apply_settings(values)
 
     root = Path(isolated_data_dir)
-    assert _read(root / "settings.json") == values
+    assert not (root / "settings.json").exists()
     config_raw = _read(root / "config.json")
     secrets_raw = _read(root / "secrets.json")
 
@@ -62,10 +62,10 @@ def test_save_settings_shadow_writes_both_files_and_legacy(isolated_data_dir):
     )
 
 
-def test_load_settings_prefers_new_files_over_legacy(isolated_data_dir):
+def test_load_settings_ignores_a_legacy_settings_file(isolated_data_dir):
     import config
 
-    config.save_settings({"gemini_key": "NEW-FILE-0123456789", "temperature": 0.25})
+    config.apply_settings({"gemini_key": "NEW-FILE-0123456789", "temperature": 0.25})
     Path(config.SETTINGS_PATH).write_text(
         json.dumps({"gemini_key": "STALE-LEGACY-0123456789", "temperature": 0.9}),
         encoding="utf-8",
@@ -73,13 +73,12 @@ def test_load_settings_prefers_new_files_over_legacy(isolated_data_dir):
 
     loaded = config.load_settings()
 
-    assert loaded["gemini_key"] == "NEW-FILE-0123456789"
+    assert config.get_secret("gemini_key") == "NEW-FILE-0123456789"
     assert loaded["temperature"] == 0.25
+    assert "gemini_key" not in loaded
 
 
-def test_load_settings_falls_back_to_legacy_when_new_files_are_absent(
-    isolated_data_dir,
-):
+def test_legacy_only_data_root_loads_code_defaults(isolated_data_dir):
     import config
 
     values = {"gemini_key": "LEGACY-ONLY-0123456789", "temperature": 0.31}
@@ -87,8 +86,10 @@ def test_load_settings_falls_back_to_legacy_when_new_files_are_absent(
 
     loaded = config.load_settings()
 
-    assert loaded == values
-    assert config.get_secret("gemini_key") == "LEGACY-ONLY-0123456789"
+    assert loaded["temperature"] is None
+    assert config.get_secret("gemini_key") == ""
+    assert not Path(config.CONFIG_PATH).exists()
+    assert not Path(config.SECRETS_PATH).exists()
 
 
 def test_get_key_and_model_helpers_read_secrets_from_the_store(isolated_data_dir):
@@ -104,9 +105,7 @@ def test_get_key_and_model_helpers_read_secrets_from_the_store(isolated_data_dir
         "embedding_base_url": "https://embed.invalid/v1",
         "embedding_model": "embed-model",
     }
-    config.save_settings(values)
-    config.SETTINGS.clear()
-    config.SETTINGS.update(config.load_settings())
+    config.apply_settings(values)
 
     assert config.get_key("gemini") == "GEMINI-KEY-0123456789"
     assert config.get_key("gemini_free") == "GEMINI-FREE-0123456789"
@@ -126,9 +125,7 @@ def test_custom_model_routes_hydrate_keys_only_from_the_secret_store(
         "api_key": "ROUTE-SECRET-0123456789",
         "models": [{"key": "Unit Route Model", "model": "unit-route-model"}],
     }
-    config.save_settings({"custom_model_routes": [route]})
-    config.SETTINGS.clear()
-    config.SETTINGS.update(config.load_settings())
+    config.apply_settings({"custom_model_routes": [route]})
 
     # Runtime normalization ignores an inline snapshot key and resolves the
     # stored secret by stable route id instead.
@@ -143,9 +140,8 @@ def test_custom_model_routes_hydrate_keys_only_from_the_secret_store(
     assert submitted[0]["api_key"] == "FORGED-SNAPSHOT-KEY"
 
     # refresh_custom_models exposes the secret-sourced key on the runtime model.
-    snapshot_route = dict(config.SETTINGS["custom_model_routes"][0])
-    snapshot_route.pop("api_key", None)
-    config.SETTINGS["custom_model_routes"] = [snapshot_route]
+    # The shared view carries the route without any api_key.
+    assert "api_key" not in config.SETTINGS["custom_model_routes"][0]
     config.refresh_custom_models()
     runtime = config.MODELS["Unit Route Model"]
     assert runtime["api_key"] == "ROUTE-SECRET-0123456789"
@@ -157,7 +153,7 @@ def test_get_secret_honours_the_env_allowlist_without_writing_it_back(
 ):
     import config
 
-    config.save_settings({"tavily_api_key": "FILE-TAVILY-0123456789"})
+    config.apply_settings({"tavily_api_key": "FILE-TAVILY-0123456789"})
     monkeypatch.setenv("TAVILY_API_KEY", "ENV-TAVILY-0123456789")
 
     assert config.get_secret("tavily_api_key") == "ENV-TAVILY-0123456789"
@@ -194,8 +190,7 @@ def test_existing_put_endpoint_splits_secret_and_non_secret(app_client, isolated
     )
     assert "gemini_key" not in json.dumps(config_raw, ensure_ascii=False)
     assert secrets_raw["secrets"]["gemini_key"] == "HTTP-GEMINI-0123456789"
-    # The transitional legacy file still receives the flat dict.
-    assert _read(root / "settings.json")["gemini_key"] == "HTTP-GEMINI-0123456789"
+    assert not (root / "settings.json").exists()
 
 
 def test_wechat_bridge_tokens_land_in_secrets(app_client, isolated_data_dir):
@@ -225,7 +220,7 @@ def test_wechat_bridge_tokens_land_in_secrets(app_client, isolated_data_dir):
 def test_config_snapshot_exposes_effective_non_secret_config(isolated_data_dir, monkeypatch):
     import config
 
-    config.save_settings(
+    config.apply_settings(
         {"gemini_key": "SNAPSHOT-SECRET-0123456789", "temperature": 0.42}
     )
     monkeypatch.setenv("HA_URL", "http://homeassistant.local:8123/")
@@ -317,8 +312,8 @@ def test_wechat_runtime_state_persists_outside_config_json(isolated_data_dir):
     state["wechat_bridge_last_send"] = {"ok": True}
     state["wechat_mode_sessions"] = {"[]": {"enabled": True}}
     wechat_runtime.save()
-    # The OpenClaw runtime still calls the legacy ``save_settings(settings)``
-    # seam; the fallback persistence callable must tolerate the argument.
+    # The OpenClaw runtime's persistence seam calls ``save(runtime_state)``;
+    # the fallback persistence callable must tolerate the argument.
     wechat_runtime.save(state)
 
     assert Path(config.WECHAT_RUNTIME_PATH).exists()
@@ -439,7 +434,7 @@ def test_wechat_inbound_auth_reads_the_store_secret(app_client, isolated_data_di
 def test_secrets_configured_and_secret_sources(isolated_data_dir, monkeypatch):
     import config
 
-    config.save_settings(
+    config.apply_settings(
         {
             "gemini_key": "CONFIGURED-GEMINI-0123456789",
             "tavily_api_key": "FILE-TAVILY-0123456789",

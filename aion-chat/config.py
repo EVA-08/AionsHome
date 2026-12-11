@@ -3,7 +3,9 @@
 """
 
 import atexit, copy, json, os, re, shutil, sys, tempfile, time
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 import config_store
 
@@ -53,6 +55,8 @@ _DATA_FILE_PATHS = {
     "ANTIGRAVITY_MODELS_PATH": "antigravity_models.json",
     # Runtime scheduling state, deliberately outside config.json (#46).
     "IDLE_AUTONOMY_STATE_PATH": "idle_autonomy_state.json",
+    # Xiaohongshu logged-in display state (#47); not configuration.
+    "XHS_LITE_RUNTIME_PATH": "xhs_lite_runtime.json",
 }
 
 DATA_PATH_NAMES = _DATA_DIR_NAMES + tuple(_DATA_FILE_PATHS)
@@ -165,10 +169,60 @@ def validate_flowai_model(model: str) -> str:
     return model
 
 
-# Snapshot produced by the store. Existing modules still read the mutable
-# ``SETTINGS`` dict during the expand phase; ``get_secret`` resolves against
-# this snapshot (env > secrets.json/legacy settings > empty).
+# Snapshot produced by the store. ``SETTINGS`` is a read-only, secret-free view
+# over a private dict that every refresh mutates in place, so the many modules
+# holding ``from config import SETTINGS`` keep seeing the current snapshot
+# without rebinding.
 _STORE_STATE: config_store.StoreState | None = None
+_SETTINGS_DATA: dict[str, Any] = {}
+
+
+class _ReadOnlySettings(Mapping):
+    """Read-only compatibility view of the effective non-secret config.
+
+    Object identity is stable for the life of the process: refreshes mutate the
+    backing dict in place. Every mutation method raises ``TypeError`` so any
+    remaining direct item assignment fails loudly instead of silently writing
+    a second source of truth.
+    """
+
+    __slots__ = ("_data",)
+
+    def __init__(self, data: dict[str, Any]):
+        self._data = data
+
+    def __getitem__(self, key: str) -> Any:
+        return self._data[key]
+
+    def __iter__(self):
+        return iter(self._data)
+
+    def __len__(self) -> int:
+        return len(self._data)
+
+    def __repr__(self) -> str:
+        return repr(self._data)
+
+    def copy(self) -> dict[str, Any]:
+        return dict(self._data)
+
+    def _read_only(self, *args, **kwargs):
+        raise TypeError(
+            "SETTINGS 是只读配置视图；请使用 config.apply_settings / "
+            "config.update_config / config.update_integration / "
+            "config.set_secret / config.clear_secret"
+        )
+
+    __setitem__ = _read_only
+    __delitem__ = _read_only
+    clear = _read_only
+    update = _read_only
+    pop = _read_only
+    popitem = _read_only
+    setdefault = _read_only
+
+
+SETTINGS = _ReadOnlySettings(_SETTINGS_DATA)
 
 
 def _apply_legacy_settings_migrations(settings: dict) -> dict:
@@ -179,46 +233,49 @@ def _apply_legacy_settings_migrations(settings: dict) -> dict:
     return settings
 
 
-def load_settings():
-    """Load new ``config.json``/``secrets.json`` first, then legacy settings.
+def _effective_flat_view(state: config_store.StoreState) -> dict:
+    """Non-secret effective config in the legacy flat key shape.
 
-    Missing files use code defaults. When neither new file exists the legacy
-    ``settings.json`` is read as-is (the expand-phase fallback); the very first
-    run on a bare data directory still bootstraps keys from the optional
-    ``所需要的API.txt`` exactly as before.
+    Never contains a top-level secret or a nested preset/route ``api_key``;
+    those are only reachable through :func:`get_secret`.
+    """
+    settings = config_store.effective_flat_config(
+        state.effective_config(environ=os.environ)
+    )
+    return _apply_legacy_settings_migrations(settings)
+
+
+def _refresh_settings_view(state: config_store.StoreState) -> dict:
+    """Mutate the shared read-only view in place after a store change."""
+    flat = _effective_flat_view(state)
+    _SETTINGS_DATA.clear()
+    _SETTINGS_DATA.update(flat)
+    return flat
+
+
+def load_settings() -> dict:
+    """Load ``config.json`` / ``secrets.json`` (or code defaults).
+
+    The legacy ``settings.json`` is never read or created here; only the
+    one-time import script opts into the legacy file explicitly. Returns a
+    plain dict copy of the secret-free view.
     """
     global _STORE_STATE
     state = config_store.load_state(
-        DATA_DIR, environ=os.environ, legacy_settings_path=SETTINGS_PATH
+        DATA_DIR, environ=os.environ, legacy_settings_path=None
     )
     _STORE_STATE = state
-    settings = _apply_legacy_settings_migrations(state.to_flat_settings())
-
-    if not (SETTINGS_PATH.exists() or CONFIG_PATH.exists() or SECRETS_PATH.exists()):
-        keys = {"gemini_key": "", "siliconflow_key": "", "gemini_free_key": ""}
-        txt = BASE_DIR.parent / "所需要的API.txt"
-        if txt.exists():
-            with open(txt, "r", encoding="utf-8") as f:
-                for line in f:
-                    if "gemini-api" in line.lower():
-                        keys["gemini_key"] = line.split("：")[-1].strip()
-                    elif "硅基流动" in line.lower() and "api" in line.lower():
-                        keys["siliconflow_key"] = line.split("：")[-1].strip()
-        save_settings(keys)
-        return keys
-    return settings
+    return _refresh_settings_view(state)
 
 
 def reload_settings() -> dict:
-    """Facade refresh for long-lived processes (the QQ worker).
+    """Refresh the shared view in place for long-lived processes (QQ worker).
 
-    Re-reads the store from disk, swaps the compatibility view and refreshes
-    the model catalog. Consumers call this instead of mutating ``SETTINGS``
-    from ``load_settings()`` across process boundaries.
+    Re-reads the store from disk into the same ``SETTINGS`` object and rebuilds
+    the runtime model catalog. Consumers must call this instead of mutating
+    ``SETTINGS`` from ``load_settings()`` across process boundaries.
     """
     flat = load_settings()
-    SETTINGS.clear()
-    SETTINGS.update(flat)
     try:
         refresh_custom_models()
     except NameError:
@@ -227,36 +284,15 @@ def reload_settings() -> dict:
     return flat
 
 
-def save_settings(data: dict):
-    """Transitional shadow writer.
-
-    Writes the exact flat dict to legacy ``settings.json`` as before, and
-    splits the same values into ``config.json`` (non-secret) and
-    ``secrets.json`` (secret) atomically under the store lock. The legacy
-    write is removed in T11.
-    """
-    global _STORE_STATE
-    _STORE_STATE = config_store.write_from_flat(
-        DATA_DIR,
-        data,
-        environ=os.environ,
-        legacy_settings_path=SETTINGS_PATH,
-    )
-
-
 def get_secret(name: str) -> str:
-    """Resolve one secret through the store (env > secrets.json > legacy).
+    """Resolve one secret through the store (env > secrets.json > empty).
 
-    During the expand phase existing code still mutates the shared ``SETTINGS``
-    dict directly, so the store snapshot wins when it has a value and the flat
-    dict is the compatibility fallback (it is also what ``save_settings``
-    persists back into ``secrets.json``).
+    ``SETTINGS`` deliberately never carries secrets, so this is the only
+    secret accessor; there is no compatibility fallback.
     """
-    if _STORE_STATE is not None:
-        value = _STORE_STATE.get_secret(name, environ=os.environ)
-        if value:
-            return value
-    return str(SETTINGS.get(name) or "")
+    if _STORE_STATE is None:
+        return ""
+    return _STORE_STATE.get_secret(name, environ=os.environ)
 
 
 def config_snapshot() -> dict:
@@ -302,7 +338,7 @@ def update_integration(section: str, updates: dict) -> dict:
     _STORE_STATE = config_store.update_integration(
         DATA_DIR, section, updates, environ=os.environ
     )
-    SETTINGS.update(_STORE_STATE.to_flat_settings())
+    _refresh_settings_view(_STORE_STATE)
     return get_integration(section)
 
 
@@ -337,14 +373,7 @@ def secret_sources() -> dict[str, str]:
     if _STORE_STATE is None:
         return {name: "none" for name in names}
     sources = _STORE_STATE.secret_sources(environ=os.environ)
-    result: dict[str, str] = {}
-    for name in names:
-        source = sources.get(name, "none")
-        if source == "none" and get_secret(name):
-            # Expand-phase fallback: the value still lives in legacy settings.
-            source = "file"
-        result[name] = source
-    return result
+    return {name: sources.get(name, "none") for name in names}
 
 
 def update_config(updates: dict) -> None:
@@ -353,8 +382,7 @@ def update_config(updates: dict) -> None:
     _STORE_STATE = config_store.update_config(
         DATA_DIR, updates, environ=os.environ
     )
-    SETTINGS.clear()
-    SETTINGS.update(_STORE_STATE.to_flat_settings())
+    _refresh_settings_view(_STORE_STATE)
 
 
 def apply_settings(
@@ -372,20 +400,12 @@ def apply_settings(
         updates,
         clear_secrets=clear_secrets,
         environ=os.environ,
-        legacy_settings_path=SETTINGS_PATH,
+        legacy_settings_path=None,
     )
     _STORE_STATE = state
-    # Refresh mapped keys instead of only updating: a value that returns to
-    # its code default disappears from the overrides and must not stay stale
-    # in the compatibility view (for example image_gen_provider -> existing).
-    # Unknown legacy keys are preserved through ``passthrough``.
-    for key in config_store.SUPPORTED_CONFIG_KEYS:
-        SETTINGS.pop(key, None)
-    for name in config_store.TOP_LEVEL_SECRET_NAMES:
-        SETTINGS.pop(name, None)
-    SETTINGS.update(state.to_flat_settings())
-    for name in clear_secrets or ():
-        SETTINGS.pop(name, None)
+    # Rebuild from the effective snapshot: values that returned to their code
+    # default disappear from the overrides and must not stay stale.
+    _refresh_settings_view(state)
     return state
 
 
@@ -395,19 +415,17 @@ def set_secret(name: str, value: str) -> None:
     _STORE_STATE = config_store.write_secret(
         DATA_DIR, name, value, environ=os.environ
     )
-    SETTINGS.clear()
-    SETTINGS.update(_STORE_STATE.to_flat_settings())
+    _refresh_settings_view(_STORE_STATE)
 
 
 def clear_secret(name: str) -> None:
     """Explicit secret clear for future callers (env overrides still win)."""
     global _STORE_STATE
     _STORE_STATE = config_store.clear_secret(DATA_DIR, name, environ=os.environ)
-    SETTINGS.clear()
-    SETTINGS.update(_STORE_STATE.to_flat_settings())
+    _refresh_settings_view(_STORE_STATE)
 
 
-SETTINGS = load_settings()
+load_settings()
 
 # Gemini 安全设置（全局关闭内容过滤）。chat / sentinel 文本 / sentinel 视觉 /
 # 生图共用这一份定义，避免各自漂移。
@@ -768,7 +786,7 @@ def _antigravity_routes() -> dict:
 
 
 def refresh_custom_models() -> None:
-    """根据 settings.json 里的自定义线路刷新运行时模型列表。"""
+    """根据配置存储里的自定义线路刷新运行时模型列表。"""
     MODELS.clear()
     MODELS.update(BUILTIN_MODELS)
     MODELS.update(_antigravity_routes())

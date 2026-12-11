@@ -54,8 +54,22 @@ def preset_env(presets, *, provider="existing", active_id="default", extra=None)
         f"image_gen_api_presets.{item['id']}.api_key": item.get("api_key", "")
         for item in presets
     }
-    with patch.dict(image_gen.SETTINGS, data, clear=True), patch(
+    with patch.object(image_gen, "SETTINGS", data), patch(
         "image_gen.get_secret", side_effect=lambda name: keys.get(name, "")
+    ), patch(
+        "image_gen.get_key",
+        side_effect=lambda provider: (
+            str(data.get("gemini_key", ""))
+            if provider in ("gemini", "gemini_free")
+            else ""
+        ),
+    ), patch(
+        "routes.image_studio.get_key",
+        side_effect=lambda provider: (
+            str(data.get("gemini_key", ""))
+            if provider in ("gemini", "gemini_free")
+            else ""
+        ),
     ):
         yield data
 
@@ -86,7 +100,7 @@ class ImageStudioTests(unittest.IsolatedAsyncioTestCase):
         self.anchor_file = self.anchors_dir / "aion.png"
         self.anchor_file.write_bytes(make_png_bytes("navy"))
 
-        self.enterContext(patch.dict(image_gen.SETTINGS, {}, clear=True))
+        self.enterContext(patch.object(image_gen, "SETTINGS", {}))
         self.enterContext(patch.object(image_studio, "get_studio_store", return_value=self.studio_store))
         self.enterContext(patch.object(studio_routes, "get_studio_store", return_value=self.studio_store))
         self.enterContext(patch.object(studio_routes, "job_manager", self.jobs))
@@ -207,7 +221,8 @@ class ImageStudioTests(unittest.IsolatedAsyncioTestCase):
             return await album.save_generated_image(make_png_bytes("gold"), prompt=prompt, model="gemini-3.1-flash-lite-image")
 
         with (
-            patch.dict(image_gen.SETTINGS, gemini_key="gem-key"),
+            patch.object(image_gen, "SETTINGS", {"gemini_key": "gem-key"}),
+            patch("routes.image_studio.get_key", return_value="gem-key"),
             patch("routes.image_studio.load_anchors", AsyncMock(return_value=[
                 {"id": "anchor_1", "name": "Aion", "aliases": "", "image": "/image-anchors/aion.png"},
             ])),
@@ -282,7 +297,8 @@ class ImageStudioTests(unittest.IsolatedAsyncioTestCase):
             return None
 
         with (
-            patch.dict(image_gen.SETTINGS, gemini_key="gem-key"),
+            patch.object(image_gen, "SETTINGS", {"gemini_key": "gem-key"}),
+            patch("routes.image_studio.get_key", return_value="gem-key"),
             patch("image_gen.generate_image", side_effect=slow_generate),
         ):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://testserver") as client:

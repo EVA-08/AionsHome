@@ -20,7 +20,7 @@ import link_preview
 import xhs_lite
 
 
-_STORE_PATH_NAMES = ("DATA_DIR", "SETTINGS_PATH", "CONFIG_PATH", "SECRETS_PATH")
+_STORE_PATH_NAMES = ("DATA_DIR", "SETTINGS_PATH", "CONFIG_PATH", "SECRETS_PATH", "XHS_LITE_RUNTIME_PATH")
 
 
 def _isolate_store(root: Path) -> dict:
@@ -28,12 +28,12 @@ def _isolate_store(root: Path) -> dict:
     import config as app_config
 
     originals = {name: getattr(app_config, name) for name in _STORE_PATH_NAMES}
-    (root / "settings.json").write_text("{}", encoding="utf-8")
     app_config.DATA_DIR = root
     app_config.SETTINGS_PATH = root / "settings.json"
     app_config.CONFIG_PATH = root / "config.json"
     app_config.SECRETS_PATH = root / "secrets.json"
-    app_config.SETTINGS = app_config.load_settings()
+    app_config.XHS_LITE_RUNTIME_PATH = root / "xhs_lite_runtime.json"
+    app_config.reload_settings()
     return originals
 
 
@@ -42,7 +42,7 @@ def _restore_store(originals: dict) -> None:
 
     for name, value in originals.items():
         setattr(app_config, name, value)
-    app_config.SETTINGS = app_config.load_settings()
+    app_config.reload_settings()
 
 
 class XhsConfigStoreTests(unittest.IsolatedAsyncioTestCase):
@@ -52,7 +52,7 @@ class XhsConfigStoreTests(unittest.IsolatedAsyncioTestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self._root = Path(self._tmp.name)
         self._patches = [
-            patch.object(xhs_lite, "CONFIG_PATH", self._root / "xhs_lite_config.json"),
+            patch.object(xhs_lite, "RUNTIME_STATE_PATH", self._root / "xhs_lite_runtime.json"),
             patch.object(xhs_lite, "LOG_PATH", self._root / "xhs_lite_runs.jsonl"),
             patch.object(xhs_lite, "MENTIONS_STATE_PATH", self._root / "xhs_lite_mentions_state.json"),
             patch.object(xhs_lite, "ROAM_STATE_PATH", self._root / "xhs_lite_roam_state.json"),
@@ -84,7 +84,7 @@ class XhsConfigStoreTests(unittest.IsolatedAsyncioTestCase):
 
         config_raw = json.loads((self._root / "config.json").read_text(encoding="utf-8"))
         secrets_raw = json.loads((self._root / "secrets.json").read_text(encoding="utf-8"))
-        runtime_raw = json.loads(xhs_lite.CONFIG_PATH.read_text(encoding="utf-8"))
+        runtime_raw = json.loads(xhs_lite.RUNTIME_STATE_PATH.read_text(encoding="utf-8"))
         config_text = json.dumps(config_raw, ensure_ascii=False)
         runtime_text = json.dumps(runtime_raw, ensure_ascii=False)
 
@@ -148,7 +148,7 @@ class XhsReadFailureTests(unittest.IsolatedAsyncioTestCase):
         self._root = Path(self._tmp.name)
         xhs_lite._LAST_XHS_REQUEST_AT = 0.0
         self._patches = [
-            patch.object(xhs_lite, "CONFIG_PATH", self._root / "xhs_lite_config.json"),
+            patch.object(xhs_lite, "RUNTIME_STATE_PATH", self._root / "xhs_lite_runtime.json"),
             patch.object(xhs_lite, "LOG_PATH", self._root / "xhs_lite_runs.jsonl"),
             patch.object(xhs_lite, "MENTIONS_STATE_PATH", self._root / "xhs_lite_mentions_state.json"),
             patch.object(xhs_lite, "ROAM_STATE_PATH", self._root / "xhs_lite_roam_state.json"),
@@ -269,7 +269,7 @@ class XhsAntiRiskPacingTests(unittest.IsolatedAsyncioTestCase):
         self._root = Path(self._tmp.name)
         xhs_lite._LAST_XHS_REQUEST_AT = 0.0
         self._patches = [
-            patch.object(xhs_lite, "CONFIG_PATH", self._root / "xhs_lite_config.json"),
+            patch.object(xhs_lite, "RUNTIME_STATE_PATH", self._root / "xhs_lite_runtime.json"),
             patch.object(xhs_lite, "LOG_PATH", self._root / "xhs_lite_runs.jsonl"),
             patch.object(xhs_lite, "MENTIONS_STATE_PATH", self._root / "xhs_lite_mentions_state.json"),
             patch.object(xhs_lite, "ROAM_STATE_PATH", self._root / "xhs_lite_roam_state.json"),
@@ -346,7 +346,7 @@ class XhsMentionFlowTests(unittest.IsolatedAsyncioTestCase):
         root = Path(self._tmp.name)
         xhs_lite._LAST_XHS_REQUEST_AT = 0.0
         self._patches = [
-            patch.object(xhs_lite, "CONFIG_PATH", root / "xhs_lite_config.json"),
+            patch.object(xhs_lite, "RUNTIME_STATE_PATH", root / "xhs_lite_runtime.json"),
             patch.object(xhs_lite, "LOG_PATH", root / "xhs_lite_runs.jsonl"),
             patch.object(xhs_lite, "MENTIONS_STATE_PATH", root / "xhs_lite_mentions_state.json"),
             patch.object(xhs_lite, "ROAM_STATE_PATH", root / "xhs_lite_roam_state.json"),
@@ -749,7 +749,7 @@ class XhsImageAttachmentTests(unittest.IsolatedAsyncioTestCase):
         self._uploads.mkdir(parents=True, exist_ok=True)
         xhs_lite._LAST_XHS_REQUEST_AT = 0.0
         self._patches = [
-            patch.object(xhs_lite, "CONFIG_PATH", self._root / "xhs_lite_config.json"),
+            patch.object(xhs_lite, "RUNTIME_STATE_PATH", self._root / "xhs_lite_runtime.json"),
             patch.object(xhs_lite, "LOG_PATH", self._root / "xhs_lite_runs.jsonl"),
             patch.object(xhs_lite, "MENTIONS_STATE_PATH", self._root / "xhs_lite_mentions_state.json"),
             patch.object(xhs_lite, "ROAM_STATE_PATH", self._root / "xhs_lite_roam_state.json"),
@@ -945,7 +945,7 @@ class XhsUpgradedFlowTests(unittest.IsolatedAsyncioTestCase):
         self._uploads.mkdir(parents=True, exist_ok=True)
         xhs_lite._LAST_XHS_REQUEST_AT = 0.0
         self._patches = [
-            patch.object(xhs_lite, "CONFIG_PATH", self._root / "xhs_lite_config.json"),
+            patch.object(xhs_lite, "RUNTIME_STATE_PATH", self._root / "xhs_lite_runtime.json"),
             patch.object(xhs_lite, "LOG_PATH", self._root / "xhs_lite_runs.jsonl"),
             patch.object(xhs_lite, "MENTIONS_STATE_PATH", self._root / "xhs_lite_mentions_state.json"),
             patch.object(xhs_lite, "ROAM_STATE_PATH", self._root / "xhs_lite_roam_state.json"),

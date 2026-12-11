@@ -68,7 +68,7 @@ def save(*_args: Any, **_kwargs: Any) -> None:
     """Atomically persist the live runtime dict.
 
     Extra positional/keyword arguments are accepted and ignored so the
-    ``save_settings(settings)`` seam used by the OpenClaw runtime keeps working
+    ``save_runtime(settings)`` seam used by the OpenClaw runtime keeps working
     when it falls back to this module for persistence.
     """
     global _STATE, _STATE_ROOT

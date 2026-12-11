@@ -108,7 +108,7 @@ class CodexImageTests(unittest.IsolatedAsyncioTestCase):
     async def test_chat_timeout_is_not_swallowed(self):
         with patch('image_anchors.resolve_chat_references', AsyncMock(return_value=('portrait', []))), \
                 patch('codex_image_gen.generate_codex_image', AsyncMock(side_effect=TimeoutError())), \
-                patch.dict(image_gen.SETTINGS, {'image_gen_provider': 'codex'}, clear=True):
+                patch.object(image_gen, "SETTINGS", {'image_gen_provider': 'codex'}):
             with self.assertRaises(TimeoutError):
                 await image_gen.generate_chat_image('portrait')
 
@@ -123,7 +123,7 @@ class CodexImageTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(provider, '_build_codex_chat_environment', return_value={'CODEX_HOME': '.'}), \
                 patch.object(provider, 'image_command', return_value=['codex']), \
                 patch.object(provider, 'stream_codex_app_server', stream), \
-                patch.dict(image_gen.SETTINGS, {'image_gen_provider': 'codex'}):
+                patch.object(image_gen, "SETTINGS", {'image_gen_provider': 'codex'}):
             with self.assertRaisesRegex(RuntimeError, 'safety policy'):
                 await image_gen.generate_image('draw', raise_errors=True)
         self.assertEqual(len(attempts), 1)
@@ -222,12 +222,19 @@ class CodexImageTests(unittest.IsolatedAsyncioTestCase):
                     await provider.generate_codex_image('自拍', True, 'connor')
 
     async def test_settings_persists_codex_route_without_an_api_key(self):
+        import config
         from routes import settings
-        with patch.dict(settings.SETTINGS, {}, clear=True), \
-                patch.object(settings, 'save_settings'), \
-                patch.object(settings.manager, 'broadcast', new=AsyncMock()):
-            await settings.update_settings(settings.SettingsUpdate(image_gen_provider='codex'))
-            self.assertEqual(settings.SETTINGS['image_gen_provider'], 'codex')
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with patch.object(config, 'DATA_DIR', root), \
+                    patch.object(settings.manager, 'broadcast', new=AsyncMock()):
+                await settings.update_settings(
+                    settings.SettingsUpdate(image_gen_provider='codex')
+                )
+                self.assertEqual(
+                    config.config_snapshot_flat()['image_gen_provider'], 'codex'
+                )
 
     async def test_switching_sources_preserves_existing_api_configuration(self):
         import config
@@ -240,7 +247,7 @@ class CodexImageTests(unittest.IsolatedAsyncioTestCase):
                     patch.object(config, 'SECRETS_PATH', root / 'secrets.json'), \
                     patch.object(config, 'SETTINGS_PATH', root / 'settings.json'), \
                     patch.object(settings.manager, 'broadcast', new=AsyncMock()):
-                config.save_settings({
+                config.apply_settings({
                     'image_gen_provider': 'existing',
                     'image_gen_api_presets': [{
                         'id': 'p1', 'name': 'Preset',
@@ -250,8 +257,7 @@ class CodexImageTests(unittest.IsolatedAsyncioTestCase):
                     }],
                     'image_gen_active_preset_id': 'p1',
                 })
-                config.SETTINGS.clear()
-                config.SETTINGS.update(config.load_settings())
+                config.reload_settings()
 
                 for provider in ('codex', 'existing', 'codex'):
                     await settings.update_settings(
@@ -268,8 +274,7 @@ class CodexImageTests(unittest.IsolatedAsyncioTestCase):
                         'preset-key-0123456789',
                     )
 
-        config.SETTINGS.clear()
-        config.SETTINGS.update(config.load_settings())
+        config.reload_settings()
 
     async def test_protocol_returns_image_without_turning_it_into_chat_text(self):
         messages = _happy_messages()
@@ -294,7 +299,7 @@ class CodexImageTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_selected_codex_keeps_named_references_and_never_falls_back(self):
         references = [{'name': name, 'path': f'{i}.png'} for i, name in enumerate(['Aion', 'Ithil', 'Connor'])]
-        with patch.dict(image_gen.SETTINGS, {'image_gen_provider': 'codex'}, clear=True), \
+        with patch.object(image_gen, "SETTINGS", {'image_gen_provider': 'codex'}), \
                 patch('image_gen._generate_codex_image', new=AsyncMock(return_value=None), create=True) as generate, \
                 patch('image_gen.get_key', return_value='') as key:
             self.assertIsNone(await image_gen.generate_image('三人同框', references=references))

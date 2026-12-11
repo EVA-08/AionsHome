@@ -93,7 +93,6 @@ def _rebind_data_paths(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         name: Path(getattr(config, name)) for name in config.DATA_PATH_NAMES
     }
     new_paths = config.data_paths_for(root)
-    old_settings = config.SETTINGS
 
     monkeypatch.setenv("AIONSHOME_DATA_DIR", str(root))
     for name, path in new_paths.items():
@@ -101,10 +100,10 @@ def _rebind_data_paths(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     for name in config._DATA_DIR_NAMES:
         new_paths[name].mkdir(parents=True, exist_ok=True)
 
-    # Start from empty settings so per-test state never inherits real keys.
-    new_paths["SETTINGS_PATH"].write_text("{}", encoding="utf-8")
-    new_settings = config.load_settings()
-    monkeypatch.setattr(config, "SETTINGS", new_settings)
+    # The fresh root has no config.json/secrets.json, so the store resolves to
+    # code defaults and refreshes the one read-only view in place. No legacy
+    # settings.json is created or read.
+    config.reload_settings()
 
     replacements = {old_paths[name]: path for name, path in new_paths.items()}
     base_dir = Path(config.BASE_DIR)
@@ -128,32 +127,27 @@ def _rebind_data_paths(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
                 except OSError:
                     pass
                 monkeypatch.setattr(module, attribute, target, raising=False)
-            elif isinstance(value, dict) and (
-                attribute == "SETTINGS" or value is old_settings
-            ):
-                # The shared settings view must stay one object even if a
-                # module was imported after an earlier rebind left it stale.
-                monkeypatch.setattr(module, attribute, new_settings, raising=False)
+            elif attribute == "SETTINGS" and value is not config.SETTINGS:
+                # A module imported before a rebind may still hold an older
+                # view object; point it at the stable live view.
+                monkeypatch.setattr(module, attribute, config.SETTINGS, raising=False)
 
     _TRACKED_DATA_ROOTS.add(root)
 
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_teardown(item, nextitem):
-    """Re-point every module's ``SETTINGS`` view at the live config object.
+    """Re-point every module's ``SETTINGS`` attribute at the live view.
 
-    A few suites swap ``config.SETTINGS`` directly for a temporary store. The
-    config module is the single write path in production, but test-local swaps
-    must not leave other modules holding a stale dict, or a store-backed write
-    would update one view while readers observe another.
+    The view object identity is stable, but a test may still have replaced a
+    module attribute. Restoring it keeps later tests reading the same object.
     """
     yield
     import config
 
     current = config.SETTINGS
     for module in _project_modules(Path(config.BASE_DIR)):
-        value = vars(module).get("SETTINGS")
-        if isinstance(value, dict) and value is not current:
+        if "SETTINGS" in vars(module) and vars(module)["SETTINGS"] is not current:
             setattr(module, "SETTINGS", current)
 
 
@@ -175,13 +169,12 @@ def isolated_data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @pytest.fixture
 def seeded_settings(isolated_data_dir: Path) -> dict:
-    """Write and expose an empty-ish settings seed for the per-test data root."""
+    """Seed the real store through the facade for the per-test data root."""
     import config
 
     values = {"gemini_key": "isolation-gemini-key-1234"}
-    config.save_settings(values)
-    config.SETTINGS.clear()
-    config.SETTINGS.update(values)
+    config.apply_settings(values)
+    config.reload_settings()
     return values
 
 
@@ -264,15 +257,12 @@ def smoke_settings_seed() -> dict:
 
 @pytest.fixture
 def smoke_settings(isolated_data_dir: Path) -> dict:
-    """Seed known settings (including secrets) into the isolated data root."""
+    """Seed known settings (including secrets) into the real store."""
     import config
 
     values = smoke_settings_seed()
-    config.save_settings(values)
-    # Mutate in place: project modules imported ``SETTINGS`` from config, and
-    # the per-test rebind already points them at this same dict object.
-    config.SETTINGS.clear()
-    config.SETTINGS.update(values)
+    config.apply_settings(values)
+    config.reload_settings()
     return values
 
 

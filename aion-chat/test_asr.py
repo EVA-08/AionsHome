@@ -137,9 +137,7 @@ class AsrTests(unittest.IsolatedAsyncioTestCase):
                     patch.object(config, 'CONFIG_PATH', root / 'config.json'), \
                     patch.object(config, 'SECRETS_PATH', root / 'secrets.json'), \
                     patch.object(config, 'SETTINGS_PATH', root / 'settings.json'):
-                config.save_settings({'siliconflow_key': 'existing'})
-                config.SETTINGS.clear()
-                config.SETTINGS.update(config.load_settings())
+                config.apply_settings({'siliconflow_key': 'existing'})
 
                 await settings.update_settings(settings.SettingsUpdate(asr_provider='dashscope', asr_api_key='fixture'))
                 result = await settings.get_settings()
@@ -156,8 +154,7 @@ class AsrTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(config.config_snapshot_flat(), previous)
                 self.assertEqual(config.get_secret('asr_api_key'), 'fixture')
 
-        config.SETTINGS.clear()
-        config.SETTINGS.update(config.load_settings())
+        config.reload_settings()
 
 
 if __name__ == '__main__':

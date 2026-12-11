@@ -323,7 +323,8 @@ class RelayAudioRequestTests(unittest.IsolatedAsyncioTestCase):
                 }])
                 factory = fake_client_factory(FakeStreamResponse())
                 history = [{'role': 'user', 'content': 'transcript', 'attachments': [voice_attachment()]}]
-                with self.subTest(enabled=enabled), patch.dict(config.SETTINGS, {'custom_model_routes': routes}), patch.dict(
+                config.apply_settings({'custom_model_routes': routes})
+                with self.subTest(enabled=enabled), patch.dict(
                     config.MODELS
                 ), patch.object(ai_providers, 'UPLOADS_DIR', Path(directory)), patch(
                     'ai_providers.httpx.AsyncClient', new=factory
@@ -338,6 +339,8 @@ class RelayAudioRequestTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(audio['format'], 'wav')
                 else:
                     self.assertEqual(content, 'transcript')
+        config.apply_settings({'custom_model_routes': []})
+        config.refresh_custom_models()
 
     def test_browser_recordings_are_converted_to_wav_only_when_enabled(self):
         import io

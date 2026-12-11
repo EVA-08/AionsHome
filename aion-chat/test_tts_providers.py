@@ -125,12 +125,11 @@ class TTSProviderTests(unittest.IsolatedAsyncioTestCase):
                     patch.object(config, "CONFIG_PATH", root / "config.json"), \
                     patch.object(config, "SECRETS_PATH", root / "secrets.json"), \
                     patch.object(config, "SETTINGS_PATH", root / "settings.json"):
-                config.save_settings({
+                config.apply_settings({
                     "siliconflow_key": "keep-silicon",
                     "edge_tts_favorites": ["edge:voice"],
                 })
-                config.SETTINGS.clear()
-                config.SETTINGS.update(config.load_settings())
+                config.reload_settings()
 
                 result = await settings.update_settings(update)
 
@@ -148,8 +147,7 @@ class TTSProviderTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(flat["minimax_tts_model"], "speech-2.6-turbo")
                 self.assertEqual(flat["minimax_aion_voice_id"], "AionClone001")
 
-        config.SETTINGS.clear()
-        config.SETTINGS.update(config.load_settings())
+        config.reload_settings()
 
     async def test_paid_voice_and_request_settings_are_preserved(self):
         with patch("tts.get_key", return_value="test"), patch.object(tts.httpx, "AsyncClient") as client:
