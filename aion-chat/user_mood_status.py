@@ -9,10 +9,8 @@ from typing import Any
 import aiosqlite
 
 import config
-from config import DB_PATH, update_config
+from config import DB_PATH, SETTINGS, update_config
 
-# Compatibility view for expand-phase readers/tests.
-SETTINGS = config.SETTINGS
 
 HISTORY_LIMIT = 20
 MAX_TEXT_CHARS = 80

@@ -184,7 +184,12 @@ def get_recorded_wechat_route() -> dict[str, str]:
     return dict(route) if isinstance(route, dict) else {}
 
 
-def _settings(settings: dict[str, Any] | None = None) -> dict[str, Any]:
+def _runtime_state(settings: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Return the caller-supplied runtime state or the shared live state.
+
+    This is runtime state (routes, bindings, pending work), not the
+    configuration snapshot; configuration is read through ``config``.
+    """
     if settings is not None:
         return settings
     from wechat_runtime import state as runtime_state
@@ -243,7 +248,7 @@ def prune_expired_wechat_pending_bindings(
     settings: dict[str, Any] | None = None,
     now: float | None = None,
 ) -> None:
-    store = _settings(settings)
+    store = _runtime_state(settings)
     pending = _get_pending_bindings(store)
     current = _now(now)
     for code, item in list(pending.items()):
@@ -265,7 +270,7 @@ def create_wechat_pending_binding(
     ttl_seconds: int = WECHAT_BINDING_TTL_SECONDS,
     settings: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    store = _settings(settings)
+    store = _runtime_state(settings)
     prune_expired_wechat_pending_bindings(settings=store, now=now)
     current = _now(now)
     pending = _get_pending_bindings(store)
@@ -292,7 +297,7 @@ def create_wechat_binding(
     now: float | None = None,
     settings: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    store = _settings(settings)
+    store = _runtime_state(settings)
     normalized_source_type = _normalize_binding_source_type(source_type)
     key = make_wechat_binding_key(normalized_source_type, source_id)
     current = _now(now)
@@ -335,7 +340,7 @@ def update_wechat_binding_context(
         binding["context_token"] = context_token
     binding["last_seen_at"] = _now(now)
     key = make_wechat_binding_key(binding.get("source_type", ""), binding.get("source_id", ""))
-    _get_bindings(_settings(settings))[key] = binding
+    _get_bindings(_runtime_state(settings))[key] = binding
     _save_if_global(settings)
     return dict(binding)
 
@@ -371,7 +376,7 @@ def find_wechat_binding_for_route(
     *,
     settings: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    binding = _get_bindings(_settings(settings)).get(make_wechat_binding_key(source_type, source_id))
+    binding = _get_bindings(_runtime_state(settings)).get(make_wechat_binding_key(source_type, source_id))
     return dict(binding) if isinstance(binding, dict) else None
 
 
@@ -383,7 +388,7 @@ def find_wechat_binding_for_sender(
 ) -> dict[str, Any] | None:
     account_id = (account_id or "").strip()
     wechat_user_id = (wechat_user_id or "").strip()
-    for binding in _get_bindings(_settings(settings)).values():
+    for binding in _get_bindings(_runtime_state(settings)).values():
         if not isinstance(binding, dict):
             continue
         if binding.get("account_id") == account_id and binding.get("wechat_user_id") == wechat_user_id:
@@ -400,7 +405,7 @@ def consume_wechat_binding_code(
     now: float | None = None,
     settings: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    store = _settings(settings)
+    store = _runtime_state(settings)
     prune_expired_wechat_pending_bindings(settings=store, now=now)
     binding_code = (code or "").strip().upper()
     pending = _get_pending_bindings(store)
@@ -430,7 +435,7 @@ def public_wechat_bindings(
     rows: list[dict[str, Any]] = []
     current = _now(now)
     stale_after = int(stale_after_seconds or WECHAT_CONTEXT_STALE_SECONDS)
-    for binding in _get_bindings(_settings(settings)).values():
+    for binding in _get_bindings(_runtime_state(settings)).values():
         if not isinstance(binding, dict):
             continue
         context_age = _context_age_seconds(binding, now=current)
@@ -458,7 +463,7 @@ def record_wechat_send_attempt(
     now: float | None = None,
     settings: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    store = _settings(settings)
+    store = _runtime_state(settings)
     response = result.get("response") if isinstance(result, dict) else None
     item = {
         "attempted_at": _now(now),

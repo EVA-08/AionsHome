@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 
-from config import DATA_DIR
+from config import DATA_DIR, integration_enabled
 
 BASE = Path(__file__).resolve().parent
 DIRECTORY = DATA_DIR / 'qq_social'
@@ -50,7 +50,9 @@ def _has_credentials() -> bool:
     from qq_social.credentials import has_credentials
 
     try:
-        return has_credentials(DIRECTORY)
+        # The integration switch is authoritative: credentials alone must not
+        # start the worker when the user has QQ turned off.
+        return integration_enabled("qq") and has_credentials(DIRECTORY)
     except Exception:
         # A config read failure must not keep the supervisor from retrying.
         return False

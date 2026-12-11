@@ -4,11 +4,19 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
+import pytest
+
 import config
 import flowai_image_gen as flowai
 import chatroom_image_retry as retry
 import image_gen
 from routes import settings
+
+
+@pytest.fixture(autouse=True)
+def _enable_flowwall_image_integration(monkeypatch):
+    """These tests exercise generation, not the integration switch."""
+    monkeypatch.setattr(flowai, "integration_enabled", lambda _name: True)
 
 
 class FlowImageTests(unittest.IsolatedAsyncioTestCase):

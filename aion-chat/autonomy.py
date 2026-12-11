@@ -13,7 +13,7 @@ from ai_providers import CLI_STATUS_PREFIX, stream_ai
 from album import get_album_store
 import config
 import idle_autonomy_runtime
-from config import DEFAULT_MODEL, load_worldbook, update_config
+from config import DEFAULT_MODEL, SETTINGS, load_worldbook, update_config
 from context_builder import fetch_merged_timeline, render_merged_timeline
 from database import get_db
 from active_window_state import last_user_private_conversation
@@ -36,8 +36,6 @@ from autonomy_state import (
 )
 from autonomy_niches import archive_album_event, create_niche_card, recent_niche_index
 
-# Compatibility view for expand-phase readers/tests.
-SETTINGS = config.SETTINGS
 
 _AUTONOMY_WAKE_INTERNAL = ContextVar("autonomy_wake_internal", default=False)
 _AUTONOMY_WAKE_MONITOR_CONTEXT = ContextVar("autonomy_wake_monitor_context", default=None)
@@ -1494,6 +1492,8 @@ async def _settle_autonomy_lounge_status(handle, report_message: dict | None) ->
 
 
 async def _run_friend_visit(actor: str) -> dict[str, object]:
+    if not config.integration_enabled("lounge_mcp"):
+        return {"cancelled": True, "reason": "lounge_mcp_disabled"}
     store = _lounge_friend_store()
     try:
         friends = store.eligible_for_autonomy(actor)

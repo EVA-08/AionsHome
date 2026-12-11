@@ -240,6 +240,66 @@ def test_config_snapshot_exposes_effective_non_secret_config(isolated_data_dir, 
     assert config.config_snapshot()["core"]["temperature"] == 0.42
 
 
+def test_settings_reads_are_detached_from_the_live_snapshot(isolated_data_dir):
+    import config
+
+    config.apply_settings(
+        {
+            "home_layout": {"version": 2, "positions": {"app.weather": 3}},
+            "custom_model_routes": [
+                {
+                    "id": "route1",
+                    "name": "Route",
+                    "base_url": "https://route.invalid/v1",
+                    "api_key": "ROUTE-SECRET-0123456789",
+                    "models": [{"key": "Unit Route Model", "model": "unit-route-model"}],
+                }
+            ],
+        }
+    )
+
+    layout = config.SETTINGS["home_layout"]
+    layout["positions"]["app.weather"] = 99
+    routes = config.SETTINGS["custom_model_routes"]
+    routes[0]["name"] = "Mutated"
+    copied = config.SETTINGS.copy()
+    copied["home_layout"]["positions"]["app.weather"] = 42
+
+    assert config.SETTINGS["home_layout"]["positions"]["app.weather"] == 3
+    assert config.SETTINGS["custom_model_routes"][0]["name"] == "Route"
+    assert config.config_snapshot()["core"]["home_layout"]["positions"] == {
+        "app.weather": 3
+    }
+
+
+def test_expressive_capability_is_mirrored_into_the_integration_switch(
+    isolated_data_dir,
+):
+    import config
+
+    config.apply_settings(
+        {"ai_prompt_capabilities": {"expressive_voice": True}}
+    )
+    assert (
+        config.get_integration("elevenlabs")["expressive_voice_enabled"] is True
+    )
+
+    config.apply_settings(
+        {"ai_prompt_capabilities": {"expressive_voice": False}}
+    )
+    assert (
+        config.get_integration("elevenlabs")["expressive_voice_enabled"] is False
+    )
+    # An integration flag written without the capability key is preserved.
+    config.apply_settings({"ai_prompt_capabilities": {}})
+    config.update_integration(
+        "elevenlabs", {"expressive_voice_enabled": True}
+    )
+    assert (
+        config.get_integration("elevenlabs")["expressive_voice_enabled"] is True
+    )
+
+
 def test_get_and_update_integration_round_trip(isolated_data_dir):
     import config
 

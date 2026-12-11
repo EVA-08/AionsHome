@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import sys
 import types
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 
 import pytest
@@ -165,8 +165,8 @@ class FakeCoordinator:
         )
 
 
-@pytest.fixture
-def route_env(tmp_path, reception_path):
+@contextmanager
+def _make_route_env(tmp_path, reception_path, *, integration_enabled):
     store = LoungeFriendStore(tmp_path / "lounge_friends.json", clock=lambda: 10.0)
     manager = FakeMCPManager()
     repository = FakeRepository()
@@ -203,6 +203,7 @@ def route_env(tmp_path, reception_path):
                 active_manual_actors=coordinator.active_manual_actors,
                 task_registry=task_registry,
                 reception_history=LoungeReceptionHistory(reception_path),
+                integration_enabled=integration_enabled,
             )
         )
     client = TestClient(app)
@@ -211,6 +212,22 @@ def route_env(tmp_path, reception_path):
         yield client, store, manager, repository, coordinator
     finally:
         client.close()
+
+
+@pytest.fixture
+def route_env(tmp_path, reception_path):
+    with _make_route_env(
+        tmp_path, reception_path, integration_enabled=lambda _name: True
+    ) as env:
+        yield env
+
+
+@pytest.fixture
+def disabled_route_env(tmp_path, reception_path):
+    with _make_route_env(
+        tmp_path, reception_path, integration_enabled=lambda _name: False
+    ) as env:
+        yield env
 
 
 def test_friend_api_never_returns_visitor_key(route_env):
@@ -377,6 +394,37 @@ def test_history_merges_receptions_only_for_host_and_exposes_read_only_detail(ro
     assert client.get('/api/lounge-visits/reception:first', params={'actor_id': 'aion'}).status_code == 404
     assert client.delete('/api/lounge-visits/reception:first', params={'actor_id': 'connor'}).status_code == 404
     assert client.post('/api/lounge-visits/reception:second/cancel', json={'actor_id': 'connor'}).status_code == 404
+
+
+def test_disabled_lounge_mcp_rejects_connection_and_visit(disabled_route_env):
+    client, _store, manager, _repository, _coordinator = disabled_route_env
+    created = client.post("/api/lounge-friends", json=friend_body()).json()
+
+    tested = client.post(
+        f"/api/lounge-friends/{created['id']}/test", json={"actor_id": "aion"}
+    )
+    visited = client.post(
+        f"/api/lounge-friends/{created['id']}/visit",
+        json={"actor_id": "aion", "topic": "串门"},
+    )
+
+    assert tested.status_code == 403
+    assert visited.status_code == 403
+    assert manager.connect_calls == []
+    assert manager.tool_calls == []
+
+
+def test_disabled_lounge_receptions_are_not_merged(disabled_route_env):
+    client, _store, _manager, _repository, _coordinator = disabled_route_env
+
+    listed = client.get("/api/lounge-visits", params={"actor_id": "connor"})
+    detail = client.get(
+        "/api/lounge-visits/reception:first", params={"actor_id": "connor"}
+    )
+
+    assert listed.status_code == 200
+    assert listed.json()["visits"] == []
+    assert detail.status_code == 404
 
 
 def test_visit_history_delete_is_actor_scoped_and_rejects_running(route_env):

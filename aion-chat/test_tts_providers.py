@@ -96,6 +96,7 @@ class TTSProviderTests(unittest.IsolatedAsyncioTestCase):
         keys = {"minimax": "plan-key", "siliconflow": "", "elevenlabs": ""}
         with patch.object(settings, "SETTINGS", configured), \
              patch.object(settings, "get_key", side_effect=lambda provider: keys[provider]), \
+             patch.object(settings.config, "integration_enabled", return_value=True), \
              patch("chatroom.get_chatroom_names", return_value=("用户", "配置中的AI", "配置中的伙伴")):
             result = await settings.tts_voice_list()
 
@@ -163,6 +164,7 @@ class TTSProviderTests(unittest.IsolatedAsyncioTestCase):
     async def test_minimax_voice_uses_its_own_key_and_official_payload(self):
         keys = {"minimax": "plan-key", "siliconflow": "silicon-key"}
         with patch("tts.get_key", side_effect=lambda provider: keys[provider]), \
+             patch.object(tts, "integration_enabled", return_value=True), \
              patch.object(tts, "SETTINGS", {"minimax_tts_model": "speech-2.6-hd"}, create=True), \
              patch.object(tts.httpx, "AsyncClient") as client:
             post = client.return_value.__aenter__.return_value.post

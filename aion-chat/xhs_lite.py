@@ -19,6 +19,7 @@ from config import (
     BASE_DIR, DATA_DIR, UPLOADS_DIR, XHS_LITE_RUNTIME_PATH, clear_secret,
     get_integration, get_secret, load_worldbook, set_secret, update_integration,
 )
+from settings_serialization import mask_secret as _mask_secret
 
 
 # Configuration lives in config.json / secrets.json (#43). This dedicated
@@ -188,15 +189,6 @@ def _write_runtime_state(updates: dict[str, Any]) -> None:
     state = _read_runtime_state()
     state.update({key: updates[key] for key in _RUNTIME_KEYS if key in updates})
     _atomic_write_json(RUNTIME_STATE_PATH, state)
-
-
-def _mask_secret(value: Any) -> str:
-    text = "" if value is None else str(value)
-    if not text:
-        return ""
-    if len(text) <= 8:
-        return "****"
-    return text[:4] + "*" * (len(text) - 8) + text[-4:]
 
 
 def _target_from_config(cfg: dict[str, Any]) -> dict[str, Any]:

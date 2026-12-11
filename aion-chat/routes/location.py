@@ -15,6 +15,7 @@ from location import (
     is_location_quiet_hours, load_amap_usage, get_amap_key,
 )
 from ws import manager
+from settings_serialization import mask_secret
 
 router = APIRouter()
 
@@ -196,10 +197,8 @@ class LocationConfigUpdate(BaseModel):
 async def get_location_config():
     cfg = load_location_config()
     # 脱敏 Key（密钥只从 secrets.json 读取，绝不回显原文）
-    masked_key = ""
     k = get_amap_key()
-    if k and len(k) >= 8:
-        masked_key = k[:4] + "*" * (len(k) - 8) + k[-4:]
+    masked_key = mask_secret(k)
     return {
         **cfg,
         "amap_key": "",

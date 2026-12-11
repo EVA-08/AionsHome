@@ -8,7 +8,7 @@ import time
 
 import httpx
 
-from config import get_key, SONGS_DIR
+from config import get_key, integration_enabled, SONGS_DIR
 from system_logs import logged_ai_call
 
 SONG_CMD_PATTERN = re.compile(r"\[SONG\]\s*([\s\S]*?)\s*\[/SONG\]", re.IGNORECASE)
@@ -98,6 +98,9 @@ def _parse_generate_content(data: dict) -> tuple[str | None, str, str]:
 
 @logged_ai_call("song", model=lambda: SONG_GEN_MODEL)
 async def generate_song(prompt: str) -> dict | None:
+    if not integration_enabled("lyria_song"):
+        print("[song_gen] Lyria 写歌集成未开启")
+        return None
     api_key = get_key("gemini")
     if not api_key:
         print("[song_gen] Missing Gemini API key; cannot generate song")

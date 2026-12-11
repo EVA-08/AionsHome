@@ -20,6 +20,7 @@ Design contract
 from __future__ import annotations
 
 import copy
+import getpass
 import json
 import logging
 import os
@@ -377,7 +378,7 @@ class EmbeddingConfig(_StrictModel):
     model: str = ""
 
 
-def _default_vertex_credentials_path() -> str:
+def default_vertex_credentials_path() -> str:
     base = os.environ.get("LOCALAPPDATA")
     if base:
         return str(Path(base) / "AionsHome" / "credentials" / "vertex.json")
@@ -392,7 +393,7 @@ class ModelsConfig(_StrictModel):
     flowai_image_model: str = DEFAULT_FLOWAI_IMAGE_MODEL
     sentinel: SentinelConfig = Field(default_factory=SentinelConfig)
     embedding: EmbeddingConfig = Field(default_factory=EmbeddingConfig)
-    vertex_credentials_path: str = Field(default_factory=_default_vertex_credentials_path)
+    vertex_credentials_path: str = Field(default_factory=default_vertex_credentials_path)
 
     @field_validator("image_provider")
     @classmethod
@@ -758,7 +759,7 @@ def _clean_flat_value(key: str, value: Any) -> Any:
     return value
 
 
-def _config_from_flat(flat: Mapping[str, Any]) -> dict[str, Any]:
+def config_from_flat(flat: Mapping[str, Any]) -> dict[str, Any]:
     """Split non-secret flat settings into the nested override structure."""
     overrides: dict[str, Any] = {}
     for key, path in _FLAT_CONFIG_PATHS.items():
@@ -806,8 +807,13 @@ def _config_from_flat(flat: Mapping[str, Any]) -> dict[str, Any]:
     return overrides
 
 
-def _nested_secrets_from_flat(flat: Mapping[str, Any]) -> dict[str, str]:
-    """Extract every secret value (including explicit empty tombstones)."""
+def secrets_from_flat(flat: Mapping[str, Any]) -> dict[str, str]:
+    """Extract every secret value (including explicit empty tombstones).
+
+    Covers top-level names, nested preset/route ``api_key`` members, and any
+    dotted secret name (integration / MCP header) passed directly in a flat
+    update. Unknown keys are ignored; ``apply_settings`` validates them first.
+    """
     secrets: dict[str, str] = {}
     for name in _TOP_LEVEL_SECRET_NAMES:
         if name in flat:
@@ -822,6 +828,9 @@ def _nested_secrets_from_flat(flat: Mapping[str, Any]) -> dict[str, str]:
             item_id = _as_text(item.get("id")).strip()
             if item_id:
                 secrets[f"{key}.{item_id}.api_key"] = _as_text(item.get("api_key"))
+    for name, value in flat.items():
+        if isinstance(name, str) and is_known_secret_name(name):
+            secrets[name] = _as_text(value)
     return secrets
 
 
@@ -1113,6 +1122,29 @@ class StoreState:
         return flat
 
 
+def _sync_expressive_voice_effective(effective: dict[str, Any]) -> dict[str, Any]:
+    """Make the registry mirror the capability switch that gates synthesis.
+
+    The capability key wins when present; without it, an explicit integration
+    flag (for example from a hand-written config) is preserved.
+    """
+    core = effective.get("core")
+    integrations = effective.get("integrations")
+    if not isinstance(core, dict) or not isinstance(integrations, dict):
+        return effective
+    capabilities = core.get("capabilities")
+    if not isinstance(capabilities, dict) or "expressive_voice" not in capabilities:
+        return effective
+    elevenlabs = integrations.get("elevenlabs")
+    if not isinstance(elevenlabs, dict):
+        elevenlabs = {}
+        integrations["elevenlabs"] = elevenlabs
+    elevenlabs["expressive_voice_enabled"] = bool(
+        capabilities.get("expressive_voice")
+    )
+    return effective
+
+
 def _build_state(
     config: ConfigFileModel,
     secrets: SecretFileModel,
@@ -1124,6 +1156,7 @@ def _build_state(
 ) -> StoreState:
     effective = copy.deepcopy(config.model_dump())
     effective.pop("schema_version", None)
+    effective = _sync_expressive_voice_effective(effective)
     return StoreState(
         config=effective,
         config_overrides=_config_overrides(config),
@@ -1246,11 +1279,83 @@ def locked(data_root: str | Path, *, timeout: float = DEFAULT_LOCK_TIMEOUT) -> _
 
 
 # ── Atomic writing ───────────────────────────────────────────────────────────
+def _current_windows_user() -> str:
+    return os.environ.get("USERNAME") or getpass.getuser()
+
+
+def _apply_windows_acl_icacls(path: Path) -> None:
+    import subprocess
+
+    result = subprocess.run(
+        [
+            "icacls",
+            str(path),
+            "/inheritance:r",
+            "/grant:r",
+            f"{_current_windows_user()}:F",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "icacls failed").strip()
+        raise OSError(detail)
+
+
+def _apply_windows_acl(path: Path) -> None:
+    """Best-effort "current user only" DACL for ``secrets.json``.
+
+    pywin32 is used when present because it needs no subprocess; otherwise we
+    fall back to ``icacls``. Both paths are optional and never required.
+    """
+    try:
+        import ntsecuritycon
+        import win32security
+    except ImportError:
+        _apply_windows_acl_icacls(path)
+        return
+
+    try:
+        token = win32security.OpenProcessToken(
+            win32security.GetCurrentProcess(), win32security.TOKEN_QUERY
+        )
+        try:
+            user_sid = win32security.GetTokenInformation(
+                token, win32security.TokenUser
+            )[0]
+        finally:
+            win32security.CloseHandle(token)
+        dacl = win32security.ACL()
+        dacl.AddAccessAllowedAce(
+            win32security.ACL_REVISION, ntsecuritycon.FILE_ALL_ACCESS, user_sid
+        )
+        win32security.SetNamedSecurityInfo(
+            str(path),
+            win32security.SE_FILE_OBJECT,
+            win32security.DACL_SECURITY_INFORMATION
+            | win32security.PROTECTED_DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            dacl,
+            None,
+        )
+    except Exception:
+        # Any pywin32 error (missing privilege, unusual FS) falls back to the
+        # CLI; the caller still treats total failure as warning-only.
+        _apply_windows_acl_icacls(path)
+
+
 def _restrict_secret_permissions(path: Path) -> None:
-    if os.name != "nt":
-        os.chmod(path, 0o600)
-    # Windows: ACL hardening is best-effort in the spec; skip the subprocess
-    # call here so tests and normal saves stay deterministic.
+    """Apply 0600 / current-user ACL; failure is a warning, never fatal."""
+    try:
+        if os.name == "nt":
+            _apply_windows_acl(path)
+        else:
+            os.chmod(path, 0o600)
+    except Exception as exc:
+        logger.warning("无法限制 %s 的文件权限（不影响保存）: %s", path.name, exc)
 
 
 def _write_files_atomically(
@@ -1360,21 +1465,6 @@ def load_state(
         )
 
 
-def load_flat_settings(
-    data_root: str | Path,
-    *,
-    environ: Mapping[str, str] | None = None,
-    legacy_settings_path: str | Path | None = None,
-    timeout: float = DEFAULT_LOCK_TIMEOUT,
-) -> dict[str, Any]:
-    return load_state(
-        data_root,
-        environ=environ,
-        legacy_settings_path=legacy_settings_path,
-        timeout=timeout,
-    ).to_flat_settings()
-
-
 def _load_state_unlocked(
     root: Path,
     *,
@@ -1445,12 +1535,12 @@ def _load_state_unlocked(
     # view, while state.config is best-effort for future consumers.
     try:
         config_model = _validate_config_file(
-            {"schema_version": SCHEMA_VERSION, **_config_from_flat(legacy_flat)}
+            {"schema_version": SCHEMA_VERSION, **config_from_flat(legacy_flat)}
         )
         secret_model = _validate_secret_file(
             {
                 "schema_version": SCHEMA_VERSION,
-                "secrets": _nested_secrets_from_flat(legacy_flat),
+                "secrets": secrets_from_flat(legacy_flat),
             }
         )
     except ConfigValidationError as exc:
@@ -1477,6 +1567,49 @@ def _unknown_flat_keys(flat: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+_NESTED_SECRET_PREFIXES = (
+    "custom_model_routes.",
+    "image_gen_api_presets.",
+)
+
+
+def _reconcile_nested_secret_orphans(
+    config_model: ConfigFileModel, secrets: Mapping[str, str]
+) -> tuple[dict[str, str], tuple[str, ...]]:
+    """Drop preset/route keys whose id no longer exists.
+
+    Renaming or deleting a route/preset used to leave its dotted secret in
+    ``secrets.json`` forever. The current ids come from the validated config
+    model, so the two files always describe the same entries. Only names are
+    logged, never values.
+    """
+    current_ids = {
+        "custom_model_routes": {route.id for route in config_model.models.custom_routes},
+        "image_gen_api_presets": {
+            preset.id for preset in config_model.models.image_presets
+        },
+    }
+    allowed = {
+        f"{prefix}.{item_id}.api_key"
+        for prefix, ids in current_ids.items()
+        for item_id in ids
+    }
+    cleaned: dict[str, str] = {}
+    orphaned: list[str] = []
+    for name, value in secrets.items():
+        if (
+            name.startswith(_NESTED_SECRET_PREFIXES)
+            and name.endswith(".api_key")
+            and name not in allowed
+        ):
+            orphaned.append(name)
+            continue
+        cleaned[name] = value
+    if orphaned:
+        logger.info("已清理孤儿密钥（仅名称）: %s", ", ".join(sorted(orphaned)))
+    return cleaned, tuple(sorted(orphaned))
+
+
 def _persist_state(
     root: Path,
     overrides: Mapping[str, Any],
@@ -1494,7 +1627,13 @@ def _persist_state(
     secret_model = _validate_secret_file(
         {"schema_version": SCHEMA_VERSION, "secrets": dict(secrets)}
     )
-    plain_secrets = _plain_secrets(secret_model)
+    plain_secrets, _orphaned = _reconcile_nested_secret_orphans(
+        config_model, _plain_secrets(secret_model)
+    )
+    if len(plain_secrets) != len(secret_model.secrets):
+        secret_model = _validate_secret_file(
+            {"schema_version": SCHEMA_VERSION, "secrets": plain_secrets}
+        )
     if strict_cross_domain:
         _validate_cross_domain(config_model, plain_secrets)
 
@@ -1541,7 +1680,12 @@ def write_from_flat(
     legacy_settings_path: str | Path | None = None,
     timeout: float = DEFAULT_LOCK_TIMEOUT,
 ) -> StoreState:
-    """Transitional shadow writer: split a flat settings dict into both files.
+    """Transitional shadow/test writer: split a flat settings dict into files.
+
+    Kept because the store test suite uses it to exercise flat-key splitting
+    and the retired legacy shadow file. Runtime code calls ``apply_settings``
+    or ``update_config`` instead; ``legacy_settings_path`` only supports the
+    one-time import tests.
 
     ``legacy_settings_path`` keeps the legacy ``settings.json`` write during
     the expand phase (removed in T11). The legacy payload is the exact flat
@@ -1556,8 +1700,8 @@ def write_from_flat(
     if not isinstance(flat, Mapping):
         raise ConfigValidationError("settings: 顶层必须是字典")
     root = Path(data_root)
-    overrides = _config_from_flat(flat)
-    flat_secrets = _nested_secrets_from_flat(flat)
+    overrides = config_from_flat(flat)
+    flat_secrets = secrets_from_flat(flat)
     with locked(root, timeout=timeout):
         secrets = {**_existing_file_secrets(root), **flat_secrets}
         return _persist_state(
@@ -1572,11 +1716,32 @@ def write_from_flat(
         )
 
 
+def _merge_integration_updates(
+    overrides: dict[str, Any], integration_updates: Mapping[str, Any] | None
+) -> None:
+    if not integration_updates:
+        return
+    if not isinstance(integration_updates, Mapping):
+        raise ConfigValidationError("integrations: 顶层必须是字典")
+    for section, values in integration_updates.items():
+        if section not in INTEGRATION_SECTIONS:
+            raise ConfigValidationError(f"integrations.{section}: 未知集成")
+        if not isinstance(values, Mapping):
+            raise ConfigValidationError(f"integrations.{section}: 顶层必须是字典")
+        integrations = overrides.setdefault("integrations", {})
+        current = integrations.get(section)
+        if not isinstance(current, dict):
+            current = {}
+        _merge_mapping(current, values)
+        integrations[section] = current
+
+
 def apply_settings(
     data_root: str | Path,
     updates: Mapping[str, Any],
     *,
     clear_secrets: "list[str] | tuple[str, ...] | None" = None,
+    integration_updates: Mapping[str, Any] | None = None,
     environ: Mapping[str, str] | None = None,
     legacy_settings_path: str | Path | None = None,
     timeout: float = DEFAULT_LOCK_TIMEOUT,
@@ -1587,8 +1752,10 @@ def apply_settings(
     ``write_secret``: both files are built and validated under one lock, then
     written together, so a validation failure cannot half-apply a request.
     ``updates`` uses flat settings names and may contain top-level secret
-    values and nested preset/route items; ``clear_secrets`` lists flat secret
-    names (top-level or dotted) to remove from ``secrets.json``.
+    values, dotted secret names, and nested preset/route items;
+    ``clear_secrets`` lists flat secret names (top-level or dotted) to remove
+    from ``secrets.json``. ``integration_updates`` carries nested non-secret
+    integration changes (for example enabling an adapter) in the same write.
     """
     if not isinstance(updates, Mapping):
         raise ConfigValidationError("settings: 顶层必须是字典")
@@ -1609,8 +1776,9 @@ def apply_settings(
         flat = current.to_flat_settings()
         for key, value in updates.items():
             flat[key] = copy.deepcopy(value)
-        overrides = _config_from_flat(flat)
-        secrets = {**_existing_file_secrets(root), **_nested_secrets_from_flat(flat)}
+        overrides = config_from_flat(flat)
+        _merge_integration_updates(overrides, integration_updates)
+        secrets = {**_existing_file_secrets(root), **secrets_from_flat(flat)}
         for name in clears:
             secrets.pop(name, None)
             flat.pop(name, None)
@@ -1649,10 +1817,10 @@ def update_config(
         )
         flat = current.to_flat_settings()
         flat.update(updates)
-        overrides = _config_from_flat(flat)
+        overrides = config_from_flat(flat)
         # Preserve secrets this flat view cannot represent (domain-scoped and
         # nested names). ``updates`` never carries secrets on this API.
-        secrets = {**current.plain_secrets(), **_nested_secrets_from_flat(flat)}
+        secrets = {**current.plain_secrets(), **secrets_from_flat(flat)}
         return _persist_state(
             root,
             overrides,
@@ -1773,15 +1941,6 @@ def clear_secret(
     return _mutate_secret(
         data_root, name, None, environ=environ, timeout=timeout
     )
-
-
-def resolve_secret(
-    state: StoreState,
-    name: str,
-    *,
-    environ: Mapping[str, str] | None = None,
-) -> str:
-    return state.get_secret(name, environ=environ)
 
 
 def write_state(

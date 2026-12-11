@@ -486,6 +486,48 @@ def test_explicit_info_integration_switches_are_preserved(tmp_path):
     assert plan["config"]["integrations"]["taobao"]["enabled"] is True
 
 
+def test_provider_evidence_enables_the_matching_optional_integration(tmp_path):
+    _write_json(
+        tmp_path / "settings.json",
+        {
+            "elevenlabs_tts_key": "ELEVEN-SECRET-0123456789",
+            "elevenlabs_aion_voice_id": "voice_A",
+            "minimax_tts_key": "MINIMAX-SECRET-0123456789",
+            "minimax_tts_model": "speech-2.6-turbo",
+            "asr_provider": "dashscope",
+            "asr_base_url": "wss://dashscope.invalid",
+            "asr_model": "paraformer-realtime-v2",
+            "asr_api_key": "DASHSCOPE-SECRET-0123456789",
+            "image_gen_provider": "codex",
+            "song_gen_enabled": True,
+            "gemini_key": "GEMINI-SECRET-0123456789",
+            "ai_prompt_capabilities": {"expressive_voice": True},
+        },
+    )
+
+    plan = legacy_settings_import.build_plan(tmp_path)
+    integrations = plan["config"]["integrations"]
+
+    assert integrations["elevenlabs"]["enabled"] is True
+    assert integrations["elevenlabs"]["expressive_voice_enabled"] is True
+    assert integrations["minimax_tts"]["enabled"] is True
+    assert integrations["dashscope_asr"]["enabled"] is True
+    assert integrations["codex_image"]["enabled"] is True
+    assert integrations["lyria_song"]["enabled"] is True
+    assert "flowwall_image" not in integrations
+
+
+def test_qq_credentials_enable_the_qq_integration(tmp_path):
+    _write_json(
+        tmp_path / "qq_social" / "credentials.json",
+        {"aion": {"app_id": "10001", "secret": "QQ-SECRET-0123456789"}},
+    )
+
+    plan = legacy_settings_import.build_plan(tmp_path)
+
+    assert plan["config"]["integrations"]["qq"]["enabled"] is True
+
+
 def test_fund_and_taobao_connection_settings_are_migrated(tmp_path):
     _write_json(
         tmp_path / "fund_config.json",

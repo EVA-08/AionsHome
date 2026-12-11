@@ -64,17 +64,24 @@ def reload() -> dict[str, Any]:
         return _STATE
 
 
-def save(*_args: Any, **_kwargs: Any) -> None:
+def save(*args: Any, **kwargs: Any) -> None:
     """Atomically persist the live runtime dict.
 
-    Extra positional/keyword arguments are accepted and ignored so the
-    ``save_runtime(settings)`` seam used by the OpenClaw runtime keeps working
-    when it falls back to this module for persistence.
+    The OpenClaw runtime calls its persistence seam as ``save_runtime(state)``.
+    That one positional argument is accepted only when it *is* the live dict
+    returned by :func:`state`; a stale copy would silently write a different
+    snapshot. Keyword arguments are never part of this contract.
     """
     global _STATE, _STATE_ROOT
     path = _runtime_path()
     with _LOCK:
         current = state()
+        if args and (len(args) != 1 or args[0] is not current):
+            raise TypeError(
+                "wechat_runtime.save() only accepts the live runtime state"
+            )
+        if kwargs:
+            raise TypeError("wechat_runtime.save() accepts no keyword arguments")
         _STATE_ROOT = str(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         payload = json.dumps(current, ensure_ascii=False, indent=2).encode("utf-8")

@@ -287,6 +287,60 @@ def _maybe_synthesize_image_preset(plan: _Plan, flat: dict[str, Any]) -> None:
         )
 
 
+_ELEVENLABS_EVIDENCE = (
+    "elevenlabs_tts_key",
+    "elevenlabs_tts_model",
+    "elevenlabs_aion_voice_id",
+    "elevenlabs_connor_voice_id",
+)
+_MINIMAX_EVIDENCE = (
+    "minimax_tts_key",
+    "minimax_tts_model",
+    "minimax_aion_voice_id",
+    "minimax_connor_voice_id",
+)
+
+
+def _enable_configured_adapters(
+    plan: _Plan, flat: Mapping[str, Any], source: str
+) -> None:
+    """Turn on optional integrations whose legacy config shows real use.
+
+    Evidence is a stored key, provider, voice/model, or capability switch. A
+    key that is later cleared keeps the integration on; readiness then reports
+    the missing key instead of silently reverting to "not enabled".
+    """
+
+    def enable(section: str) -> None:
+        plan.set_config(("integrations", section, "enabled"), True, source)
+
+    if any(str(flat.get(field) or "").strip() for field in _ELEVENLABS_EVIDENCE):
+        enable("elevenlabs")
+    if any(str(flat.get(field) or "").strip() for field in _MINIMAX_EVIDENCE):
+        enable("minimax_tts")
+    if str(flat.get("asr_provider") or "").strip() == "dashscope":
+        enable("dashscope_asr")
+    provider = str(flat.get("image_gen_provider") or "").strip()
+    if provider == "codex":
+        enable("codex_image")
+    elif provider == "flowai":
+        enable("flowwall_image")
+    if _as_bool(flat.get("song_gen_enabled")) and str(
+        flat.get("gemini_key") or ""
+    ).strip():
+        enable("lyria_song")
+
+    capabilities = flat.get("ai_prompt_capabilities")
+    if isinstance(capabilities, Mapping) and _as_bool(
+        capabilities.get("expressive_voice")
+    ):
+        plan.set_config(
+            ("integrations", "elevenlabs", "expressive_voice_enabled"),
+            True,
+            source,
+        )
+
+
 def _import_settings(root: Path, plan: _Plan) -> None:
     path = root / SETTINGS_FILENAME
     if not path.exists():
@@ -305,9 +359,10 @@ def _import_settings(root: Path, plan: _Plan) -> None:
             plan.add_unmapped(SETTINGS_FILENAME, key, reason="runtime_state")
             flat.pop(key)
 
-    plan.merge_config(config_store._config_from_flat(flat), SETTINGS_FILENAME)
-    for name, value in config_store._nested_secrets_from_flat(flat).items():
+    plan.merge_config(config_store.config_from_flat(flat), SETTINGS_FILENAME)
+    for name, value in config_store.secrets_from_flat(flat).items():
         plan.set_secret(name, value, SETTINGS_FILENAME)
+    _enable_configured_adapters(plan, flat, SETTINGS_FILENAME)
 
     for key in flat:
         if key in config_store.SUPPORTED_CONFIG_KEYS:
@@ -567,8 +622,11 @@ def _import_qq(root: Path, plan: _Plan) -> None:
                 str(app_id),
                 source,
             )
+            plan.set_config(("integrations", "qq", "enabled"), True, source)
         secret = entry.get("secret")
         if secret not in (None, ""):
+            # Legacy credentials are evidence that QQ was configured/used.
+            plan.set_config(("integrations", "qq", "enabled"), True, source)
             # One stable dotted secret per actor keeps both bots lossless.
             plan.set_secret(
                 f"integrations.qq.app_ids.{actor}.app_secret",
