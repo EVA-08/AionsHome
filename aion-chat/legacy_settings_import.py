@@ -48,6 +48,7 @@ _RUNTIME_SETTINGS_KEYS = frozenset(
         "wechat_bridge_pending_bindings",
         "wechat_bridge_pending_images",
         "wechat_bridge_last_send",
+        "wechat_mode_sessions",
     }
 )
 
@@ -590,10 +591,11 @@ def _import_qq(root: Path, plan: _Plan) -> None:
             )
         secret = entry.get("secret")
         if secret not in (None, ""):
-            # The store has one stable QQ secret name; a second actor's secret
-            # is surfaced as a conflict instead of silently replacing it.
+            # One stable dotted secret per actor keeps both bots lossless.
             plan.set_secret(
-                "integrations.qq.app_secret", secret, f"{source}:{actor}"
+                f"integrations.qq.app_ids.{actor}.app_secret",
+                secret,
+                f"{source}:{actor}",
             )
         for key in entry:
             if key not in ("app_id", "secret"):

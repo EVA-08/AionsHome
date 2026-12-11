@@ -193,6 +193,11 @@ class HomeAssistantConfig(_StrictModel):
 
 
 class WechatConfig(_StrictModel):
+    # Independent transport switches drive readiness (#45). The legacy
+    # ``enabled`` / ``transport`` pair stays readable for compatibility and is
+    # translated during import, but never decides readiness.
+    webhook_enabled: bool = False
+    openclaw_enabled: bool = False
     enabled: bool = False
     transport: str = "webhook"
     webhook_url: str = ""
@@ -201,11 +206,8 @@ class WechatConfig(_StrictModel):
     # external-owned and are never copied into secrets.json (#39).
     openclaw_account_ids: list[str] = Field(default_factory=list)
     context_stale_seconds: int = 15 * 60
-    last_route: dict[str, Any] = Field(default_factory=dict)
-    bindings: dict[str, Any] = Field(default_factory=dict)
-    pending_bindings: dict[str, Any] = Field(default_factory=dict)
-    pending_images: dict[str, Any] = Field(default_factory=dict)
-    last_send: Any = None
+    # Runtime state (routes, bindings, pending handshakes/images, last send,
+    # mode sessions) lives in ``wechat_runtime.json``, never here.
 
 
 class McpConfig(_StrictModel):
@@ -456,6 +458,7 @@ _SECRET_NAME_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^custom_model_routes\.[A-Za-z0-9_.-]+\.api_key$"),
     re.compile(r"^image_gen_api_presets\.[A-Za-z0-9_-]+\.api_key$"),
     re.compile(r"^integrations\.mcp\.servers\.[^.]+\.headers\..+$"),
+    re.compile(r"^integrations\.qq\.app_ids\.[^.]+\.app_secret$"),
 )
 
 KNOWN_EXACT_SECRET_NAMES = frozenset(
@@ -634,6 +637,16 @@ _FLAT_CONFIG_PATHS: dict[str, tuple[str, ...]] = {
     "mention_in_auto_roam": ("integrations", "xhs", "mention_in_auto_roam"),
     "wechat_bridge_enabled": ("integrations", "wechat", "enabled"),
     "wechat_bridge_transport": ("integrations", "wechat", "transport"),
+    "wechat_bridge_webhook_enabled": (
+        "integrations",
+        "wechat",
+        "webhook_enabled",
+    ),
+    "wechat_bridge_openclaw_enabled": (
+        "integrations",
+        "wechat",
+        "openclaw_enabled",
+    ),
     "wechat_bridge_webhook_url": ("integrations", "wechat", "webhook_url"),
     "wechat_bridge_openclaw_home": ("integrations", "wechat", "openclaw_home"),
     "wechat_bridge_context_stale_seconds": (
@@ -641,15 +654,6 @@ _FLAT_CONFIG_PATHS: dict[str, tuple[str, ...]] = {
         "wechat",
         "context_stale_seconds",
     ),
-    "wechat_last_route": ("integrations", "wechat", "last_route"),
-    "wechat_bridge_bindings": ("integrations", "wechat", "bindings"),
-    "wechat_bridge_pending_bindings": (
-        "integrations",
-        "wechat",
-        "pending_bindings",
-    ),
-    "wechat_bridge_pending_images": ("integrations", "wechat", "pending_images"),
-    "wechat_bridge_last_send": ("integrations", "wechat", "last_send"),
     "image_gen_provider": ("models", "image_provider"),
     "flowai_image_model": ("models", "flowai_image_model"),
     "image_gen_base_url": ("models", "image_base_url"),
@@ -790,6 +794,29 @@ def _config_from_flat(flat: Mapping[str, Any]) -> dict[str, Any]:
             items.append({k: v for k, v in item.items() if k != "api_key"})
         overrides.setdefault(path[0], {})
         _set_path(overrides, path, items)
+
+    # Legacy WeChat master switch -> independent transport switches. Explicit
+    # split keys always win, so a new-style write is never overridden by the
+    # retained compatibility pair.
+    if (
+        "wechat_bridge_enabled" in flat
+        and "wechat_bridge_webhook_enabled" not in flat
+        and "wechat_bridge_openclaw_enabled" not in flat
+    ):
+        legacy_enabled = bool(flat.get("wechat_bridge_enabled"))
+        legacy_transport = (
+            str(flat.get("wechat_bridge_transport") or "webhook").strip().lower()
+        )
+        _set_path(
+            overrides,
+            ("integrations", "wechat", "webhook_enabled"),
+            legacy_enabled and legacy_transport != "openclaw",
+        )
+        _set_path(
+            overrides,
+            ("integrations", "wechat", "openclaw_enabled"),
+            legacy_enabled and legacy_transport == "openclaw",
+        )
     return overrides
 
 
@@ -1688,7 +1715,9 @@ def _mutate_secret(
             environ=environ,
             legacy_settings_path=None,
             legacy_flat=None,
-            strict_cross_domain=True,
+            # Only validate the domain this secret belongs to; stale partial
+            # state elsewhere must not block an unrelated secret write.
+            strict_cross_domain=name in _CROSS_DOMAIN_SECRET_NAMES,
             passthrough=_unknown_flat_keys(flat),
         )
 

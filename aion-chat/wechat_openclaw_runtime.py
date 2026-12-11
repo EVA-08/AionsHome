@@ -127,11 +127,11 @@ class OpenClawWeixinBridgeRuntime:
         poll_interval_seconds: float = 2.0,
     ) -> None:
         if settings is None:
-            from config import SETTINGS
+            from wechat_runtime import state as runtime_state
 
-            settings = SETTINGS
+            settings = runtime_state()
         if save_settings is None:
-            from config import save_settings as save_settings_func
+            from wechat_runtime import save as save_settings_func
 
             save_settings = save_settings_func
         self.settings = settings
@@ -146,11 +146,45 @@ class OpenClawWeixinBridgeRuntime:
         self._task: asyncio.Task | None = None
         self._stopping = asyncio.Event()
 
-    def enabled(self) -> bool:
-        return (
-            bool(self.settings.get("wechat_bridge_enabled", False))
-            and str(self.settings.get("wechat_bridge_transport") or "").strip().lower() == "openclaw"
+    def _wechat_section(self) -> dict[str, Any]:
+        """Switch/config source: the store facade in production.
+
+        Tests and embedders may still pass a settings dict carrying the legacy
+        switch keys; in that case it is treated as the section so the runtime
+        stays injectable without touching ``config.SETTINGS``.
+        """
+        legacy_keys = (
+            "wechat_bridge_enabled",
+            "wechat_bridge_transport",
+            "webhook_enabled",
+            "openclaw_enabled",
         )
+        if any(key in self.settings for key in legacy_keys):
+            return {
+                "enabled": bool(self.settings.get("wechat_bridge_enabled", False)),
+                "transport": str(
+                    self.settings.get("wechat_bridge_transport") or "webhook"
+                ),
+                "webhook_enabled": bool(self.settings.get("webhook_enabled", False)),
+                "openclaw_enabled": bool(
+                    self.settings.get("openclaw_enabled", False)
+                ),
+                "openclaw_home": str(
+                    self.settings.get("wechat_bridge_openclaw_home") or ""
+                ),
+            }
+        from config import get_integration
+
+        return get_integration("wechat")
+
+    def _openclaw_home(self) -> str | Path | None:
+        section = self._wechat_section()
+        return section.get("openclaw_home") or self.openclaw_home
+
+    def enabled(self) -> bool:
+        from wechat_bridge import transport_enabled
+
+        return transport_enabled(self._wechat_section(), "openclaw")
 
     def start(self) -> None:
         if self._task and not self._task.done():
@@ -203,7 +237,7 @@ class OpenClawWeixinBridgeRuntime:
             save_sync_buf,
         )
 
-        home = self.settings.get("wechat_bridge_openclaw_home") or self.openclaw_home
+        home = self._openclaw_home()
         for account in load_accounts(home):
             cursor = load_sync_buf(account.account_id, home)
             response = await get_updates(account, cursor)
@@ -292,7 +326,7 @@ class OpenClawWeixinBridgeRuntime:
             content=content,
             account_id=account_id,
             context_token=context_token,
-            openclaw_home=self.settings.get("wechat_bridge_openclaw_home") or self.openclaw_home,
+            openclaw_home=self._openclaw_home(),
         )
 
     async def handle_text_message(

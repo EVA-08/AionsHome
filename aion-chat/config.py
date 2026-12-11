@@ -43,6 +43,7 @@ _DATA_FILE_PATHS = {
     "SETTINGS_PATH": "settings.json",
     "CONFIG_PATH": "config.json",
     "SECRETS_PATH": "secrets.json",
+    "WECHAT_RUNTIME_PATH": "wechat_runtime.json",
     "WORLDBOOK_PATH": "worldbook.json",
     "CHAT_STATUS_PATH": "chat_status.json",
     "CAM_CONFIG_PATH": "cam_config.json",
@@ -204,6 +205,24 @@ def load_settings():
         save_settings(keys)
         return keys
     return settings
+
+
+def reload_settings() -> dict:
+    """Facade refresh for long-lived processes (the QQ worker).
+
+    Re-reads the store from disk, swaps the compatibility view and refreshes
+    the model catalog. Consumers call this instead of mutating ``SETTINGS``
+    from ``load_settings()`` across process boundaries.
+    """
+    flat = load_settings()
+    SETTINGS.clear()
+    SETTINGS.update(flat)
+    try:
+        refresh_custom_models()
+    except NameError:
+        # ``refresh_custom_models`` is defined below during import.
+        pass
+    return flat
 
 
 def save_settings(data: dict):

@@ -1,15 +1,13 @@
 """Home UI proxy; the worker's credential never leaves this server."""
 from urllib.parse import urlsplit
 import asyncio
-import json
-import os
 import secrets
-import tempfile
 
 import httpx
 from fastapi import APIRouter, Request, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
 
+from qq_social.credentials import load_credentials
 from qq_social_process import BASE, DIRECTORY, WORKER_URL
 
 router = APIRouter(tags=['qq-social'])
@@ -17,10 +15,8 @@ _credential_lock = asyncio.Lock()
 
 
 def read_credentials():
-    path = DIRECTORY/'credentials.json'
-    if not path.exists():
-        return {}
-    return json.loads(path.read_text(encoding='utf8'))
+    """QQ app ids/secrets from the config store (legacy file fallback)."""
+    return load_credentials(DIRECTORY)
 
 
 async def connect_saved_credentials():
@@ -107,7 +103,13 @@ async def save_credentials(request: Request):
         finally:
             await bot.close()
         from qq_social.store import Store
-        saved[actor] = {'app_id':app_id,'secret':secret}
+        import config
+        # The credential source of truth is the config store, never the legacy
+        # file. App ids stay non-secret; each actor gets its own dotted secret.
+        config.update_integration('qq', {'app_ids': {actor: app_id}})
+        config.set_secret(
+            f'integrations.qq.app_ids.{actor}.app_secret', secret
+        )
         DIRECTORY.mkdir(parents=True,exist_ok=True)
         if not (DIRECTORY/'social.db').exists():
             # First connection does not turn on replies; the user opens the master switch.
@@ -115,16 +117,6 @@ async def save_credentials(request: Request):
         key = DIRECTORY/'management.key'
         if not key.exists():
             key.write_text(secrets.token_urlsafe(32),encoding='utf8')
-        temporary = None
-        try:
-            with tempfile.NamedTemporaryFile(mode='w',encoding='utf8',dir=DIRECTORY,
-                                             prefix='credentials-',suffix='.tmp',delete=False) as file:
-                temporary = file.name
-                json.dump(saved,file)
-            os.replace(temporary,DIRECTORY/'credentials.json')
-        finally:
-            if temporary and os.path.exists(temporary):
-                os.unlink(temporary)
         connection = await connect_saved_credentials()
     return JSONResponse({'ok':True,'connection':connection},headers={'Cache-Control':'no-store'})
 

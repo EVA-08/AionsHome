@@ -508,18 +508,15 @@ def test_every_app_flat_setting_is_mapped():
         "toy_profile",
         "video_call_enabled",
         "web_search_enabled",
-        "wechat_bridge_bindings",
         "wechat_bridge_context_stale_seconds",
         "wechat_bridge_enabled",
         "wechat_bridge_inbound_token",
-        "wechat_bridge_last_send",
+        "wechat_bridge_openclaw_enabled",
         "wechat_bridge_openclaw_home",
-        "wechat_bridge_pending_bindings",
-        "wechat_bridge_pending_images",
         "wechat_bridge_transport",
+        "wechat_bridge_webhook_enabled",
         "wechat_bridge_webhook_token",
         "wechat_bridge_webhook_url",
-        "wechat_last_route",
     }
     covered = set(config_store.SUPPORTED_CONFIG_KEYS) | set(
         config_store.SUPPORTED_SECRET_NAMES
