@@ -525,7 +525,7 @@ function testStaticLegacyImportBannerCommand() {
     'settings page must include the legacy import banner'
   );
   assert.ok(
-    source.includes('scripts/import_legacy_settings.py --data-dir data'),
+    source.includes('scripts/import_legacy_settings.py --data-dir aion-chat/data'),
     'banner must show the dry-run import command'
   );
   assert.ok(source.includes('--apply'), 'banner must point at the apply step');

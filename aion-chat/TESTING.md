@@ -55,6 +55,51 @@ python -m pytest -m smoke
 测试）会被视为失败。只有调用 `check` 时额外传入了 pytest 过滤参数（例如 `-k`）导致
 smoke 被筛掉，脚本才接受退出码 5。
 
+## 配置与密钥
+
+服务运行时只读 `aion-chat/data/config.json`（非密钥覆盖项）与
+`aion-chat/data/secrets.json`（扁平密钥名），两者都带 `schema_version: 1`。
+默认值在代码里；未知或非法字段会在加载时报出文件与字段路径。运行时不再读旧
+`settings.json`、`location_config.json`、`xhs_lite_config.json`、
+`home_assistant_mcp.json`、`mcp_servers.json`。`secrets.json` 已被
+`.gitignore` 忽略，POSIX 上创建为 `0600`。示例见 `config.example.json`，完整说明见
+[configuration.md](docs/configuration.md)。
+
+一次性导入命令（在仓库根目录执行；默认 dry-run，不写文件）：
+
+```bash
+python scripts/import_legacy_settings.py --data-dir aion-chat/data
+python scripts/import_legacy_settings.py --data-dir aion-chat/data --apply
+python scripts/import_legacy_settings.py --data-dir aion-chat/data --apply --force
+```
+
+`--apply` 才写入；目标已存在时拒绝覆盖，`--force` 会先写
+`*.bak-<timestamp>` 备份，源文件从不修改。测试或本地验证导入时只对
+`tmp_path` / 临时目录执行，**不要**对真实 `aion-chat/data` 运行 `--apply`。
+
+环境变量 allowlist 与优先级（`环境变量 > secrets.json > config.json > 代码默认值`；
+环境变量值不会写回文件）：
+
+| 环境变量 | 映射 |
+| --- | --- |
+| `TAVILY_API_KEY` | `tavily_api_key`（密钥） |
+| `HA_URL` | `integrations.home_assistant.url` |
+| `HA_DRY_RUN` | `integrations.home_assistant.dry_run` |
+| `HA_TOKEN` | `integrations.home_assistant.token`（密钥） |
+| `CODEX_HOME` | `integrations.codex.home`（只读探测） |
+| `OPENCLAW_HOME` | `integrations.wechat.openclaw_home` |
+| `VERTEX_CREDENTIALS_PATH` | `models.vertex_credentials_path` |
+
+`GET /api/settings` 只返回非密钥配置、`*_masked` 密钥、`secrets_configured`、
+`secret_sources`、`config_schema_version`、`legacy_import_detected` 和每个集成的
+`enabled/ready/reason`；`PUT /api/settings` 使用“缺省/null 保留、非空写入、空串清除、
+`clear_secrets` 显式删除”的三态语义，所有校验通过后才原子写入两个文件。新增集成或密钥
+需要同步的模型、注册表与序列化位置见 [configuration.md](docs/configuration.md)。
+
+`test_config_example.py` 属于默认套件：它用 `config_store.ConfigFileModel` 校验
+`config.example.json`，断言 `schema_version`，并拒绝已知密钥名、`api_key` 字段与密钥形值。
+改动示例文件后直接运行默认套件即可。
+
 ## 可选的 Node 设置页测试
 
 `test_settings_secrets_ui.js` 是设置页密钥脱敏的 Node VM 夹具（ticket #21）。它属于可选、
