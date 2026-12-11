@@ -16,6 +16,11 @@ case "$timeout_seconds" in
         exit 2
         ;;
 esac
+# Same contract as check.ps1: zero is not a usable timeout.
+if [ "$timeout_seconds" -le 0 ]; then
+    echo "check.sh: AIONSHOME_TEST_TIMEOUT_SECONDS must be a positive integer." >&2
+    exit 2
+fi
 
 python=${AIONSHOME_PYTHON:-}
 if [ -z "$python" ]; then
