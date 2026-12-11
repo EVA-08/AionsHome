@@ -166,6 +166,15 @@ class XhsConfig(_StrictModel):
     max_following_pages: int = 3
     no_proxy: bool = True
     actors: dict[str, Any] = Field(default_factory=dict)
+    # Cadence knobs imported from the legacy xhs_lite_config.json (#39).
+    read_delay_min_seconds: float = 2.5
+    read_delay_max_seconds: float = 6.5
+    write_delay_seconds: float = 8.0
+    max_comments_for_prompt: int = 20
+    max_images_for_prompt: int = 3
+    comment_signature_template: str = " ——{actor_name}"
+    mention_include_comment_replies: bool = True
+    mention_in_auto_roam: bool = False
 
 
 class HomeAssistantConfig(_StrictModel):
@@ -181,6 +190,9 @@ class WechatConfig(_StrictModel):
     transport: str = "webhook"
     webhook_url: str = ""
     openclaw_home: str = ""
+    # Account ids found under the external OpenClaw directory. Tokens stay
+    # external-owned and are never copied into secrets.json (#39).
+    openclaw_account_ids: list[str] = Field(default_factory=list)
     context_stale_seconds: int = 15 * 60
     last_route: dict[str, Any] = Field(default_factory=dict)
     bindings: dict[str, Any] = Field(default_factory=dict)
@@ -1472,3 +1484,43 @@ def resolve_secret(
     environ: Mapping[str, str] | None = None,
 ) -> str:
     return state.get_secret(name, environ=environ)
+
+
+def write_state(
+    data_root: str | Path,
+    config: Mapping[str, Any],
+    secrets: Mapping[str, Any],
+    *,
+    environ: Mapping[str, str] | None = None,
+    timeout: float = DEFAULT_LOCK_TIMEOUT,
+) -> StoreState:
+    """Write a caller-supplied nested config + flat secret map (#39 import).
+
+    This is the file-level entry point for the one-time legacy import: it
+    validates the whole proposed state with the same schema used by the
+    runtime loader, then atomically writes **only** ``config.json`` and
+    ``secrets.json``. The legacy ``settings.json`` is never created or
+    rewritten here.
+    """
+    if not isinstance(config, Mapping):
+        raise ConfigValidationError("config: 顶层必须是字典")
+    if not isinstance(secrets, Mapping):
+        raise ConfigValidationError("secrets: 顶层必须是字典")
+    overrides = dict(config)
+    overrides.pop("schema_version", None)
+    # Sort secret names so repeated imports (in separate processes) produce
+    # byte-identical files; config ordering already comes from the models.
+    plain_secrets = {
+        str(name): _as_text(secrets[name]) for name in sorted(secrets, key=str)
+    }
+    root = Path(data_root)
+    with locked(root, timeout=timeout):
+        return _persist_state(
+            root,
+            overrides,
+            plain_secrets,
+            environ=environ,
+            legacy_settings_path=None,
+            legacy_flat=None,
+            strict_cross_domain=False,
+        )
