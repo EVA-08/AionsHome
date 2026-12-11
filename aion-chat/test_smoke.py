@@ -145,11 +145,12 @@ def test_main_path_smoke(smoke_app, smoke_settings, smoke_fake_providers):
 
     top_secret = smoke_settings["gemini_key"]
     short_secret = smoke_settings["aipro_key"]
+    eight_secret = smoke_settings["tavily_api_key"]
     image_secret = smoke_settings["image_gen_api_presets"][0]["api_key"]
     route_secret = smoke_settings["custom_model_routes"][0]["api_key"]
 
     serialized = json.dumps(body, ensure_ascii=False)
-    for raw in (top_secret, short_secret, image_secret, route_secret):
+    for raw in (top_secret, short_secret, eight_secret, image_secret, route_secret):
         assert raw not in serialized, raw
 
     def _assert_mask_covers(masked: str, raw: str, label: str) -> None:
@@ -161,6 +162,8 @@ def test_main_path_smoke(smoke_app, smoke_settings, smoke_fake_providers):
 
     _assert_mask_covers(body["gemini_key_masked"], top_secret, "gemini_key_masked")
     assert body["aipro_key_masked"] == "****"
+    # Exactly 8 characters must also collapse to the fixed mask, never echo.
+    assert body["tavily_api_key_masked"] == "****"
     _assert_mask_covers(
         body["image_gen_api_key_masked"], image_secret, "image_gen_api_key_masked"
     )

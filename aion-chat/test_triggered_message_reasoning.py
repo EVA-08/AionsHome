@@ -72,11 +72,23 @@ class TriggeredMessageReasoningTests(unittest.IsolatedAsyncioTestCase):
         def fake_get_db():
             return RecordingDbContext(statements)
 
+        async def keep_attachments(_source_msg_id, attachments):
+            return list(attachments or [])
+
         broadcast = AsyncMock()
         manager = schedule_module.ScheduleManager()
 
         with ExitStack() as stack:
             stack.enter_context(patch("schedule.get_db", new=fake_get_db))
+            # The band-attachment lookup reads its own DB connection; fake it so
+            # this test never depends on another test having created the real
+            # session schema (order independence).
+            stack.enter_context(
+                patch(
+                    "schedule.with_band_vibration_attachment",
+                    new=keep_attachments,
+                )
+            )
             stack.enter_context(patch.object(schedule_module.manager, "broadcast", new=broadcast))
             stack.enter_context(patch("routes.files.export_conversation", new=AsyncMock()))
 

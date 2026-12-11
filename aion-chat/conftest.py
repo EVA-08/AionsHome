@@ -143,6 +143,9 @@ def app_client(isolated_data_dir: Path):
 
 SMOKE_TOP_LEVEL_SECRET = "SMOKE_GEMINI_SECRET_1234567890"
 SMOKE_SHORT_SECRET = "zq1"
+# Exactly 8 characters: first4 + last4 would reproduce the raw value, so the
+# endpoint must use the fixed ``****`` mask instead (#20 boundary case).
+SMOKE_EIGHT_SECRET = "8CHARSEC"
 SMOKE_IMAGE_SECRET = "SMOKE_IMAGE_SECRET_1234567890"
 SMOKE_ROUTE_SECRET = "SMOKE_ROUTE_SECRET_1234567890"
 
@@ -162,6 +165,8 @@ def smoke_settings_seed() -> dict:
         "gemini_key": SMOKE_TOP_LEVEL_SECRET,
         # Short secret: the mask must hide it too instead of echoing it.
         "aipro_key": SMOKE_SHORT_SECRET,
+        # Boundary length: must collapse to the fixed mask, never itself.
+        "tavily_api_key": SMOKE_EIGHT_SECRET,
         "image_gen_provider": "existing",
         "image_gen_api_presets": [
             {
