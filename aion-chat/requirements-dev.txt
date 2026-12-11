@@ -1,0 +1,4 @@
+# Development-only test dependencies. Runtime dependencies stay in requirements.txt.
+# Python >= 3.12 is required (see aion-chat/TESTING.md).
+pytest>=8
+pytest-timeout>=2.3
