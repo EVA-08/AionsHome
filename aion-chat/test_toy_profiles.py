@@ -1,17 +1,20 @@
 import asyncio
+import json
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import capabilities
 import svakom_ai
 
 
-def test_selection_limits_prompts_and_invalidates_old_reply(monkeypatch):
+def test_selection_limits_prompts_and_invalidates_old_reply(isolated_data_dir, monkeypatch):
+    import config
     import toy_profiles
     import ankni_ai
-    monkeypatch.setitem(capabilities.SETTINGS, 'toy_profile', 'svakom')
-    monkeypatch.setitem(capabilities.SETTINGS, capabilities.CAPABILITY_SETTINGS_KEY,
-                        {'toy': True, 'svakom': True, 'ankni': True})
-    monkeypatch.setattr(toy_profiles, 'save_settings', lambda _: None)
+    config.update_config({
+        'toy_profile': 'svakom',
+        capabilities.CAPABILITY_SETTINGS_KEY: {'toy': True, 'svakom': True, 'ankni': True},
+    })
     sent = AsyncMock()
     monkeypatch.setattr(svakom_ai.manager, 'broadcast', sent)
     async def run():
@@ -32,17 +35,17 @@ def test_selection_limits_prompts_and_invalidates_old_reply(monkeypatch):
     asyncio.run(run())
 
 
-def test_selection_api_persists_and_rejects_unknown_profile(monkeypatch):
+def test_selection_api_persists_and_rejects_unknown_profile(isolated_data_dir):
+    import config
     import toy_profiles
     from main import app
     from fastapi.testclient import TestClient
-    saved = []
-    monkeypatch.setattr(toy_profiles, 'save_settings', lambda data: saved.append(dict(data)))
-    monkeypatch.setitem(capabilities.SETTINGS, 'toy_profile', 'sosexy')
+    config.update_config({'toy_profile': 'sosexy'})
     client = TestClient(app)
     before = client.get('/api/toys/selection').json()
     result = client.put('/api/toys/selection', json={'profile': 'ankni'}).json()
-    assert saved[-1]['toy_profile'] == 'ankni'
+    stored = json.loads((Path(isolated_data_dir) / 'config.json').read_text(encoding='utf-8'))
+    assert stored['core']['toy_profile'] == 'ankni'
     assert result['epoch'] != before['epoch']
     assert client.get('/api/toys/selection').json()['profile'] == 'ankni'
     assert client.put('/api/toys/selection', json={'profile': 'unknown'}).status_code == 422
@@ -59,8 +62,14 @@ def test_ankni_validation_and_stop_priority(monkeypatch):
     for bad in ('LOOP:0,1', 'LOOP:200,11', 'LOOP:2000,5;0,6', 'LOOP:2000,5;199,6', 'LOOP:400000,1;400000,2', 'LOOP:600001,1', 'LOOP:200,5,0', 'LOOP:200,1;', 'SET:5,5'):
         with pytest.raises(ValueError):
             ankni_ai.validate_command(bad)
-    monkeypatch.setitem(capabilities.SETTINGS, 'toy_profile', 'ankni')
-    monkeypatch.setitem(capabilities.SETTINGS, capabilities.CAPABILITY_SETTINGS_KEY, {'ankni': True})
+    monkeypatch.setattr(
+        capabilities,
+        'SETTINGS',
+        {
+            'toy_profile': 'ankni',
+            capabilities.CAPABILITY_SETTINGS_KEY: {'ankni': True},
+        },
+    )
     sent = AsyncMock()
     monkeypatch.setattr(ankni_ai.manager, 'broadcast', sent)
     async def run():
@@ -70,26 +79,26 @@ def test_ankni_validation_and_stop_priority(monkeypatch):
     asyncio.run(run())
 
 
-def test_custom_phases_survive_settings_reload(monkeypatch, tmp_path):
+def test_custom_phases_survive_settings_reload(isolated_data_dir):
     import config
     import toy_profiles
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from routes.capabilities import router
 
-    monkeypatch.setattr(config, 'SETTINGS_PATH', tmp_path / 'settings.json')
-    settings = {'toy_profile': 'ankni', 'unrelated': 'keep'}
-    monkeypatch.setattr(toy_profiles, 'SETTINGS', settings)
+    config.update_config({'toy_profile': 'ankni', 'temperature': 0.42})
     app = FastAPI()
     app.include_router(router)
     client = TestClient(app)
     assert client.get('/api/toys/ankni/phases').json() == {'phases': None}
     text = '2000,5\n3000,0\n4000,6'
     assert client.put('/api/toys/ankni/phases', json={'phases': text}).status_code == 200
-    settings.clear()
-    settings.update(config.load_settings())
+    reloaded = config.load_settings()
+    assert reloaded['toy_profile'] == 'ankni' and reloaded['temperature'] == 0.42
     assert client.get('/api/toys/ankni/phases').json() == {'phases': text}
-    assert settings['toy_profile'] == 'ankni' and settings['unrelated'] == 'keep'
+    stored = json.loads((Path(isolated_data_dir) / 'config.json').read_text(encoding='utf-8'))
+    assert stored['core']['ankni_custom_phases'] == text
+    assert stored['core']['toy_profile'] == 'ankni'
     assert client.put('/api/toys/ankni/phases', json={'phases': ''}).status_code == 200
     assert client.get('/api/toys/ankni/phases').json() == {'phases': ''}
     assert client.put('/api/toys/ankni/phases', json={'phases': 123}).status_code == 422

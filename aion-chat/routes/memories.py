@@ -1,5 +1,8 @@
 """
-Memory CRUD API, manual digest, source viewing, and source filtering.
+Memory read API, manual digest, source viewing, and source filtering.
+
+Memory writes live only in ``routes/memory_library.py``; the former
+``/api/memories`` write routes were retired.
 """
 
 import json
@@ -14,7 +17,7 @@ from pydantic import BaseModel
 from config import load_digest_anchor, load_worldbook, save_digest_anchor
 from database import get_db
 from memory import (
-    _pack_embedding, get_embedding, manual_digest, rebuild_embeddings,
+    manual_digest, rebuild_embeddings,
     memory_kind_for_type, memory_kind_label, _memory_time_payload,
 )
 from memory_compression import (
@@ -27,27 +30,8 @@ from memory_compression import (
     run_calendar_compression,
 )
 from ws import manager
-from sync_events import append_sync_event, attach_sync_seq
 
 router = APIRouter()
-
-
-class MemoryCreate(BaseModel):
-    content: str
-    type: str = "event"
-
-
-class MemoryUpdate(BaseModel):
-    content: str
-    type: Optional[str] = None
-    keywords: Optional[str] = None
-    importance: Optional[float] = None
-    unresolved: Optional[int] = None
-    evidence_summary: Optional[str] = None
-
-
-class MemoryKindUpdate(BaseModel):
-    memory_kind: str
 
 
 class AnchorReset(BaseModel):
@@ -305,131 +289,6 @@ async def list_memories(
         "has_more": has_more,
         "next_cursor": next_cursor,
     }
-
-
-@router.post("/api/memories")
-async def create_memory(body: MemoryCreate):
-    vec = await get_embedding(body.content)
-    mem_id = f"mem_{int(time.time() * 1000)}"
-    now = time.time()
-    mem = {
-        "id": mem_id,
-        "content": body.content,
-        "type": body.type,
-        "created_at": now,
-        "keywords": "",
-        "importance": 0.5,
-        "source_start_ts": None,
-        "source_end_ts": None,
-        "source_msg_id": None,
-        "evidence_summary": "",
-        "evidence_detail_level": "summary",
-        "memory_kind": memory_kind_for_type(body.type),
-        "memory_kind_label": memory_kind_label(body.type),
-    }
-    mem.update(_memory_time_payload(mem))
-    event = {"type": "memory_added", "data": mem}
-    async with get_db() as db:
-        await db.execute(
-            "INSERT INTO memories (id, content, type, created_at, source_conv, embedding, keywords, importance, source_start_ts, source_end_ts, evidence_summary, evidence_detail_level) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-            (mem_id, body.content, body.type, now, None, _pack_embedding(vec) if vec else None, "", 0.5, None, None, "", "summary"),
-        )
-        seq = await append_sync_event(db, event)
-        await db.commit()
-    await manager.broadcast(attach_sync_seq(event, seq))
-    return mem
-
-
-@router.put("/api/memories/{mem_id}")
-async def update_memory(mem_id: str, body: MemoryUpdate):
-    vec = await get_embedding(body.content)
-    async with get_db() as db:
-        fields = ["content=?", "embedding=?"]
-        params = [body.content, _pack_embedding(vec) if vec else None]
-        if body.type is not None:
-            fields.append("type=?")
-            params.append(body.type)
-        if body.keywords is not None:
-            fields.append("keywords=?")
-            params.append(body.keywords)
-        if body.importance is not None:
-            fields.append("importance=?")
-            params.append(body.importance)
-        if body.unresolved is not None:
-            fields.append("unresolved=?")
-            params.append(1 if body.unresolved else 0)
-        if body.evidence_summary is not None:
-            fields.append("evidence_summary=?")
-            params.append(str(body.evidence_summary or "").strip())
-        params.append(mem_id)
-        await db.execute(f"UPDATE memories SET {', '.join(fields)} WHERE id=?", params)
-        event_data = {"id": mem_id, **body.model_dump(exclude_none=True)}
-        if body.type is not None:
-            event_data["memory_kind"] = memory_kind_for_type(body.type)
-            event_data["memory_kind_label"] = memory_kind_label(body.type)
-        event = {"type": "memory_updated", "data": event_data}
-        seq = await append_sync_event(db, event)
-        await db.commit()
-    await manager.broadcast(attach_sync_seq(event, seq))
-    return {"ok": True, **event_data}
-
-
-@router.patch("/api/memories/{mem_id}/kind")
-async def update_memory_kind(mem_id: str, body: MemoryKindUpdate):
-    selected_kind = body.memory_kind if body.memory_kind in ('daily','long_term','friend') else ''
-    if not selected_kind:
-        raise HTTPException(status_code=400, detail="memory_kind must be daily, long_term or friend")
-    new_type = {'daily':'daily','long_term':'important','friend':'friend'}[selected_kind]
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute("SELECT id FROM memories WHERE id=?", (mem_id,))
-        row = await cur.fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="Memory not found")
-        await db.execute("UPDATE memories SET type=? WHERE id=?", (new_type, mem_id))
-        event_data = {
-            "id": mem_id,
-            "type": new_type,
-            "memory_kind": selected_kind,
-            "memory_kind_label": memory_kind_label(new_type),
-        }
-        event = {"type": "memory_updated", "data": event_data}
-        seq = await append_sync_event(db, event)
-        await db.commit()
-    await manager.broadcast(attach_sync_seq(event, seq))
-    return {
-        "ok": True,
-        **event_data,
-    }
-
-
-@router.delete("/api/memories/{mem_id}")
-async def delete_memory(mem_id: str):
-    async with get_db() as db:
-        await db.execute("DELETE FROM memories WHERE id=?", (mem_id,))
-        event = {"type": "memory_deleted", "data": {"id": mem_id}}
-        seq = await append_sync_event(db, event)
-        await db.commit()
-    await manager.broadcast(attach_sync_seq(event, seq))
-    return {"ok": True}
-
-
-@router.patch("/api/memories/{mem_id}/unresolved")
-async def toggle_unresolved(mem_id: str):
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute("SELECT unresolved FROM memories WHERE id=?", (mem_id,))
-        row = await cur.fetchone()
-        if not row:
-            return {"ok": False, "message": "Memory not found"}
-        new_val = 0 if row["unresolved"] else 1
-        await db.execute("UPDATE memories SET unresolved=? WHERE id=?", (new_val, mem_id))
-        event = {"type": "memory_updated", "data": {"id": mem_id, "unresolved": new_val}}
-        seq = await append_sync_event(db, event)
-        await db.commit()
-    await manager.broadcast(attach_sync_seq(event, seq))
-    return {"ok": True, "unresolved": new_val}
 
 
 @router.get("/api/memories/by-conv/{conv_id}")

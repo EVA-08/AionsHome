@@ -16,7 +16,8 @@ from uuid import uuid4
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
-from config import DATA_DIR, DEPRECATED_MODEL_PROVIDERS, MODELS, SETTINGS, UPLOADS_DIR, save_settings
+import config
+from config import DATA_DIR, DEPRECATED_MODEL_PROVIDERS, MODELS, SETTINGS, UPLOADS_DIR, get_integration, get_secret, integration_enabled, update_config, update_integration
 from camera import CAM_CHECK_CMD
 from activity import is_activity_tracking_enabled
 from lounge_friends import redact_visitor_key
@@ -26,6 +27,7 @@ from proactive_companionship import proactive_ability_text
 from autonomy_state import autonomy_prompt_text
 from database import get_db
 from ws import manager
+
 
 
 CAPABILITY_SETTINGS_KEY = "ai_prompt_capabilities"
@@ -364,12 +366,17 @@ def set_capability_enabled(key: str, enabled: bool) -> dict:
     if not item:
         raise KeyError(key)
     if item.setting_key:
-        SETTINGS[item.setting_key] = bool(enabled)
+        update_config({item.setting_key: bool(enabled)})
     else:
         settings = dict(_prompt_settings())
         settings[key] = bool(enabled)
-        SETTINGS[CAPABILITY_SETTINGS_KEY] = settings
-    save_settings(SETTINGS)
+        update_config({CAPABILITY_SETTINGS_KEY: settings})
+    if key == "expressive_voice":
+        # The registry reads the integration mirror; keep them in agreement
+        # from the capability switch that actually gates synthesis.
+        update_integration(
+            "elevenlabs", {"expressive_voice_enabled": bool(enabled)}
+        )
     if key == "ankni":
         from ankni_ai import invalidate_permission
         invalidate_permission()
@@ -404,11 +411,35 @@ def _is_outside_location() -> bool:
 
 
 def _is_luckin_available() -> bool:
-    return bool(SETTINGS.get("luckin_mcp_enabled", False))
+    from luckin import is_luckin_enabled
+    return is_luckin_enabled()
 
 
 def _is_web_search_available() -> bool:
-    return bool((SETTINGS.get("tavily_api_key") or "").strip())
+    return integration_enabled("tavily", default=True) and bool(
+        get_secret("tavily_api_key").strip()
+    )
+
+
+def _is_music_available() -> bool:
+    try:
+        from music import is_music_available
+        return is_music_available()
+    except Exception:
+        return False
+
+
+def _unavailable_reason(key: str) -> str:
+    """Explain the first missing requirement for the #42 integrations."""
+    if key == "web_search":
+        if not integration_enabled("tavily", default=True):
+            return "联网搜索未开启"
+        return "Tavily API Key 未配置"
+    if key == "luckin":
+        if not get_integration("luckin").get("enabled", False):
+            return "瑞幸 MCP 未开启"
+        return "瑞幸 MCP Token 未配置"
+    return ""
 
 
 def capability_available(key: str) -> tuple[bool, str]:
@@ -419,14 +450,16 @@ def capability_available(key: str) -> tuple[bool, str]:
         "pet_action": _is_pet_available,
         "luckin": _is_luckin_available,
         "web_search": _is_web_search_available,
+        "music": _is_music_available,
     }
     labels = {
         "activity_check": "活动日志 AI 联动未开启",
         "location_context": "位置追踪未开启",
         "poi_search": "位置未开启或当前不在户外",
         "pet_action": "桌宠未开启或不在线",
-        "luckin": "瑞幸 MCP 未开启",
-        "web_search": "Tavily API key 未配置",
+        "luckin": "瑞幸 MCP 未开启或缺少 Token",
+        "web_search": "Tavily 联网搜索未开启或缺少 API Key",
+        "music": "网易云音乐集成未开启",
     }
     check = checks.get(key)
     if not check:
@@ -435,7 +468,9 @@ def capability_available(key: str) -> tuple[bool, str]:
         ok = bool(check())
     except Exception:
         ok = False
-    return ok, "" if ok else labels.get(key, "运行条件未满足")
+    if ok:
+        return True, ""
+    return False, _unavailable_reason(key) or labels.get(key, "运行条件未满足")
 
 
 def capability_state(item: CapabilityDef) -> dict:
@@ -575,7 +610,7 @@ async def build_capability_prompt_items(
     if capture_ankni(excluded="ankni" in excluded_capabilities):
         abilities.append(ANKNI_PROMPT)
 
-    if is_capability_enabled("music"):
+    if is_capability_enabled("music") and _is_music_available():
         abilities.append(
             "[MUSIC:歌曲名 歌手名] — 点歌/推荐音乐。系统自动展示播放卡片，"
             "不要在指令外重复歌曲信息。可同时用多个。"

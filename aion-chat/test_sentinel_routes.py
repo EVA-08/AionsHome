@@ -1,9 +1,12 @@
 import asyncio
 import sys
+import tempfile
 import tomllib
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
+
+import httpx
 
 
 ROOT = Path(__file__).resolve().parent
@@ -26,15 +29,22 @@ def _config_overrides(command):
 
 class SentinelRouteConfigTests(unittest.TestCase):
     def setUp(self):
-        self.saved_settings = dict(config.SETTINGS)
+        # Snapshot both store files so every test starts and ends clean.
+        self.saved_files = {
+            path: path.read_bytes() if path.exists() else None
+            for path in (config.CONFIG_PATH, config.SECRETS_PATH)
+        }
 
     def tearDown(self):
-        config.SETTINGS.clear()
-        config.SETTINGS.update(self.saved_settings)
+        for path, payload in self.saved_files.items():
+            if payload is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_bytes(payload)
+        config.reload_settings()
 
     def test_existing_settings_keep_using_original_route(self):
-        config.SETTINGS.pop("sentinel_route", None)
-        config.SETTINGS.update({
+        config.apply_settings({
             "sentinel_base_url": "https://api.siliconflow.cn",
             "sentinel_api_key": "test-key",
             "sentinel_model": "Qwen/Qwen3.6-35B-A3B",
@@ -48,7 +58,7 @@ class SentinelRouteConfigTests(unittest.TestCase):
         self.assertEqual(sentinel["api_key"], "test-key")
 
     def test_luna_route_uses_codex_login_without_api_key(self):
-        config.SETTINGS["sentinel_route"] = "codex_luna"
+        config.apply_settings({"sentinel_route": "codex_luna"})
 
         sentinel = config.get_sentinel_config()
 
@@ -59,14 +69,77 @@ class SentinelRouteConfigTests(unittest.TestCase):
         self.assertTrue(sentinel["ready"])
 
     def test_settings_endpoint_persists_selected_route(self):
-        with patch.object(settings_routes, "save_settings") as save:
-            result = asyncio.run(settings_routes.update_settings(
-                settings_routes.SettingsUpdate(sentinel_route="codex_luna")
-            ))
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with patch.object(config, "DATA_DIR", root), \
+                    patch.object(config, "CONFIG_PATH", root / "config.json"), \
+                    patch.object(config, "SECRETS_PATH", root / "secrets.json"), \
+                    patch.object(config, "SETTINGS_PATH", root / "settings.json"):
+                result = asyncio.run(settings_routes.update_settings(
+                    settings_routes.SettingsUpdate(sentinel_route="codex_luna")
+                ))
 
-        self.assertEqual(result, {"ok": True})
-        self.assertEqual(config.SETTINGS["sentinel_route"], "codex_luna")
-        save.assert_called_once()
+                self.assertIs(result["ok"], True)
+                self.assertEqual(
+                    config.config_snapshot()["models"]["sentinel"]["route"],
+                    "codex_luna",
+                )
+                # The preset-bearing response must never leak raw secret material.
+                self.assertNotIn("gemini_key", result)
+                self.assertNotIn("siliconflow_key", result)
+                for preset in result["image_gen_api_presets"]:
+                    self.assertNotIn("api_key", preset)
+                    self.assertIn("api_key_masked", preset)
+
+
+class SentinelOpenAIUrlTests(unittest.TestCase):
+    """Sentinel OpenAI-compatible calls must normalize base URLs exactly once."""
+
+    def _call(self, base_url, call):
+        requests = []
+        real_client = httpx.AsyncClient
+
+        def respond(request):
+            requests.append(request)
+            return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+        def create_client(**kwargs):
+            return real_client(transport=httpx.MockTransport(respond), **kwargs)
+
+        scfg = {
+            "provider": "openai_compatible",
+            "use_openai": True,
+            "base_url": base_url,
+            "api_key": "sentinel-key",
+            "model": "sentinel-model",
+        }
+        with patch.object(memory.httpx, "AsyncClient", side_effect=create_client):
+            result = asyncio.run(call(scfg))
+        return result, requests
+
+    def test_text_base_url_ending_in_v1_is_not_duplicated(self):
+        result, requests = self._call(
+            "https://sentinel.test/v1",
+            lambda scfg: memory._call_sentinel_text(scfg, "prompt"),
+        )
+        self.assertEqual(result, "ok")
+        self.assertEqual(str(requests[-1].url), "https://sentinel.test/v1/chat/completions")
+
+    def test_vision_base_url_ending_in_v1_is_not_duplicated(self):
+        result, requests = self._call(
+            "https://sentinel.test/v1",
+            lambda scfg: memory._call_sentinel_vision(scfg, "prompt", "ZmFrZQ==", "image/jpeg"),
+        )
+        self.assertEqual(result, "ok")
+        self.assertEqual(str(requests[-1].url), "https://sentinel.test/v1/chat/completions")
+
+    def test_text_base_url_ending_in_concrete_endpoint_is_used_as_is(self):
+        result, requests = self._call(
+            "https://sentinel.test/v1/chat/completions",
+            lambda scfg: memory._call_sentinel_text(scfg, "prompt"),
+        )
+        self.assertEqual(result, "ok")
+        self.assertEqual(str(requests[-1].url), "https://sentinel.test/v1/chat/completions")
 
 
 class SentinelLunaDispatchTests(unittest.TestCase):

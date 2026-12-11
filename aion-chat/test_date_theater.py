@@ -202,7 +202,7 @@ class DateTheaterAssetTests(unittest.TestCase):
 
         model = resolve_date_model(
             requested="",
-            cfg={"model": "Gemini-3.5-flash"},
+            cfg={"model": "retired-legacy-model"},
             chatroom_cfg={"aion_model": "room-model"},
             model_keys=["room-model", "other-model"],
         )

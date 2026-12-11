@@ -52,9 +52,16 @@ class ChatroomSettingsContractTests(unittest.TestCase):
         self.assertIn('@router.get("/rooms/{room_id}/settings")', backend)
         self.assertIn('@router.patch("/rooms/{room_id}/settings")', backend)
         save_block = frontend.split("async function saveSettings()", 1)[1].split("async function triggerDigest", 1)[0]
-        self.assertIn("/settings", save_block)
+        self.assertIn("`/rooms/${roomId}/settings`", save_block)
+        self.assertEqual(save_block.count("method: 'PATCH'"), 1)
         self.assertNotIn("await loadMessages()", save_block)
-        self.assertNotIn("await loadRooms()", save_block)
+        # A normal save must not reload the room list. loadRooms() is only
+        # allowed on the room-switch edge case that returns immediately.
+        room_switch_guard = "if (currentRoom?.id !== roomId)"
+        self.assertIn(room_switch_guard, save_block)
+        guard_index = save_block.index(room_switch_guard)
+        self.assertNotIn("await loadRooms()", save_block[:guard_index])
+        self.assertIn("await loadRooms()", save_block[guard_index:])
 
 
 class DurableSyncContractTests(unittest.TestCase):

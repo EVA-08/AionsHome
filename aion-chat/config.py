@@ -2,14 +2,91 @@
 全局配置：路径、常量、settings / worldbook / chat_status 读写
 """
 
-import atexit, json, os, re, shutil, sys, tempfile, time
+import atexit, copy, json, os, re, shutil, sys, tempfile, time
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
+
+import config_store
 
 # ── 路径 ─────────────────────────────────────────
 BASE_DIR = Path(__file__).parent
 PUBLIC_DIR = BASE_DIR.parent / "public"
-DATA_DIR = BASE_DIR / "data"
-DATA_DIR.mkdir(exist_ok=True)
+
+# The checked-in production data directory. Tests must never touch it.
+LIVE_DATA_DIR = BASE_DIR / "data"
+
+# Every runtime data path derives from DATA_DIR. AIONSHOME_DATA_DIR is a
+# transitional seam read at import time, before any path is created, so tests
+# can redirect settings/DB/uploads/caches in one place.
+_DATA_DIR_ENV = "AIONSHOME_DATA_DIR"
+
+# Directory-valued paths; parents are created before children.
+_DATA_DIR_NAMES = (
+    "DATA_DIR",
+    "UPLOADS_DIR",
+    "IMAGE_ANCHORS_DIR",
+    "ALBUM_DIR",
+    "ALBUM_IMAGES_DIR",
+    "IMAGE_STUDIO_DIR",
+    "SONGS_DIR",
+    "CHATS_DIR",
+    "SCREENSHOTS_DIR",
+    "MONITOR_LOGS_DIR",
+    "TTS_CACHE_DIR",
+    "EXPRESSIVE_VOICE_DIR",
+    "THEATER_TTS_CACHE_DIR",
+    "DIARY_TTS_CACHE_DIR",
+)
+
+# File-valued paths, relative to the data root.
+_DATA_FILE_PATHS = {
+    "DB_PATH": "chat.db",
+    "SETTINGS_PATH": "settings.json",
+    "CONFIG_PATH": "config.json",
+    "SECRETS_PATH": "secrets.json",
+    "WECHAT_RUNTIME_PATH": "wechat_runtime.json",
+    "WORLDBOOK_PATH": "worldbook.json",
+    "CHAT_STATUS_PATH": "chat_status.json",
+    "CAM_CONFIG_PATH": "cam_config.json",
+    "DIGEST_ANCHOR_PATH": "digest_anchor.json",
+    "DEFAULT_ROUTINE_PATH": "default_routine.json",
+    "INDEX_PATH": "chats/_index.json",
+    "ANTIGRAVITY_MODELS_PATH": "antigravity_models.json",
+    # Runtime scheduling state, deliberately outside config.json (#46).
+    "IDLE_AUTONOMY_STATE_PATH": "idle_autonomy_state.json",
+    # Xiaohongshu logged-in display state (#47); not configuration.
+    "XHS_LITE_RUNTIME_PATH": "xhs_lite_runtime.json",
+}
+
+DATA_PATH_NAMES = _DATA_DIR_NAMES + tuple(_DATA_FILE_PATHS)
+
+
+def data_paths_for(root: Path) -> dict[str, Path]:
+    """Return every runtime data path derived from ``root``.
+
+    The test per-directory fixture reuses this so it cannot drift from the
+    import-time derivation.
+    """
+    root = Path(root)
+    paths = {
+        "DATA_DIR": root,
+        "UPLOADS_DIR": root / "uploads",
+        "IMAGE_ANCHORS_DIR": root / "image_anchors",
+        "ALBUM_DIR": root / "album",
+        "ALBUM_IMAGES_DIR": root / "album" / "images",
+        "IMAGE_STUDIO_DIR": root / "image_studio",
+        "SONGS_DIR": root / "songs",
+        "CHATS_DIR": root / "chats",
+        "SCREENSHOTS_DIR": root / "screenshots",
+        "MONITOR_LOGS_DIR": root / "monitor_logs",
+        "TTS_CACHE_DIR": root / "tts_cache",
+        "EXPRESSIVE_VOICE_DIR": root / "voice_keepsakes",
+        "THEATER_TTS_CACHE_DIR": root / "theater_tts_cache",
+        "DIARY_TTS_CACHE_DIR": root / "diary_tts_cache",
+    }
+    paths.update({name: root / relative for name, relative in _DATA_FILE_PATHS.items()})
+    return paths
 
 
 def _is_test_process() -> bool:
@@ -23,53 +100,64 @@ def _is_test_process() -> bool:
     )
 
 
-if _is_test_process():
-    _TEST_DB_DIR = Path(tempfile.mkdtemp(prefix=f"aionshome-tests-{os.getpid()}-"))
-    atexit.register(shutil.rmtree, _TEST_DB_DIR, ignore_errors=True)
-    DB_PATH = _TEST_DB_DIR / "chat.db"
-else:
-    DB_PATH = DATA_DIR / "chat.db"
-UPLOADS_DIR = DATA_DIR / "uploads"
-UPLOADS_DIR.mkdir(exist_ok=True)
-IMAGE_ANCHORS_DIR = DATA_DIR / "image_anchors"
-IMAGE_ANCHORS_DIR.mkdir(exist_ok=True)
-ALBUM_DIR = DATA_DIR / "album"
-ALBUM_IMAGES_DIR = ALBUM_DIR / "images"
-ALBUM_IMAGES_DIR.mkdir(parents=True, exist_ok=True)
-IMAGE_STUDIO_DIR = (_TEST_DB_DIR if _is_test_process() else DATA_DIR) / "image_studio"
-IMAGE_STUDIO_DIR.mkdir(parents=True, exist_ok=True)
-SONGS_DIR = DATA_DIR / "songs"
-SONGS_DIR.mkdir(exist_ok=True)
+def _resolve_data_root() -> tuple[Path, bool]:
+    """Return ``(data_root, owned)``.
+
+    ``owned`` means this process created the directory and may delete it on
+    exit. A caller-supplied AIONSHOME_DATA_DIR is never deleted: it may point
+    at real user data.
+    """
+    override = os.environ.get(_DATA_DIR_ENV, "").strip()
+    if override:
+        return Path(override).expanduser(), False
+    if _is_test_process():
+        return Path(tempfile.mkdtemp(prefix=f"aionshome-tests-{os.getpid()}-")), True
+    return LIVE_DATA_DIR, False
+
+
+_data_root, _OWNS_DATA_DIR = _resolve_data_root()
+globals().update(data_paths_for(_data_root))
+for _path_name in _DATA_DIR_NAMES:
+    globals()[_path_name].mkdir(parents=True, exist_ok=True)
+if _OWNS_DATA_DIR:
+    atexit.register(shutil.rmtree, _data_root, ignore_errors=True)
+
 CODEX_UPLOADS_DIR = BASE_DIR.parent / "Connor-Codex" / "uploads"
 CODEX_UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-CHATS_DIR = DATA_DIR / "chats"
-CHATS_DIR.mkdir(exist_ok=True)
-SCREENSHOTS_DIR = DATA_DIR / "screenshots"
-SCREENSHOTS_DIR.mkdir(exist_ok=True)
-MONITOR_LOGS_DIR = DATA_DIR / "monitor_logs"
-MONITOR_LOGS_DIR.mkdir(exist_ok=True)
-TTS_CACHE_DIR = DATA_DIR / "tts_cache"
-TTS_CACHE_DIR.mkdir(exist_ok=True)
 TTS_CACHE_MAX_BYTES = 500 * 1024 * 1024
 # Directed speech is a keepsake, not an evictable playback cache.
-EXPRESSIVE_VOICE_DIR = DATA_DIR / "voice_keepsakes"
-EXPRESSIVE_VOICE_DIR.mkdir(exist_ok=True)
-THEATER_TTS_CACHE_DIR = DATA_DIR / "theater_tts_cache"
-THEATER_TTS_CACHE_DIR.mkdir(exist_ok=True)
 THEATER_TTS_SEGMENT_DELETE_DELAY_SECONDS = 2 * 60 * 60
-DIARY_TTS_CACHE_DIR = DATA_DIR / "diary_tts_cache"
-DIARY_TTS_CACHE_DIR.mkdir(exist_ok=True)
-
-SETTINGS_PATH = DATA_DIR / "settings.json"
-WORLDBOOK_PATH = DATA_DIR / "worldbook.json"
-CHAT_STATUS_PATH = DATA_DIR / "chat_status.json"
-CAM_CONFIG_PATH = DATA_DIR / "cam_config.json"
-DIGEST_ANCHOR_PATH = DATA_DIR / "digest_anchor.json"
-DEFAULT_ROUTINE_PATH = (_TEST_DB_DIR if _is_test_process() else DATA_DIR) / "default_routine.json"
-INDEX_PATH = CHATS_DIR / "_index.json"
 
 # ── Settings ─────────────────────────────────────
-RETIRED_FLOWAI_MODELS = ('jimeng_imgref_v4.5', 'seedream_5_0_flash', 'grok_imagine_image_2_0')
+RETIRED_FLOWAI_MODELS = config_store.RETIRED_FLOWAI_MODELS
+CONFIG_SCHEMA_VERSION = config_store.SCHEMA_VERSION
+TOP_LEVEL_SECRET_NAMES = config_store.TOP_LEVEL_SECRET_NAMES
+ConfigValidationError = config_store.ConfigValidationError
+ConfigLockTimeout = config_store.ConfigLockTimeout
+
+# Legacy files that signal "run the one-time import" while config.json is
+# absent. Detection only checks existence; values are never read.
+_LEGACY_CONFIG_FILENAMES = (
+    "settings.json",
+    "location_config.json",
+    "xhs_lite_config.json",
+    "home_assistant_mcp.json",
+    "mcp_servers.json",
+)
+_LEGACY_QQ_CREDENTIALS = Path("qq_social") / "credentials.json"
+
+
+def is_known_secret_name(name: str) -> bool:
+    return config_store.is_known_secret_name(name)
+
+
+def legacy_import_detected() -> bool:
+    """True when config.json is missing but any legacy config file exists."""
+    if CONFIG_PATH.exists():
+        return False
+    if any((DATA_DIR / name).exists() for name in _LEGACY_CONFIG_FILENAMES):
+        return True
+    return (DATA_DIR / _LEGACY_QQ_CREDENTIALS).exists()
 
 
 def validate_flowai_model(model: str) -> str:
@@ -81,34 +169,309 @@ def validate_flowai_model(model: str) -> str:
     return model
 
 
-def load_settings():
-    if SETTINGS_PATH.exists():
-        with open(SETTINGS_PATH, "r", encoding="utf-8") as f:
-            settings = json.load(f)
-        if settings.get('flowai_image_model') in RETIRED_FLOWAI_MODELS:
-            settings['flowai_image_model'] = 'seedream_5_5'
-        if settings.get('image_gen_provider') == 'grok':
-            settings['image_gen_provider'] = 'existing'
-        return settings
-    keys = {"gemini_key": "", "siliconflow_key": "", "gemini_free_key": "", "aipro_key": ""}
-    txt = BASE_DIR.parent / "所需要的API.txt"
-    if txt.exists():
-        with open(txt, "r", encoding="utf-8") as f:
-            for line in f:
-                if "gemini-api" in line.lower():
-                    keys["gemini_key"] = line.split("：")[-1].strip()
-                elif "硅基流动" in line.lower() and "api" in line.lower():
-                    keys["siliconflow_key"] = line.split("：")[-1].strip()
-    save_settings(keys)
-    return keys
+# Snapshot produced by the store. ``SETTINGS`` is a read-only, secret-free view
+# over a private dict that every refresh mutates in place, so the many modules
+# holding ``from config import SETTINGS`` keep seeing the current snapshot
+# without rebinding.
+_STORE_STATE: config_store.StoreState | None = None
+_SETTINGS_DATA: dict[str, Any] = {}
 
-def save_settings(data: dict):
-    with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
 
-SETTINGS = load_settings()
+class _ReadOnlySettings(Mapping):
+    """Read-only compatibility view of the effective non-secret config.
 
-SENTINEL_ROUTES = {"original", "codex_luna"}
+    Object identity is stable for the life of the process: refreshes mutate the
+    backing dict in place. Every mutation method raises ``TypeError`` so any
+    remaining direct item assignment fails loudly instead of silently writing
+    a second source of truth.
+    """
+
+    __slots__ = ("_data",)
+
+    def __init__(self, data: dict[str, Any]):
+        self._data = data
+
+    def __getitem__(self, key: str) -> Any:
+        # Nested dicts/lists are copied so a caller cannot mutate the live
+        # snapshot through ``SETTINGS["home_layout"]["positions"][...] = ...``.
+        value = self._data[key]
+        if isinstance(value, (dict, list, set)):
+            return copy.deepcopy(value)
+        return value
+
+    def __iter__(self):
+        return iter(self._data)
+
+    def __len__(self) -> int:
+        return len(self._data)
+
+    def __repr__(self) -> str:
+        return repr(self._data)
+
+    def get(self, key: str, default: Any = None) -> Any:
+        try:
+            return self[key]
+        except KeyError:
+            return default
+
+    def copy(self) -> dict[str, Any]:
+        return copy.deepcopy(self._data)
+
+    def _read_only(self, *args, **kwargs):
+        raise TypeError(
+            "SETTINGS 是只读配置视图；请使用 config.apply_settings / "
+            "config.update_config / config.update_integration / "
+            "config.set_secret / config.clear_secret"
+        )
+
+    __setitem__ = _read_only
+    __delitem__ = _read_only
+    clear = _read_only
+    update = _read_only
+    pop = _read_only
+    popitem = _read_only
+    setdefault = _read_only
+
+
+SETTINGS = _ReadOnlySettings(_SETTINGS_DATA)
+
+
+def _apply_legacy_settings_migrations(settings: dict) -> dict:
+    if settings.get('flowai_image_model') in RETIRED_FLOWAI_MODELS:
+        settings['flowai_image_model'] = 'seedream_5_5'
+    if settings.get('image_gen_provider') == 'grok':
+        settings['image_gen_provider'] = 'existing'
+    return settings
+
+
+def _effective_flat_view(state: config_store.StoreState) -> dict:
+    """Non-secret effective config in the legacy flat key shape.
+
+    Never contains a top-level secret or a nested preset/route ``api_key``;
+    those are only reachable through :func:`get_secret`.
+    """
+    settings = config_store.effective_flat_config(
+        state.effective_config(environ=os.environ)
+    )
+    return _apply_legacy_settings_migrations(settings)
+
+
+def _refresh_settings_view(state: config_store.StoreState) -> dict:
+    """Mutate the shared read-only view in place after a store change."""
+    flat = _effective_flat_view(state)
+    _SETTINGS_DATA.clear()
+    _SETTINGS_DATA.update(flat)
+    return flat
+
+
+def load_settings() -> dict:
+    """Load ``config.json`` / ``secrets.json`` (or code defaults).
+
+    The legacy ``settings.json`` is never read or created here; only the
+    one-time import script opts into the legacy file explicitly. Returns a
+    plain dict copy of the secret-free view.
+    """
+    global _STORE_STATE
+    state = config_store.load_state(
+        DATA_DIR, environ=os.environ, legacy_settings_path=None
+    )
+    _STORE_STATE = state
+    return _refresh_settings_view(state)
+
+
+def reload_settings() -> dict:
+    """Refresh the shared view in place for long-lived processes (QQ worker).
+
+    Re-reads the store from disk into the same ``SETTINGS`` object and rebuilds
+    the runtime model catalog. Consumers must call this instead of mutating
+    ``SETTINGS`` from ``load_settings()`` across process boundaries.
+    """
+    flat = load_settings()
+    try:
+        refresh_custom_models()
+    except NameError:
+        # ``refresh_custom_models`` is defined below during import.
+        pass
+    return flat
+
+
+def get_secret(name: str) -> str:
+    """Resolve one secret through the store (env > secrets.json > empty).
+
+    ``SETTINGS`` deliberately never carries secrets, so this is the only
+    secret accessor; there is no compatibility fallback.
+    """
+    if _STORE_STATE is None:
+        return ""
+    return _STORE_STATE.get_secret(name, environ=os.environ)
+
+
+def config_snapshot() -> dict:
+    """Return the effective non-secret nested config for read-only consumers.
+
+    Defaults are merged, environment allowlist overrides are applied, and no
+    secret value is present. Callers receive a deep copy and cannot mutate the
+    live store snapshot.
+    """
+    if _STORE_STATE is None:
+        return {}
+    return _STORE_STATE.effective_config(environ=os.environ)
+
+
+def config_snapshot_flat() -> dict:
+    """Effective non-secret config expressed as flat settings-page keys."""
+    return config_store.effective_flat_config(config_snapshot())
+
+
+def get_integration(section: str) -> dict:
+    """Return the effective non-secret config for one integration (#43).
+
+    The result is a deep copy, so callers cannot mutate the live snapshot.
+    Unknown sections raise :class:`ConfigValidationError`.
+    """
+    if section not in config_store.INTEGRATION_SECTIONS:
+        raise ConfigValidationError(f"integrations.{section}: 未知集成")
+    integrations = config_snapshot().get("integrations") or {}
+    value = integrations.get(section)
+    if not isinstance(value, dict):
+        return {}
+    return copy.deepcopy(value)
+
+
+def update_integration(section: str, updates: dict) -> dict:
+    """Validate and persist nested non-secret changes for one integration.
+
+    One atomic write of ``config.json`` + ``secrets.json``; secrets already on
+    disk are preserved. Returns the updated effective section. Business
+    modules must call this facade, never ``config_store`` directly.
+    """
+    global _STORE_STATE
+    _STORE_STATE = config_store.update_integration(
+        DATA_DIR, section, updates, environ=os.environ
+    )
+    _refresh_settings_view(_STORE_STATE)
+    return get_integration(section)
+
+
+def secret_names(prefix: str = "") -> tuple[str, ...]:
+    """Names (never values) of secrets configured in ``secrets.json``.
+
+    MCP header hydration needs the header names because secret names are not
+    duplicated into ``config.json``. Values still come exclusively from
+    :func:`get_secret`.
+    """
+    if _STORE_STATE is None:
+        return ()
+    return _STORE_STATE.secret_names(prefix)
+
+
+def integration_enabled(name: str, *, default: bool = False) -> bool:
+    """Whether one integration switch is on (code default when absent)."""
+    return bool(get_integration(name).get("enabled", default))
+
+
+def secrets_configured() -> dict[str, bool]:
+    """Top-level secret names mapped to whether a value is effectively set."""
+    return {
+        name: bool(get_secret(name))
+        for name in config_store.TOP_LEVEL_SECRET_NAMES
+    }
+
+
+def secret_sources() -> dict[str, str]:
+    """Top-level secret names mapped to ``"env" | "file" | "none"``."""
+    names = config_store.TOP_LEVEL_SECRET_NAMES
+    if _STORE_STATE is None:
+        return {name: "none" for name in names}
+    sources = _STORE_STATE.secret_sources(environ=os.environ)
+    return {name: sources.get(name, "none") for name in names}
+
+
+def update_config(updates: dict) -> None:
+    """Explicit non-secret update for future callers (flat key names)."""
+    global _STORE_STATE
+    _STORE_STATE = config_store.update_config(
+        DATA_DIR, updates, environ=os.environ
+    )
+    _refresh_settings_view(_STORE_STATE)
+
+
+def apply_settings(
+    updates: dict,
+    *,
+    clear_secrets: "list[str] | tuple[str, ...] | None" = None,
+    integration_updates: dict | None = None,
+) -> config_store.StoreState:
+    """Validate and persist a combined settings request in one store write.
+
+    Used by ``PUT /api/settings`` and the small settings toggles so both
+    config.json and secrets.json change together or not at all.
+    ``integration_updates`` carries nested integration changes (for example
+    enabling an adapter) in the same atomic write. The in-memory flat view is
+    swapped only after the write succeeds.
+    """
+    global _STORE_STATE
+    state = config_store.apply_settings(
+        DATA_DIR,
+        updates,
+        clear_secrets=clear_secrets,
+        integration_updates=integration_updates,
+        environ=os.environ,
+        legacy_settings_path=None,
+    )
+    _STORE_STATE = state
+    # Rebuild from the effective snapshot: values that returned to their code
+    # default disappear from the overrides and must not stay stale.
+    _refresh_settings_view(state)
+    return state
+
+
+def set_secret(name: str, value: str) -> None:
+    """Explicit secret write for future callers."""
+    global _STORE_STATE
+    _STORE_STATE = config_store.write_secret(
+        DATA_DIR, name, value, environ=os.environ
+    )
+    _refresh_settings_view(_STORE_STATE)
+
+
+def clear_secret(name: str) -> None:
+    """Explicit secret clear for future callers (env overrides still win)."""
+    global _STORE_STATE
+    _STORE_STATE = config_store.clear_secret(DATA_DIR, name, environ=os.environ)
+    _refresh_settings_view(_STORE_STATE)
+
+
+load_settings()
+
+# Gemini 安全设置（全局关闭内容过滤）。chat / sentinel 文本 / sentinel 视觉 /
+# 生图共用这一份定义，避免各自漂移。
+GEMINI_SAFETY_SETTINGS = [
+    {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"},
+    {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"},
+    {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE"},
+    {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"},
+]
+
+
+def openai_compatible_url(base_url: str, endpoint: str = "/chat/completions") -> str:
+    """Build one OpenAI-compatible endpoint URL, normalizing ``/v1`` once.
+
+    ``base_url`` may already contain the concrete endpoint (used as-is),
+    stop at the version segment (append only the path), or be a bare origin
+    (append ``/v1`` plus the path).
+    """
+    base = (base_url or "").strip().rstrip("/")
+    if not base:
+        return ""
+    path = "/" + endpoint.strip("/")
+    if base.endswith(path):
+        return base
+    if base.endswith("/v1"):
+        return f"{base}{path}"
+    return f"{base}/v1{path}"
+
+SENTINEL_ROUTES = set(config_store.SENTINEL_ROUTES)
 
 
 def normalize_sentinel_route(value) -> str:
@@ -117,16 +480,14 @@ def normalize_sentinel_route(value) -> str:
 
 def get_key(provider: str) -> str:
     if provider == "elevenlabs":
-        return SETTINGS.get("elevenlabs_tts_key", "")
+        return get_secret("elevenlabs_tts_key")
     if provider == "gemini":
-        return SETTINGS.get("gemini_key", "")
+        return get_secret("gemini_key")
     if provider == "gemini_free":
-        return SETTINGS.get("gemini_free_key", "") or SETTINGS.get("gemini_key", "")
-    if provider == "aipro":
-        return SETTINGS.get("aipro_key", "")
+        return get_secret("gemini_free_key") or get_secret("gemini_key")
     if provider == "minimax":
-        return SETTINGS.get("minimax_tts_key", "")
-    return SETTINGS.get("siliconflow_key", "")
+        return get_secret("minimax_tts_key")
+    return get_secret("siliconflow_key")
 
 def get_sentinel_config() -> dict:
     """
@@ -146,7 +507,7 @@ def get_sentinel_config() -> dict:
         }
 
     base_url = SETTINGS.get("sentinel_base_url", "").strip()
-    api_key = SETTINGS.get("sentinel_api_key", "").strip()
+    api_key = get_secret("sentinel_api_key").strip()
     model = SETTINGS.get("sentinel_model", "").strip()
     if base_url and api_key:
         # 自定义中转站 / 硅基流动等 OpenAI 兼容
@@ -178,7 +539,7 @@ def get_embedding_config() -> dict:
     返回: {"base_url": str, "api_key": str, "model": str, "use_openai": bool}
     """
     base_url = SETTINGS.get("embedding_base_url", "").strip()
-    api_key = SETTINGS.get("embedding_api_key", "").strip()
+    api_key = get_secret("embedding_api_key").strip()
     model = SETTINGS.get("embedding_model", "").strip()
     if base_url and api_key:
         return {
@@ -273,10 +634,8 @@ def sanitize_filename(name):
 # ── 模型配置 ─────────────────────────────────────
 CUSTOM_OPENAI_PROVIDER = "custom_openai"
 CUSTOM_REASONING_EFFORTS = {"low", "high", "max"}
-MODEL_TRANSPORT_MODES = {"legacy", "safe_live"}
 DEPRECATED_MODEL_PROVIDERS = {"gemini_cli"}
 DEPRECATED_MODEL_KEYS = {"CLI-3.1pro", "AGY-3.1pro"}
-ANTIGRAVITY_MODELS_PATH = DATA_DIR / "antigravity_models.json"
 
 # AGY 只走 ACP 线路。开关：只展示列出的官方 slug，修改后重启服务器、刷新页面。
 # antigravity_models.json 是自动生成的缓存，不要在那里修改开关。
@@ -315,7 +674,12 @@ def _read_antigravity_models() -> dict:
 
 ANTIGRAVITY_MODELS = _read_antigravity_models()
 
-VERTEX_CREDENTIALS_PATH = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local" / "share") / "AionsHome" / "credentials" / "vertex.json"
+# Reuse the store's default + env allowlist so this compatibility constant
+# cannot drift from the effective ``models.vertex_credentials_path``.
+VERTEX_CREDENTIALS_PATH = Path(
+    config_snapshot().get("models", {}).get("vertex_credentials_path")
+    or config_store.default_vertex_credentials_path()
+).expanduser()
 
 BUILTIN_MODELS = {
     # "硅基GLM-5.2":      {"provider": "siliconflow", "model": "zai-org/GLM-5.2", "vision": False},
@@ -350,21 +714,15 @@ def _clean_text(value) -> str:
     return str(value or "").strip()
 
 
-def normalize_model_transport_modes(value) -> dict[str, str]:
-    """Keep only explicit, supported per-model transport overrides."""
-    if not isinstance(value, dict):
-        return {}
-    normalized: dict[str, str] = {}
-    for raw_key, raw_mode in value.items():
-        key = _clean_text(raw_key)
-        mode = _clean_text(raw_mode).lower()
-        if key and mode in MODEL_TRANSPORT_MODES:
-            normalized[key] = mode
-    return normalized
+def normalize_custom_model_routes(value, *, hydrate_keys: bool = True) -> list[dict]:
+    """把设置页保存的自定义 OpenAI 兼容线路清洗成稳定结构。
 
-
-def normalize_custom_model_routes(value) -> list[dict]:
-    """把设置页保存的自定义 OpenAI 兼容线路清洗成稳定结构。"""
+    Runtime refreshes (the default) resolve each route's API key through
+    :func:`get_secret` by stable route id; the flat/nested snapshot's
+    ``api_key`` is never trusted. The settings write path passes
+    ``hydrate_keys=False`` because its submitted items already carry the
+    validated (possibly brand-new) key.
+    """
     if not isinstance(value, list):
         return []
     routes: list[dict] = []
@@ -374,7 +732,6 @@ def normalize_custom_model_routes(value) -> list[dict]:
         if not isinstance(item, dict):
             continue
         base_url = _clean_text(item.get("base_url")).rstrip("/")
-        api_key = _clean_text(item.get("api_key"))
         raw_models = item.get("models")
         if not base_url or not isinstance(raw_models, list):
             continue
@@ -383,6 +740,10 @@ def normalize_custom_model_routes(value) -> list[dict]:
         while route_id in seen_route_ids:
             route_id = f"{route_id}_{idx}"
         seen_route_ids.add(route_id)
+        if hydrate_keys:
+            api_key = get_secret(f"custom_model_routes.{route_id}.api_key")
+        else:
+            api_key = _clean_text(item.get("api_key"))
         route_name = _clean_text(item.get("name")) or f"自定义线路 {idx}"
         models: list[dict] = []
         for raw_model in raw_models:
@@ -442,7 +803,7 @@ def _antigravity_routes() -> dict:
 
 
 def refresh_custom_models() -> None:
-    """根据 settings.json 里的自定义线路刷新运行时模型列表。"""
+    """根据配置存储里的自定义线路刷新运行时模型列表。"""
     MODELS.clear()
     MODELS.update(BUILTIN_MODELS)
     MODELS.update(_antigravity_routes())
@@ -484,8 +845,6 @@ def replace_antigravity_models(models: dict, *, persist: bool = False) -> None:
 MODELS = {}
 refresh_custom_models()
 
-DEFAULT_MODEL = "Gemini-3.5-flash"
-
 
 def model_supports_safe_live(model_key: str | None) -> bool:
     """Every registered route uses the same checked text stream."""
@@ -510,6 +869,15 @@ def iter_visible_models():
     for key, cfg in MODELS.items():
         if not is_model_deprecated(key):
             yield key, cfg
+
+
+def _first_visible_model_key() -> str:
+    for key, _cfg in iter_visible_models():
+        return key
+    return ""
+
+
+DEFAULT_MODEL = _first_visible_model_key()
 
 
 def resolve_model_key(model_key: str | None) -> str:

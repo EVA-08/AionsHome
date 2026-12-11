@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, patch
 
 import aiosqlite
 from fastapi import HTTPException
+import capabilities
 from chat_web_cards import MAX_SVG, PROMPT, chat_stream, finish_reply
 from routes.chat import _consume_safe_chat_stream
 from routes.chatroom import _consume_safe_chatroom_stream
@@ -19,9 +20,12 @@ STAR = ('<svg viewBox="0 0 100 80"><title>落星</title><circle id="s" r="9"><an
 
 class WebCardStreamTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        import capabilities
         from capabilities import CAPABILITY_SETTINGS_KEY, SETTINGS
         switches = {**SETTINGS.get(CAPABILITY_SETTINGS_KEY, {}), 'web_cards': True}
-        enabled = patch.dict(SETTINGS, {CAPABILITY_SETTINGS_KEY: switches})
+        enabled = patch.object(
+            capabilities, "SETTINGS", {CAPABILITY_SETTINGS_KEY: switches}
+        )
         enabled.start()
         self.addCleanup(enabled.stop)
 
@@ -87,7 +91,7 @@ class WebCardStreamTests(unittest.IsolatedAsyncioTestCase):
         async def generate(messages):
             self.assertEqual(messages, [{'role':'user', 'content':'修改动画'}])
             yield raw
-        with (patch.dict(SETTINGS, {CAPABILITY_SETTINGS_KEY: {'web_cards':False}}),
+        with (patch.object(capabilities, 'SETTINGS', {CAPABILITY_SETTINGS_KEY: {'web_cards': False}}),
               patch('routes.web_cards.revision_context', AsyncMock()) as revision,
               patch('kitchen.enabled', return_value=False)):
             switch = next(i for g in capabilities_payload()['groups'] for i in g['items'] if i['key']=='web_cards')
@@ -212,7 +216,7 @@ class WebCardPromptOrderTests(unittest.IsolatedAsyncioTestCase):
                 {'role': 'system', 'content': 'Aion persona'},
                 {'role': 'user', 'content': '修改星星'},
             ]
-            with (patch.dict(SETTINGS, {CAPABILITY_SETTINGS_KEY: switches}),
+            with (patch.object(capabilities, 'SETTINGS', {CAPABILITY_SETTINGS_KEY: switches}),
                   patch('kitchen.enabled', return_value=False),
                   patch('routes.web_cards.revision_context', AsyncMock(return_value=revision_text))):
                 output = ''.join([c async for c in chat_stream(

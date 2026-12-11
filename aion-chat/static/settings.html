@@ -117,12 +117,6 @@
   transition: transform .18s ease;
 }
 .settings-card[open] .summary-chevron { transform: rotate(90deg); }
-.transport-settings-card {
-  margin-top: 28px;
-}
-.transport-settings-card .summary-title strong {
-  color: #ffad8c;
-}
 .card-body {
   padding: 0 18px 18px;
 }
@@ -161,6 +155,40 @@
   color: rgba(255,255,255,0.58);
   font-size: 12px;
   line-height: 1.55;
+}
+.integration-status-list, .secret-source-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.integration-status-row, .secret-source-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 11px;
+  border: 1px solid rgba(255,255,255,0.08);
+  border-radius: 12px;
+  background: rgba(0,0,0,0.12);
+  font-size: 13px;
+}
+.integration-name, .secret-name {
+  color: #fff;
+  font-weight: 700;
+  min-width: 132px;
+}
+.integration-state, .secret-source {
+  color: rgba(255,255,255,0.62);
+}
+.integration-state.is-ready { color: #7ee2a8; }
+.integration-state.is-warning { color: #ffcf8a; }
+.integration-state.is-off { color: rgba(255,255,255,0.44); }
+.integration-reason {
+  flex-basis: 100%;
+  color: rgba(255,255,255,0.58);
+  font-size: 12px;
+  line-height: 1.5;
 }
 .sub-block {
   border: 1px solid rgba(255,255,255,0.08);
@@ -469,9 +497,6 @@ body[data-theme="light"] .summary-title strong,
 body[data-theme="light"] .route-title {
   color: #24304f;
 }
-body[data-theme="light"] .transport-settings-card .summary-title strong {
-  color: #c85f43;
-}
 body[data-theme="light"] .action-btn.secondary {
   color: rgba(31,42,68,.75);
   background: rgba(255,255,255,.65);
@@ -713,7 +738,7 @@ body[data-theme="light"] .image-preset-badge {
         <div class="settings-grid">
           <div class="field full">
             <label class="form-label" for="minimaxTtsKeyInput">Token Plan 订阅 Key</label>
-            <input class="form-input mono-input" type="password" id="minimaxTtsKeyInput" placeholder="粘贴 MiniMax 订阅 Key（sk-cp…）" autocomplete="off">
+            <input class="form-input mono-input" type="password" id="minimaxTtsKeyInput" placeholder="粘贴 MiniMax 订阅 Key（sk-cp…）" autocomplete="off" oninput="markSecretDirty('minimaxTtsKeyInput')">
           </div>
           <div class="field">
             <label class="form-label" for="minimaxTtsModelInput">语音模型</label>
@@ -745,7 +770,7 @@ body[data-theme="light"] .image-preset-badge {
         <span class="summary-chevron">›</span>
       </summary>
       <div class="card-body settings-grid">
-        <div class="field full"><label class="form-label" for="elevenKey">ElevenLabs API Key</label><input class="form-input mono-input" type="password" id="elevenKey" autocomplete="off"></div>
+        <div class="field full"><label class="form-label" for="elevenKey">ElevenLabs API Key</label><input class="form-input mono-input" type="password" id="elevenKey" autocomplete="off" oninput="markSecretDirty('elevenKey')"></div>
         <div class="field"><label class="form-label" for="elevenModel">语音模型</label><select class="form-input" id="elevenModel"><option value="eleven_v4">Eleven v4</option><option value="eleven_v3">Eleven v3</option></select></div>
         <div class="field"><label class="form-label" id="elevenAionLabel" for="elevenAion">AI 的主动语音音色</label><input class="form-input" id="elevenAion" list="elevenVoiceOptions" placeholder="选择或粘贴 voice_id"></div>
         <div class="field"><label class="form-label" id="elevenConnorLabel" for="elevenConnor">第二 AI 的主动语音音色</label><input class="form-input" id="elevenConnor" list="elevenVoiceOptions" placeholder="选择或粘贴 voice_id"></div>
@@ -765,23 +790,23 @@ body[data-theme="light"] .image-preset-badge {
       <div class="card-body settings-grid">
         <div class="field">
           <label class="form-label">Gemini API Key</label>
-          <input class="form-input mono-input" type="text" id="geminiKeyInput" placeholder="输入 Gemini API Key..." autocomplete="off">
+          <input class="form-input mono-input" type="text" id="geminiKeyInput" placeholder="输入 Gemini API Key..." autocomplete="off" oninput="markSecretDirty('geminiKeyInput')">
         </div>
         <div class="field">
           <label class="form-label">Gemini Free Key（哨兵+向量）</label>
-          <input class="form-input mono-input" type="text" id="geminiFreeKeyInput" placeholder="留空则复用上方 Key" autocomplete="off">
+          <input class="form-input mono-input" type="text" id="geminiFreeKeyInput" placeholder="留空则复用上方 Key" autocomplete="off" oninput="markSecretDirty('geminiFreeKeyInput')">
         </div>
         <div class="field">
           <label class="form-label">硅基流动 API Key</label>
-          <input class="form-input mono-input" type="text" id="sfKeyInput" placeholder="输入硅基流动 API Key..." autocomplete="off">
+          <input class="form-input mono-input" type="text" id="sfKeyInput" placeholder="输入硅基流动 API Key..." autocomplete="off" oninput="markSecretDirty('sfKeyInput')">
         </div>
         <div class="field">
           <label class="form-label">Tavily API Key（联网搜索）</label>
-          <input class="form-input mono-input" type="text" id="tavilyApiKeyInput" placeholder="输入 Tavily API Key..." autocomplete="off">
+          <input class="form-input mono-input" type="text" id="tavilyApiKeyInput" placeholder="输入 Tavily API Key..." autocomplete="off" oninput="markSecretDirty('tavilyApiKeyInput')">
         </div>
         <div class="field full">
           <label class="form-label">网易云 MUSIC_U Cookie（VIP 点歌）</label>
-          <input class="form-input mono-input" type="text" id="neteaseMusicUInput" placeholder="浏览器 F12 → Cookie → MUSIC_U" autocomplete="off">
+          <input class="form-input mono-input" type="text" id="neteaseMusicUInput" placeholder="浏览器 F12 → Cookie → MUSIC_U" autocomplete="off" oninput="markSecretDirty('neteaseMusicUInput')">
         </div>
       </div>
     </details>
@@ -800,20 +825,6 @@ body[data-theme="light"] .image-preset-badge {
         <div class="section-actions">
           <button class="action-btn add" type="button" onclick="addCustomRoute()">＋ 添加线路</button>
         </div>
-      </div>
-    </details>
-
-    <details class="settings-card transport-settings-card">
-      <summary>
-        <div class="summary-title">
-          <strong>实时聊天传输模式</strong>
-          <span id="modelTransportModeSummary">所有模型统一使用安全实时流式</span>
-        </div>
-        <span class="summary-chevron">›</span>
-      </summary>
-      <div class="card-body">
-        <p class="hint">所有线路（包括新增模型）自动使用实时流式。日常回复最多 3000 字符，小剧场使用独立额度；仅对明显异常或持续的大段重复自动停止，也可以随时手动停止。</p>
-        <div id="modelTransportModeList" class="route-list"></div>
       </div>
     </details>
 
@@ -900,7 +911,7 @@ body[data-theme="light"] .image-preset-badge {
           </div>
           <div class="field">
             <label class="form-label" for="asrApiKeyInput">API Key</label>
-            <input class="form-input mono-input" type="password" id="asrApiKeyInput" placeholder="语音识别服务的独立 API Key" autocomplete="off">
+            <input class="form-input mono-input" type="password" id="asrApiKeyInput" placeholder="语音识别服务的独立 API Key" autocomplete="off" oninput="markSecretDirty('asrApiKeyInput')">
           </div>
           <div class="field full">
             <label class="form-label" for="asrModelInput">模型名称</label>
@@ -946,7 +957,7 @@ body[data-theme="light"] .image-preset-badge {
             </div>
             <div class="field">
               <label class="form-label">API Key</label>
-              <input class="form-input mono-input" type="text" id="sentinelApiKeyInput" placeholder="中转站 / 硅基流动的 API Key" autocomplete="off">
+              <input class="form-input mono-input" type="text" id="sentinelApiKeyInput" placeholder="中转站 / 硅基流动的 API Key" autocomplete="off" oninput="markSecretDirty('sentinelApiKeyInput')">
             </div>
             <div class="field full">
               <label class="form-label">模型名称</label>
@@ -964,7 +975,7 @@ body[data-theme="light"] .image-preset-badge {
             </div>
             <div class="field">
               <label class="form-label">API Key</label>
-              <input class="form-input mono-input" type="text" id="embeddingApiKeyInput" placeholder="留空则复用 Gemini Free Key" autocomplete="off">
+              <input class="form-input mono-input" type="text" id="embeddingApiKeyInput" placeholder="留空则复用 Gemini Free Key" autocomplete="off" oninput="markSecretDirty('embeddingApiKeyInput')">
             </div>
             <div class="field full">
               <label class="form-label">模型名称</label>
@@ -972,6 +983,24 @@ body[data-theme="light"] .image-preset-badge {
             </div>
           </div>
         </div>
+      </div>
+    </details>
+
+    <details class="settings-card" id="integrationStatusSection">
+      <summary>
+        <div class="summary-title">
+          <strong>🔌 集成就绪状态</strong>
+          <span>每个可选集成是否开启、能否直接使用、缺少什么</span>
+        </div>
+        <span class="summary-chevron">›</span>
+      </summary>
+      <div class="card-body">
+        <p id="legacyImportBanner" class="hint" hidden>
+          检测到旧配置，请先运行导入脚本：<code>python scripts/import_legacy_settings.py --data-dir aion-chat/data</code>（默认只预览，确认后加 <code>--apply</code>）
+        </p>
+        <div id="integrationStatusList" class="integration-status-list"></div>
+        <p class="sub-title">密钥来源</p>
+        <div id="secretSourceList" class="secret-source-list"></div>
       </div>
     </details>
 
@@ -1030,7 +1059,7 @@ body[data-theme="light"] .image-preset-badge {
         <div class="settings-grid">
           <div class="field full">
             <label class="form-label">MCP Token</label>
-            <input class="form-input mono-input" type="text" id="luckinMcpTokenInput" placeholder="从瑞幸开放平台复制 Bearer Token" autocomplete="off">
+            <input class="form-input mono-input" type="text" id="luckinMcpTokenInput" placeholder="从瑞幸开放平台复制 Bearer Token" autocomplete="off" oninput="markSecretDirty('luckinMcpTokenInput')">
           </div>
           <div class="field">
             <label class="form-label">默认经度</label>
@@ -1113,6 +1142,74 @@ var customModelRoutes = [];
 var imageGenPresets = [];
 var imageGenActivePresetId = "";
 
+/* #21 secret inputs: start */
+// Top-level secret inputs. A stored secret is never written into the input:
+// init only shows the server mask as a placeholder, and only an edited input
+// is submitted. Empty-after-edit means "clear"; absent means "keep".
+var SECRET_INPUT_FIELDS = {
+  geminiKeyInput: "gemini_key",
+  geminiFreeKeyInput: "gemini_free_key",
+  sfKeyInput: "siliconflow_key",
+  minimaxTtsKeyInput: "minimax_tts_key",
+  elevenKey: "elevenlabs_tts_key",
+  tavilyApiKeyInput: "tavily_api_key",
+  neteaseMusicUInput: "netease_music_u",
+  sentinelApiKeyInput: "sentinel_api_key",
+  embeddingApiKeyInput: "embedding_api_key",
+  asrApiKeyInput: "asr_api_key",
+  luckinMcpTokenInput: "luckin_mcp_token"
+};
+var secretDirty = Object.create(null);
+var secretStored = Object.create(null);
+var secretBasePlaceholder = Object.create(null);
+
+function markSecretDirty(id) {
+  if (Object.prototype.hasOwnProperty.call(SECRET_INPUT_FIELDS, id)) secretDirty[id] = true;
+}
+
+function setSecretInputState(id, masked) {
+  var input = $(id);
+  if (!input) return;
+  if (!Object.prototype.hasOwnProperty.call(secretBasePlaceholder, id)) {
+    secretBasePlaceholder[id] = input.placeholder || "";
+  }
+  input.value = "";
+  secretDirty[id] = false;
+  secretStored[id] = !!masked;
+  input.placeholder = masked
+    ? "已保存 " + masked + "；留空保持不变，输入新值以替换"
+    : secretBasePlaceholder[id];
+}
+
+function secretInputValue(id) {
+  var input = $(id);
+  return input ? (input.value || "").trim() : "";
+}
+
+function secretHasValue(id) {
+  if (secretDirty[id]) return !!secretInputValue(id);
+  return !!secretStored[id];
+}
+
+function secretPayload() {
+  var payload = {};
+  Object.keys(SECRET_INPUT_FIELDS).forEach(function(id) {
+    if (!secretDirty[id]) return;
+    payload[SECRET_INPUT_FIELDS[id]] = secretInputValue(id);
+  });
+  return payload;
+}
+
+// Client-side preview only (post-save hint); server masks remain authoritative.
+function maskSecretPreview(value) {
+  var text = value == null ? "" : String(value);
+  if (!text) return "";
+  // Exactly 8 would be first4 + last4 = the raw value, so collapse it too.
+  if (text.length <= 8) return "****";
+  return text.slice(0, 4) + "*".repeat(text.length - 8) + text.slice(-4);
+}
+/* #21 secret inputs: end */
+
 function escHtml(value) {
   var div = document.createElement("div");
   div.textContent = value == null ? "" : String(value);
@@ -1123,17 +1220,113 @@ function escAttr(value) {
   return escHtml(value).replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 
+/* #40 integration status + secret source rendering: start */
+var INTEGRATION_DISPLAY_NAMES = {
+  dashscope_asr: "DashScope 语音转写",
+  minimax_tts: "MiniMax 克隆语音",
+  elevenlabs: "ElevenLabs 语音",
+  expressive_voice: "ElevenLabs 主动语音",
+  codex_image: "Codex 生图",
+  flowwall_image: "FlowWall 生图",
+  lyria_song: "Lyria 写歌",
+  tavily: "Tavily 联网搜索",
+  location: "高德位置服务",
+  fund: "基金行情",
+  netease: "网易云音乐",
+  xhs: "小红书",
+  taobao: "淘宝",
+  luckin: "瑞幸咖啡",
+  home_assistant_control: "Home Assistant 控制",
+  home_assistant_events: "Home Assistant 事件",
+  ai_town_mcp: "AI 小镇 MCP",
+  lounge_mcp: "好友会客室 MCP",
+  lounge_receptions: "会客室 SQLite 直读",
+  qq: "QQ",
+  wechat_webhook: "微信 Webhook",
+  wechat_openclaw: "微信 OpenClaw",
+  ipwho_is: "IP 归属地"
+};
+
+var SECRET_DISPLAY_NAMES = {
+  gemini_key: "Gemini API Key",
+  gemini_free_key: "Gemini Free Key",
+  siliconflow_key: "硅基流动 API Key",
+  minimax_tts_key: "MiniMax API Key",
+  elevenlabs_tts_key: "ElevenLabs API Key",
+  tavily_api_key: "Tavily API Key",
+  netease_music_u: "网易云 MUSIC_U",
+  sentinel_api_key: "哨兵 API Key",
+  embedding_api_key: "向量模型 API Key",
+  asr_api_key: "语音转文字 API Key",
+  luckin_mcp_token: "瑞幸 MCP Token",
+  openrouter_key: "OpenRouter API Key",
+  wechat_bridge_webhook_token: "微信 Webhook Token",
+  wechat_bridge_inbound_token: "微信入站 Token"
+};
+
+var SECRET_SOURCE_LABELS = {
+  env: "由环境变量提供",
+  file: "已配置",
+  none: "未配置"
+};
+
+function integrationDisplayName(id) {
+  return INTEGRATION_DISPLAY_NAMES[id] || id;
+}
+
+function secretDisplayName(name) {
+  return SECRET_DISPLAY_NAMES[name] || name;
+}
+
+function renderIntegrationStatuses(integrations) {
+  var list = $("integrationStatusList");
+  if (!list) return;
+  var entries = Object.keys(integrations || {});
+  if (!entries.length) {
+    list.innerHTML = '<div class="hint">暂无集成状态。</div>';
+    return;
+  }
+  list.innerHTML = entries.map(function(id) {
+    var item = integrations[id] || {};
+    var enabled = !!item.enabled;
+    var ready = !!item.ready;
+    var state = !enabled ? "未开启" : (ready ? "已开启 · 就绪" : "已开启 · 未就绪");
+    var stateClass = ready ? "is-ready" : (enabled ? "is-warning" : "is-off");
+    var reason = item.reason == null ? "" : String(item.reason);
+    return '<div class="integration-status-row" data-integration-id="' + escAttr(id) + '">' +
+      '<span class="integration-name">' + escHtml(integrationDisplayName(id)) + '</span>' +
+      '<span class="integration-state ' + stateClass + '">' + escHtml(state) + '</span>' +
+      (reason ? '<span class="integration-reason">' + escHtml(reason) + '</span>' : '') +
+      '</div>';
+  }).join("");
+}
+
+function renderSecretSources(sources, configured) {
+  var list = $("secretSourceList");
+  if (!list) return;
+  var names = Object.keys(sources || {});
+  if (!names.length) {
+    list.innerHTML = '<div class="hint">暂无密钥状态。</div>';
+    return;
+  }
+  list.innerHTML = names.map(function(name) {
+    var source = (sources || {})[name] || "none";
+    var label = SECRET_SOURCE_LABELS[source] || ((configured || {})[name] ? SECRET_SOURCE_LABELS.file : SECRET_SOURCE_LABELS.none);
+    return '<div class="secret-source-row" data-secret-name="' + escAttr(name) + '">' +
+      '<span class="secret-name">' + escHtml(secretDisplayName(name)) + '</span>' +
+      '<span class="secret-source">' + escHtml(label) + '</span>' +
+      '</div>';
+  }).join("");
+}
+
+function renderLegacyImportBanner(detected) {
+  var banner = $("legacyImportBanner");
+  if (banner) banner.hidden = !detected;
+}
+/* #40 integration status + secret source rendering: end */
+
 function makeRouteId() {
   return "custom_route_" + Date.now() + "_" + Math.random().toString(16).slice(2, 8);
-}
-
-function renderModelTransportModes() {
-  var list = $("modelTransportModeList");
-  if (list) list.innerHTML = '<div class="empty-route">已统一启用，无需逐个设置。</div>';
-}
-
-function collectModelTransportModes() {
-  return {}; // Retire historical per-model switches on the next settings save.
 }
 
 function newCustomModel() {
@@ -1152,16 +1345,46 @@ function currentRouteCollapsedState() {
   return state;
 }
 
-function normalizeRoutesForUi(routes, collapsedState) {
+function currentRouteUiState() {
+  var state = {};
+  customModelRoutes.forEach(function(route) {
+    if (!route || !route.id) return;
+    state[route.id] = {
+      api_key_masked: route.api_key_masked || "",
+      keyTouched: !!route.keyTouched,
+      api_key: route.keyTouched ? (route.api_key || "") : ""
+    };
+  });
+  return state;
+}
+
+function clearRouteTouched(state) {
+  var next = {};
+  Object.keys(state || {}).forEach(function(id) {
+    var item = state[id] || {};
+    next[id] = {
+      api_key_masked: item.keyTouched ? maskSecretPreview(item.api_key) : (item.api_key_masked || ""),
+      keyTouched: false,
+      api_key: ""
+    };
+  });
+  return next;
+}
+
+function normalizeRoutesForUi(routes, collapsedState, secretState) {
   if (!Array.isArray(routes)) return [];
   return routes.map(function(route, idx) {
     var id = route.id || "custom_route_" + (idx + 1);
     var hasSavedState = collapsedState && Object.prototype.hasOwnProperty.call(collapsedState, id);
+    var savedSecret = secretState && Object.prototype.hasOwnProperty.call(secretState, id) ? secretState[id] : null;
+    var keyTouched = savedSecret ? !!savedSecret.keyTouched : false;
     return {
       id: id,
       name: route.name || "",
       base_url: route.base_url || "",
-      api_key: route.api_key || "",
+      api_key: keyTouched ? (savedSecret.api_key || "") : "",
+      api_key_masked: savedSecret ? (savedSecret.api_key_masked || "") : (route.api_key_masked || ""),
+      keyTouched: keyTouched,
       collapsed: hasSavedState ? !!collapsedState[id] : true,
       models: Array.isArray(route.models) && route.models.length
         ? route.models.map(function(model) {
@@ -1253,7 +1476,7 @@ function renderCustomRoutes() {
             '</label>' +
             '<label class="route-field">' +
               '<span>API Key</span>' +
-              '<input class="form-input mono-input" type="text" value="' + escAttr(route.api_key) + '" placeholder="可留空；填写后作为 Bearer Token" oninput="updateCustomRoute(' + routeIndex + ', \'api_key\', this.value)">' +
+              '<input class="form-input mono-input" type="text" value="' + escAttr(route.keyTouched ? route.api_key : "") + '" placeholder="' + escAttr(route.keyTouched ? "可留空；填写后作为 Bearer Token" : (route.api_key_masked ? "已保存 " + route.api_key_masked + "；留空保持不变" : "可留空；填写后作为 Bearer Token")) + '" oninput="updateCustomRoute(' + routeIndex + ', \'api_key\', this.value)">' +
             '</label>' +
           '</div>' +
           '<div class="route-models">' +
@@ -1275,6 +1498,7 @@ function renderCustomRoutes() {
 function updateCustomRoute(routeIndex, field, value) {
   if (!customModelRoutes[routeIndex]) return;
   customModelRoutes[routeIndex][field] = value;
+  if (field === "api_key") customModelRoutes[routeIndex].keyTouched = true;
 }
 
 function updateCustomRouteModel(routeIndex, modelIndex, field, value) {
@@ -1320,7 +1544,8 @@ function collectCustomRoutes() {
   customModelRoutes.forEach(function(route, routeIndex) {
     var name = (route.name || "").trim();
     var baseUrl = (route.base_url || "").trim().replace(/\/+$/, "");
-    var apiKey = (route.api_key || "").trim();
+    var keyTouched = !!route.keyTouched;
+    var apiKey = keyTouched ? (route.api_key || "").trim() : "";
     var rawModels = Array.isArray(route.models) ? route.models : [];
     var hasAnyValue = name || baseUrl || apiKey || rawModels.some(function(model) {
       return (model.key || "").trim() || (model.model || "").trim();
@@ -1352,7 +1577,7 @@ function collectCustomRoutes() {
       id: route.id || makeRouteId(),
       name: name || "自定义线路 " + (routeIndex + 1),
       base_url: baseUrl,
-      api_key: apiKey,
+      ...(keyTouched ? {api_key: apiKey} : {}),
       models: models
     });
   });
@@ -1364,17 +1589,38 @@ function makeImagePresetId() {
 }
 
 function newImageGenPreset() {
-  return { id: makeImagePresetId(), name: "", base_url: "", api_key: "", model: "", collapsed: false, showKey: false };
+  return { id: makeImagePresetId(), name: "", base_url: "", api_key: "", api_key_masked: "", keyTouched: false, model: "", collapsed: false, showKey: false };
 }
 
 function currentImagePresetUiState() {
   var state = {};
   imageGenPresets.forEach(function(preset) {
     if (preset && preset.id) {
-      state[preset.id] = { collapsed: !!preset.collapsed, showKey: !!preset.showKey };
+      state[preset.id] = {
+        collapsed: !!preset.collapsed,
+        showKey: !!preset.showKey,
+        api_key_masked: preset.api_key_masked || "",
+        keyTouched: !!preset.keyTouched,
+        api_key: preset.keyTouched ? (preset.api_key || "") : ""
+      };
     }
   });
   return state;
+}
+
+function clearImagePresetTouched(state) {
+  var next = {};
+  Object.keys(state || {}).forEach(function(id) {
+    var item = state[id] || {};
+    next[id] = {
+      collapsed: !!item.collapsed,
+      showKey: !!item.showKey,
+      api_key_masked: item.api_key_masked || "",
+      keyTouched: false,
+      api_key: ""
+    };
+  });
+  return next;
 }
 
 function normalizeImagePresetsForUi(presets, uiState) {
@@ -1386,7 +1632,11 @@ function normalizeImagePresetsForUi(presets, uiState) {
       id: id,
       name: preset.name || "",
       base_url: preset.base_url || "",
-      api_key: preset.api_key || "",
+      api_key: saved && saved.keyTouched ? (saved.api_key || "") : "",
+      api_key_masked: preset.api_key_masked != null
+        ? preset.api_key_masked
+        : (saved ? (saved.api_key_masked || "") : ""),
+      keyTouched: saved ? !!saved.keyTouched : false,
       model: preset.model || "",
       collapsed: saved ? !!saved.collapsed : true,
       showKey: saved ? !!saved.showKey : false
@@ -1420,6 +1670,9 @@ function renderImageGenPresets() {
   list.innerHTML = imageGenPresets.map(function(preset, idx) {
     var collapsed = !!preset.collapsed;
     var active = preset.id === imageGenActivePresetId;
+    var keyPlaceholder = preset.keyTouched
+      ? "生图服务的 API Key"
+      : (preset.api_key_masked ? "已保存 " + preset.api_key_masked + "；留空保持不变" : "生图服务的 API Key");
     var titleName = (preset.name || preset.model || ("生图线路 " + (idx + 1))).trim();
     var subModel = (preset.model && preset.name && preset.model !== preset.name) ? preset.model : "";
     return '' +
@@ -1454,7 +1707,7 @@ function renderImageGenPresets() {
             '<div class="route-field full">' +
               '<span>API Key</span>' +
               '<div class="secret-input-wrap">' +
-                '<input id="imagePresetKey_' + idx + '" class="form-input mono-input" type="' + (preset.showKey ? 'text' : 'password') + '" value="' + escAttr(preset.api_key) + '" placeholder="生图服务的 API Key" autocomplete="off" oninput="updateImageGenPresetField(' + idx + ', \'api_key\', this.value)">' +
+                '<input id="imagePresetKey_' + idx + '" class="form-input mono-input" type="' + (preset.showKey ? 'text' : 'password') + '" value="' + escAttr(preset.keyTouched ? preset.api_key : "") + '" placeholder="' + escAttr(keyPlaceholder) + '" autocomplete="off" oninput="updateImageGenPresetField(' + idx + ', \'api_key\', this.value)">' +
                 '<button id="imagePresetKeyBtn_' + idx + '" class="ghost-btn secret-toggle-btn" type="button" onclick="toggleImageGenKeyVisibility(' + idx + ')">' + (preset.showKey ? '隐藏' : '显示') + '</button>' +
               '</div>' +
             '</div>' +
@@ -1468,6 +1721,7 @@ function updateImageGenPresetField(idx, field, value) {
   var preset = imageGenPresets[idx];
   if (!preset) return;
   preset[field] = value;
+  if (field === "api_key") preset.keyTouched = true;
   if (field === "name" || field === "model") {
     var titleEl = $("imagePresetTitle_" + idx);
     var titleName = (preset.name || preset.model || ("生图线路 " + (idx + 1))).trim();
@@ -1519,11 +1773,22 @@ function collectImageGenPresets() {
   imageGenPresets.forEach(function(preset, idx) {
     var name = (preset.name || "").trim();
     var baseUrl = (preset.base_url || "").trim();
-    var apiKey = (preset.api_key || "").trim();
     var model = (preset.model || "").trim();
-    if (!name && !baseUrl && !apiKey && !model) return;
-    if (!baseUrl || !apiKey || !model) {
+    var keyTouched = !!preset.keyTouched;
+    var apiKey = keyTouched ? (preset.api_key || "").trim() : "";
+    var hasStoredKey = !!(preset.api_key_masked || "").trim();
+    if (!name && !baseUrl && !model && !keyTouched && !hasStoredKey) return;
+    if (!baseUrl || !model) {
       throw new Error("第 " + (idx + 1) + " 条生图线路请完整填写 API 地址、Key 和模型名");
+    }
+    if (keyTouched && !apiKey) {
+      if (hasStoredKey) {
+        throw new Error("第 " + (idx + 1) + " 条生图线路不能清空已保存的 API Key；请填写新 Key 或删除该线路");
+      }
+      throw new Error("第 " + (idx + 1) + " 条生图线路需要填写 API Key");
+    }
+    if (!keyTouched && !hasStoredKey) {
+      throw new Error("第 " + (idx + 1) + " 条生图线路需要填写 API Key");
     }
     try {
       var parsed = new URL(baseUrl);
@@ -1533,13 +1798,14 @@ function collectImageGenPresets() {
     } catch (err) {
       throw new Error("第 " + (idx + 1) + " 条生图线路地址须为 HTTP(S) 地址，不能包含账号、查询参数或片段");
     }
-    presets.push({
+    var collected = {
       id: preset.id || makeImagePresetId(),
       name: name || model,
       base_url: baseUrl,
-      api_key: apiKey,
       model: model
-    });
+    };
+    if (keyTouched) collected.api_key = apiKey;
+    presets.push(collected);
   });
   var activeId = presets.some(function(p) { return p.id === imageGenActivePresetId; })
     ? imageGenActivePresetId
@@ -1554,7 +1820,7 @@ async function selectImageGenPreset(presetId) {
   try {
     collected = collectImageGenPresets();
   } catch (err) {
-    showToast("已选中该线路，填完所有线路后再保存");
+    showToast(err.message || "已选中该线路，填完所有线路后再保存");
     return;
   }
   var target = collected.presets.find(function(p) { return p.id === presetId; });
@@ -1571,7 +1837,7 @@ async function selectImageGenPreset(presetId) {
     });
     $("imageGenProviderInput").value = "existing";
     updateImageGenProviderUi();
-    imageGenPresets = normalizeImagePresetsForUi(res.image_gen_api_presets || collected.presets, uiState);
+    imageGenPresets = normalizeImagePresetsForUi(res.image_gen_api_presets || collected.presets, clearImagePresetTouched(uiState));
     imageGenActivePresetId = res.image_gen_active_preset_id || target.id;
     renderImageGenPresets();
     showToast("✅ 已切换生图线路：" + target.name);
@@ -1597,7 +1863,7 @@ async function saveImageGenPresetsNow() {
     });
     $("imageGenProviderInput").value = "existing";
     updateImageGenProviderUi();
-    imageGenPresets = normalizeImagePresetsForUi(res.image_gen_api_presets || collected.presets, uiState);
+    imageGenPresets = normalizeImagePresetsForUi(res.image_gen_api_presets || collected.presets, clearImagePresetTouched(uiState));
     imageGenActivePresetId = res.image_gen_active_preset_id || collected.activeId;
     renderImageGenPresets();
     showToast("✅ 生图线路已保存");
@@ -1643,15 +1909,15 @@ function updateAsrProviderUi(usePreset) {
 
 (async function init() {
   var s = await api("GET", "/api/settings");
-  $("geminiKeyInput").value = s.gemini_key || "";
-  $("geminiFreeKeyInput").value = s.gemini_free_key || "";
+  setSecretInputState("geminiKeyInput", s.gemini_key_masked);
+  setSecretInputState("geminiFreeKeyInput", s.gemini_free_key_masked);
   $("sentinelRouteInput").value = s.sentinel_route === "codex_luna" ? "codex_luna" : "original";
   $("sentinelBaseUrlInput").value = s.sentinel_base_url || "";
-  $("sentinelApiKeyInput").value = s.sentinel_api_key || "";
+  setSecretInputState("sentinelApiKeyInput", s.sentinel_api_key_masked);
   $("sentinelModelInput").value = s.sentinel_model || "";
   updateSentinelRouteUi();
   $("embeddingBaseUrlInput").value = s.embedding_base_url || "";
-  $("embeddingApiKeyInput").value = s.embedding_api_key || "";
+  setSecretInputState("embeddingApiKeyInput", s.embedding_api_key_masked);
   $("embeddingModelInput").value = s.embedding_model || "";
   $("imageGenProviderInput").value = ["codex", "flowai", "gemini"].includes(s.image_gen_provider) ? s.image_gen_provider : "existing";
   var flowModel = s.flowai_image_model || "gpt_image2_5_flare";
@@ -1663,26 +1929,17 @@ function updateAsrProviderUi(usePreset) {
   }
   updateImageGenProviderUi();
   var rawImagePresets = Array.isArray(s.image_gen_api_presets) ? s.image_gen_api_presets : [];
-  if (!rawImagePresets.length && s.image_gen_base_url && s.image_gen_api_key && s.image_gen_model) {
-    rawImagePresets = [{
-      id: "default",
-      name: s.image_gen_model,
-      base_url: s.image_gen_base_url,
-      api_key: s.image_gen_api_key,
-      model: s.image_gen_model
-    }];
-  }
   imageGenPresets = normalizeImagePresetsForUi(rawImagePresets);
   imageGenActivePresetId = s.image_gen_active_preset_id || (imageGenPresets[0] ? imageGenPresets[0].id : "");
   renderImageGenPresets();
   $("asrProviderInput").value = s.asr_provider === "dashscope" ? "dashscope" : "openai";
   $("asrBaseUrlInput").value = s.asr_base_url || "";
-  $("asrApiKeyInput").value = s.asr_api_key || "";
+  setSecretInputState("asrApiKeyInput", s.asr_api_key_masked);
   $("asrModelInput").value = s.asr_model || "";
   updateAsrProviderUi(false);
-  $("sfKeyInput").value = s.siliconflow_key || "";
-  $("minimaxTtsKeyInput").value = s.minimax_tts_key || "";
-  $("elevenKey").value = s.elevenlabs_tts_key || "";
+  setSecretInputState("sfKeyInput", s.siliconflow_key_masked);
+  setSecretInputState("minimaxTtsKeyInput", s.minimax_tts_key_masked);
+  setSecretInputState("elevenKey", s.elevenlabs_tts_key_masked);
   $("elevenModel").value = s.elevenlabs_tts_model || "eleven_v4";
   $("elevenAion").value = s.elevenlabs_aion_voice_id || "";
   $("elevenConnor").value = s.elevenlabs_connor_voice_id || "";
@@ -1693,24 +1950,28 @@ function updateAsrProviderUi(usePreset) {
   $("minimaxConnorVoiceInput").value = s.minimax_connor_voice_id || "";
   $("minimaxAionVoiceLabel").textContent = (s.minimax_aion_name || "AI") + " 的克隆音色 ID";
   $("minimaxConnorVoiceLabel").textContent = (s.minimax_connor_name || "第二 AI") + " 的克隆音色 ID";
-  $("tavilyApiKeyInput").value = s.tavily_api_key || "";
-  $("neteaseMusicUInput").value = s.netease_music_u || "";
+  setSecretInputState("tavilyApiKeyInput", s.tavily_api_key_masked);
+  setSecretInputState("neteaseMusicUInput", s.netease_music_u_masked);
   $("luckinMcpEnabledInput").checked = !!s.luckin_mcp_enabled;
-  $("luckinMcpTokenInput").value = s.luckin_mcp_token || "";
+  setSecretInputState("luckinMcpTokenInput", s.luckin_mcp_token_masked);
   $("luckinLongitudeInput").value = s.luckin_default_longitude || "";
   $("luckinLatitudeInput").value = s.luckin_default_latitude || "";
   $("luckinShopKeywordInput").value = s.luckin_default_shop_keyword || "";
   customModelRoutes = normalizeRoutesForUi(s.custom_model_routes || []);
   renderCustomRoutes();
-  renderModelTransportModes();
+  renderIntegrationStatuses(s.integrations || {});
+  renderSecretSources(s.secret_sources || {}, s.secrets_configured || {});
+  renderLegacyImportBanner(!!s.legacy_import_detected);
   refreshPhoneScreenStatus();
   refreshFloatingChatStatus();
   refreshMediaCacheStatus();
 })();
 
 function elevenSettings() {
-  return {elevenlabs_tts_key: $("elevenKey").value.trim(), elevenlabs_tts_model: $("elevenModel").value,
+  var settings = {elevenlabs_tts_model: $("elevenModel").value,
     elevenlabs_aion_voice_id: $("elevenAion").value.trim(), elevenlabs_connor_voice_id: $("elevenConnor").value.trim()};
+  if (secretDirty.elevenKey) settings.elevenlabs_tts_key = secretInputValue("elevenKey");
+  return settings;
 }
 async function loadElevenVoices() {
   $("elevenStatus").textContent = "正在保存并加载音色…";
@@ -1731,10 +1992,11 @@ async function saveSettings() {
   var asrConfig = {
     asr_provider: $("asrProviderInput").value,
     asr_base_url: $("asrBaseUrlInput").value.trim(),
-    asr_api_key: $("asrApiKeyInput").value.trim(),
     asr_model: $("asrModelInput").value.trim()
   };
-  var asrValues = [asrConfig.asr_base_url, asrConfig.asr_api_key, asrConfig.asr_model];
+  // The key is only sent when edited; an untouched stored key still satisfies
+  // the client-side completeness check.
+  var asrValues = [asrConfig.asr_base_url, secretHasValue("asrApiKeyInput"), asrConfig.asr_model];
   if ((asrConfig.asr_provider === "dashscope" || asrValues.some(Boolean)) && !asrValues.every(Boolean)) {
     showToast("请完整填写语音转文字的地址、Key 和模型名");
     return;
@@ -1772,44 +2034,36 @@ async function saveSettings() {
   }
   var collapsedState = currentRouteCollapsedState();
   var imageUiState = currentImagePresetUiState();
+  var routeUiState = currentRouteUiState();
   var saveRes = await api("PUT", "/api/settings", {
     ...asrConfig,
-    gemini_key: $("geminiKeyInput").value.trim(),
-    gemini_free_key: $("geminiFreeKeyInput").value.trim(),
+    ...secretPayload(),
     sentinel_route: $("sentinelRouteInput").value,
     sentinel_base_url: $("sentinelBaseUrlInput").value.trim(),
-    sentinel_api_key: $("sentinelApiKeyInput").value.trim(),
     sentinel_model: $("sentinelModelInput").value.trim(),
     embedding_base_url: $("embeddingBaseUrlInput").value.trim(),
-    embedding_api_key: $("embeddingApiKeyInput").value.trim(),
     embedding_model: $("embeddingModelInput").value.trim(),
     image_gen_provider: imageGenProvider,
     image_gen_api_presets: collectedImagePresets.presets,
     image_gen_active_preset_id: collectedImagePresets.activeId,
     ...(imageGenProvider === "flowai" ? {flowai_image_model: flowModel} : {}),
-    siliconflow_key: $("sfKeyInput").value.trim(),
-    minimax_tts_key: $("minimaxTtsKeyInput").value.trim(),
     ...elevenSettings(),
     minimax_tts_model: $("minimaxTtsModelInput").value,
     minimax_aion_voice_id: $("minimaxAionVoiceInput").value.trim(),
     minimax_connor_voice_id: $("minimaxConnorVoiceInput").value.trim(),
-    tavily_api_key: $("tavilyApiKeyInput").value.trim(),
-    netease_music_u: $("neteaseMusicUInput").value.trim(),
     luckin_mcp_enabled: $("luckinMcpEnabledInput").checked,
-    luckin_mcp_token: $("luckinMcpTokenInput").value.trim(),
     luckin_default_longitude: $("luckinLongitudeInput").value.trim(),
     luckin_default_latitude: $("luckinLatitudeInput").value.trim(),
     luckin_default_shop_keyword: $("luckinShopKeywordInput").value.trim(),
-    custom_model_routes: customRoutes,
-    model_transport_modes: collectModelTransportModes()
+    custom_model_routes: customRoutes
   });
   imageGenPresets = normalizeImagePresetsForUi(
     saveRes.image_gen_api_presets || collectedImagePresets.presets,
-    imageUiState
+    clearImagePresetTouched(imageUiState)
   );
   imageGenActivePresetId = saveRes.image_gen_active_preset_id || collectedImagePresets.activeId;
   renderImageGenPresets();
-  customModelRoutes = normalizeRoutesForUi(customRoutes, collapsedState);
+  customModelRoutes = normalizeRoutesForUi(customRoutes, collapsedState, clearRouteTouched(routeUiState));
   renderCustomRoutes();
   showToast("✅ 已保存，模型列表刷新后可选择新模型");
 }

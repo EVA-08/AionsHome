@@ -79,8 +79,8 @@ class HealthRingBackgroundHandoffTests(unittest.TestCase):
         )
         diag = extract_block(service, 'case "request_ring_diag":')
 
-        self.assertIn("versionCode 23", gradle)
-        self.assertIn('versionName "1.22"', gradle)
+        self.assertIn("versionCode 33", gradle)
+        self.assertIn('versionName "1.32"', gradle)
         self.assertIn("BuildConfig.VERSION_NAME", diag)
         self.assertIn("BuildConfig.VERSION_CODE", diag)
         self.assertIn("backgroundGatt=", diag)
@@ -171,7 +171,10 @@ class HealthRingBackgroundHandoffTests(unittest.TestCase):
         projection = extract_block(service, "private void updateForegroundForProjection()")
 
         self.assertIn("android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE", manifest)
-        self.assertIn('android:foregroundServiceType="dataSync|location|connectedDevice|mediaProjection"', manifest)
+        self.assertIn(
+            'android:foregroundServiceType="dataSync|location|connectedDevice|mediaProjection|camera|mediaPlayback"',
+            manifest,
+        )
         self.assertIn("FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE", on_start)
         self.assertIn("FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE", projection)
 

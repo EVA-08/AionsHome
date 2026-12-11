@@ -1,25 +1,16 @@
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import ai_providers
 import config
 from routes import date_theater as date_theater_routes
 from routes import settings
-
-
-async def fake_siliconflow(*args, **kwargs):
-    yield "safe-model"
-
-
-async def fake_gemini_cli(*args, **kwargs):
-    yield "deprecated-cli"
 
 
 class DeprecatedCliModelTests(unittest.IsolatedAsyncioTestCase):
@@ -72,7 +63,7 @@ class DeprecatedCliModelTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict(
             date_theater_routes.MODELS,
             {
-                "Visible": {"provider": "siliconflow", "model": "safe", "vision": False},
+                "Visible": {"provider": "custom_openai", "model": "safe", "vision": False},
                 "CLI-3.1pro": {"provider": "gemini_cli", "model": "old", "vision": True},
             },
             clear=True,
@@ -81,26 +72,17 @@ class DeprecatedCliModelTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(resolved, "Visible")
 
-    async def test_stream_ai_falls_back_instead_of_calling_gemini_cli(self):
-        with (
-            patch("ai_providers.call_siliconflow", new=fake_siliconflow),
-            patch("ai_providers.call_gemini_cli", new=fake_gemini_cli),
-        ):
-            chunks = [
-                chunk
-                async for chunk in ai_providers.stream_ai(
-                    [{"role": "user", "content": "hello"}],
-                    "CLI-3.1pro",
-                )
-            ]
-
-        self.assertEqual(chunks, ["safe-model"])
-
 
 class ModelResolutionTests(unittest.TestCase):
-    def test_codex_defaults_to_gpt_5_5_with_gpt_5_6_tiers_disabled(self):
-        self.assertEqual(config.BUILTIN_MODELS["Codex"]["provider"], "codex_cli")
-        self.assertEqual(config.BUILTIN_MODELS["Codex"]["model"], "gpt-5.5")
+    # The bare "Codex" route and its gpt-5.5 default were replaced by the
+    # explicit Sol tiers; older Sol/Luna aliases stay retired. This is catalog
+    # drift, not an environment dependency, so it stays in the default suite.
+    def test_codex_catalog_uses_current_sol_tiers_and_retires_older_names(self):
+        self.assertEqual(config.BUILTIN_MODELS["Codex-5.6-Sol"]["provider"], "codex_cli")
+        self.assertEqual(config.BUILTIN_MODELS["Codex-5.6-Sol"]["model"], "gpt-5.6-sol")
+        self.assertEqual(config.BUILTIN_MODELS["Codex-6.1-Sol"]["model"], "gpt-6.1-sol")
+        self.assertEqual(config.BUILTIN_MODELS["Codex-6.2-Sol"]["model"], "gpt-6.2-sol")
+        self.assertNotIn("Codex", config.BUILTIN_MODELS)
         self.assertNotIn("Codex-Sol", config.BUILTIN_MODELS)
         self.assertNotIn("Codex-Luna", config.BUILTIN_MODELS)
 

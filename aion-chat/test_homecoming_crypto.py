@@ -153,6 +153,7 @@ class HomecomingCryptoTests(unittest.IsolatedAsyncioTestCase):
             },
             models={
                 "CLI": {"provider": "codex_cli", "model": "gpt-cli"},
+                "AGY": {"provider": "antigravity_cli", "model": "gemini-cli"},
                 "Gemini": {"provider": "gemini", "model": "gemini-cloud"},
             },
             chatroom_config={"connor_model": "CLI", "aion_model": "Gemini"},
@@ -161,6 +162,7 @@ class HomecomingCryptoTests(unittest.IsolatedAsyncioTestCase):
 
         for forbidden in (
             "codex_cli",
+            "antigravity_cli",
             "loopback-secret",
             "lan-secret",
             "tailscale-secret",
@@ -171,10 +173,24 @@ class HomecomingCryptoTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(forbidden, serialized)
 
     def test_route_filter_keeps_cloud_routes_and_typed_services(self):
+        from unittest.mock import patch
+
         from homecoming.crypto import build_portable_routes
 
-        routes = build_portable_routes(
-            settings={
+        secrets = {
+            "gemini_key": "gemini-secret",
+            "gemini_free_key": "gemini-free-secret",
+            "siliconflow_key": "silicon-secret",
+            "sentinel_api_key": "sentinel-secret",
+            "embedding_api_key": "embedding-secret",
+            "custom_model_routes.public-custom.api_key": "custom-secret",
+        }
+        with patch(
+            "homecoming.crypto.get_secret",
+            side_effect=lambda name: secrets.get(name, ""),
+        ):
+            routes = build_portable_routes(
+                settings={
                 "gemini_key": "gemini-secret",
                 "gemini_free_key": "gemini-free-secret",
                 "siliconflow_key": "silicon-secret",
@@ -202,11 +218,6 @@ class HomecomingCryptoTests(unittest.IsolatedAsyncioTestCase):
                     "model": "gemini-cloud",
                     "vision": True,
                 },
-                "Silicon": {
-                    "provider": "siliconflow",
-                    "model": "silicon-cloud",
-                    "vision": False,
-                },
                 "Custom": {
                     "provider": "custom_openai",
                     "model": "vendor/vision",
@@ -224,11 +235,11 @@ class HomecomingCryptoTests(unittest.IsolatedAsyncioTestCase):
                 "tts_connor_voice": "voice-second",
                 "tts_enabled": True,
             },
-        )
+            )
 
         route_ids = {route["route_id"] for route in routes["chat"]}
         self.assertEqual(
-            {"gemini", "siliconflow", "public-custom"}, route_ids
+            {"gemini", "public-custom"}, route_ids
         )
         self.assertEqual(
             {"sentinel", "embedding", "tts"},
@@ -237,6 +248,43 @@ class HomecomingCryptoTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             "voice-second", routes["services"]["tts"]["second_voice"]
         )
+
+    def test_settings_dict_secrets_are_never_used_for_portable_routes(self):
+        from unittest.mock import patch
+
+        from homecoming.crypto import build_portable_routes
+
+        raw = {
+            "gemini_key": "RAW-SETTINGS-GEMINI",
+            "gemini_free_key": "RAW-SETTINGS-FREE",
+            "siliconflow_key": "RAW-SETTINGS-SILICON",
+            "sentinel_api_key": "RAW-SETTINGS-SENTINEL",
+            "embedding_api_key": "RAW-SETTINGS-EMBED",
+            "custom_model_routes": [{
+                "id": "raw-route",
+                "base_url": "https://relay.example/v1",
+                "api_key": "RAW-SETTINGS-ROUTE",
+                "models": [{"key": "Raw Model", "model": "raw-model"}],
+            }],
+        }
+        with patch("homecoming.crypto.get_secret", return_value=""):
+            routes = build_portable_routes(
+                settings=raw,
+                models={
+                    "Gemini": {"provider": "gemini", "model": "gemini-cloud"},
+                    "Custom": {
+                        "provider": "custom_openai",
+                        "model": "raw-model",
+                        "base_url": "https://relay.example/v1",
+                        "route_id": "raw-route",
+                    },
+                },
+                chatroom_config={},
+            )
+
+        self.assertEqual(routes["chat"], [])
+        self.assertEqual(routes["services"], {})
+        self.assertNotIn("RAW-SETTINGS", json.dumps(routes))
 
     def test_envelope_decrypts_only_with_matching_key_and_binding(self):
         from homecoming.crypto import encrypt_route_bundle

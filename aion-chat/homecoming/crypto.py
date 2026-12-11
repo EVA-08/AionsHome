@@ -11,6 +11,8 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from config import get_secret
+
 from .contracts import HOMECOMING_SCHEMA_VERSION, canonical_json_bytes
 
 
@@ -100,8 +102,6 @@ def build_portable_routes(
         provider = str(config.get("provider") or "").strip().lower()
         if not provider or provider.endswith("_cli") or provider in {
             "codex_cli",
-            "gemini_cli",
-            "antigravity_cli",
             "local",
         }:
             continue
@@ -112,29 +112,19 @@ def build_portable_routes(
                 label="Gemini",
                 provider="gemini",
                 base_url="https://generativelanguage.googleapis.com",
-                api_key=str(settings.get("gemini_key") or settings.get("gemini_free_key") or ""),
-                model_key=model_key,
-                model_config=config,
-            )
-        elif provider == "siliconflow":
-            _upsert_chat_route(
-                routes,
-                route_id="siliconflow",
-                label="SiliconFlow",
-                provider="siliconflow",
-                base_url="https://api.siliconflow.cn/v1",
-                api_key=str(settings.get("siliconflow_key") or ""),
+                api_key=get_secret("gemini_key") or get_secret("gemini_free_key"),
                 model_key=model_key,
                 model_config=config,
             )
         elif provider == "custom_openai":
+            route_id = str(config.get("route_id") or model_key)
             _upsert_chat_route(
                 routes,
-                route_id=str(config.get("route_id") or model_key),
+                route_id=route_id,
                 label=str(config.get("route_name") or model_key),
                 provider="custom_openai",
                 base_url=str(config.get("base_url") or ""),
-                api_key=str(config.get("api_key") or ""),
+                api_key=get_secret(f"custom_model_routes.{route_id}.api_key"),
                 model_key=model_key,
                 model_config=config,
             )
@@ -165,17 +155,17 @@ def build_portable_routes(
                 label=str(raw_route.get("name") or f"Cloud route {index}"),
                 provider="custom_openai",
                 base_url=str(raw_route.get("base_url") or ""),
-                api_key=str(raw_route.get("api_key") or ""),
+                api_key=get_secret(f"custom_model_routes.{route_id}.api_key"),
                 model_key=model_key,
                 model_config=config,
             )
 
     services: dict[str, dict] = {}
     sentinel_base = str(settings.get("sentinel_base_url") or "").rstrip("/")
-    sentinel_key = str(settings.get("sentinel_api_key") or "")
+    sentinel_key = get_secret("sentinel_api_key")
     if not sentinel_base:
         sentinel_base = "https://generativelanguage.googleapis.com"
-        sentinel_key = str(settings.get("gemini_free_key") or settings.get("gemini_key") or "")
+        sentinel_key = get_secret("gemini_free_key") or get_secret("gemini_key")
     if sentinel_key and _is_public_https(sentinel_base):
         services["sentinel"] = {
             "provider": "custom_openai" if settings.get("sentinel_base_url") else "gemini",
@@ -185,10 +175,10 @@ def build_portable_routes(
         }
 
     embedding_base = str(settings.get("embedding_base_url") or "").rstrip("/")
-    embedding_key = str(settings.get("embedding_api_key") or "")
+    embedding_key = get_secret("embedding_api_key")
     if not embedding_base:
         embedding_base = "https://generativelanguage.googleapis.com"
-        embedding_key = str(settings.get("gemini_free_key") or settings.get("gemini_key") or "")
+        embedding_key = get_secret("gemini_free_key") or get_secret("gemini_key")
     if embedding_key and _is_public_https(embedding_base):
         services["embedding"] = {
             "provider": "custom_openai" if settings.get("embedding_base_url") else "gemini",
@@ -197,7 +187,7 @@ def build_portable_routes(
             "model": str(settings.get("embedding_model") or "gemini-embedding-001"),
         }
 
-    tts_key = str(settings.get("siliconflow_key") or "")
+    tts_key = get_secret("siliconflow_key")
     if tts_key:
         services["tts"] = {
             "provider": "siliconflow",

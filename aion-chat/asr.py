@@ -11,7 +11,7 @@ import wave
 import httpx
 from websockets.asyncio.client import connect
 
-from config import SETTINGS
+from config import SETTINGS, get_key, get_secret, integration_enabled
 
 OPENAI_URL = 'https://api.siliconflow.cn/v1'
 OPENAI_MODEL = 'FunAudioLLM/SenseVoiceSmall'
@@ -45,10 +45,14 @@ def normalize_asr_settings(settings: dict) -> dict:
 
 
 def get_asr_config() -> dict:
-    config = normalize_asr_settings(SETTINGS)
+    # The flat view intentionally has no key; only get_secret may resolve it.
+    values = {**SETTINGS, 'asr_api_key': get_secret('asr_api_key')}
+    config = normalize_asr_settings(values)
+    if config['asr_provider'] == 'dashscope' and not integration_enabled('dashscope_asr'):
+        raise ValueError('DashScope 语音转写集成未开启')
     if not config['asr_base_url']:
         config.update(asr_base_url=OPENAI_URL, asr_model=OPENAI_MODEL,
-                      asr_api_key=str(SETTINGS.get('siliconflow_key') or '').strip())
+                      asr_api_key=get_key('siliconflow'))
     if not config['asr_api_key']:
         raise ValueError('请先在设置中填写语音转文字 API Key')
     return config

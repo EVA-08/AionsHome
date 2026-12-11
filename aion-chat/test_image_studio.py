@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -25,6 +26,52 @@ import main
 from album import AlbumStore
 from image_studio import ImageStudioStore, StudioJobManager
 from routes import image_studio as studio_routes
+
+
+def image_preset(id="default", model="gpt-image-2.6-flare", name=None,
+                 base_url="https://relay.example.com/v1", api_key="super-secret-api-key"):
+    return {
+        "id": id,
+        "name": name or model,
+        "base_url": base_url,
+        "api_key": api_key,
+        "model": model,
+    }
+
+
+@contextmanager
+def preset_env(presets, *, provider="existing", active_id="default", extra=None):
+    data = {
+        "image_gen_provider": provider,
+        "image_gen_api_presets": [
+            {key: value for key, value in item.items() if key != "api_key"}
+            for item in presets
+        ],
+        "image_gen_active_preset_id": active_id,
+        **(extra or {}),
+    }
+    keys = {
+        f"image_gen_api_presets.{item['id']}.api_key": item.get("api_key", "")
+        for item in presets
+    }
+    with patch.object(image_gen, "SETTINGS", data), patch(
+        "image_gen.get_secret", side_effect=lambda name: keys.get(name, "")
+    ), patch(
+        "image_gen.get_key",
+        side_effect=lambda provider: (
+            str(data.get("gemini_key", ""))
+            if provider in ("gemini", "gemini_free")
+            else ""
+        ),
+    ), patch(
+        "routes.image_studio.get_key",
+        side_effect=lambda provider: (
+            str(data.get("gemini_key", ""))
+            if provider in ("gemini", "gemini_free")
+            else ""
+        ),
+    ):
+        yield data
 
 
 def make_png_bytes(color="coral", size=(24, 18)) -> bytes:
@@ -53,7 +100,7 @@ class ImageStudioTests(unittest.IsolatedAsyncioTestCase):
         self.anchor_file = self.anchors_dir / "aion.png"
         self.anchor_file.write_bytes(make_png_bytes("navy"))
 
-        self.enterContext(patch.dict(image_gen.SETTINGS, {}, clear=True))
+        self.enterContext(patch.object(image_gen, "SETTINGS", {}))
         self.enterContext(patch.object(image_studio, "get_studio_store", return_value=self.studio_store))
         self.enterContext(patch.object(studio_routes, "get_studio_store", return_value=self.studio_store))
         self.enterContext(patch.object(studio_routes, "job_manager", self.jobs))
@@ -74,13 +121,8 @@ class ImageStudioTests(unittest.IsolatedAsyncioTestCase):
 
     def test_page_and_config_mask_keys_and_expose_routes(self):
         with (
-            patch.dict(
-                image_gen.SETTINGS,
-                image_gen_provider="existing",
-                image_gen_base_url="https://relay.example.com/v1",
-                image_gen_api_key="super-secret-api-key",
-                image_gen_model="gpt-image-2.6-flare",
-                gemini_key="gemini-secret-key",
+            preset_env(
+                [image_preset()], extra={"gemini_key": "gemini-secret-key"}
             ),
             patch("routes.image_studio.load_anchors", AsyncMock(return_value=[
                 {"id": "anchor_1", "name": "Aion", "aliases": "阿恩", "image": "/image-anchors/aion.png"},
@@ -126,13 +168,10 @@ class ImageStudioTests(unittest.IsolatedAsyncioTestCase):
             )
 
         with (
-            patch.dict(
-                image_gen.SETTINGS,
-                image_gen_provider="codex",
-                image_gen_base_url="https://relay.example.com/v1",
-                image_gen_api_key="test-key",
-                image_gen_model="gpt-image-2.6-sunburst",
-                gemini_key="gem-key",
+            preset_env(
+                [image_preset(model="gpt-image-2.6-sunburst", api_key="test-key")],
+                provider="codex",
+                extra={"gemini_key": "gem-key"},
             ),
             patch("codex_image_gen.generate_codex_image", AsyncMock(side_effect=fake_codex)) as codex_mock,
             patch("flowai_image_gen.generate_flowai_image", AsyncMock(side_effect=fake_flow)) as flow_mock,
@@ -182,7 +221,8 @@ class ImageStudioTests(unittest.IsolatedAsyncioTestCase):
             return await album.save_generated_image(make_png_bytes("gold"), prompt=prompt, model="gemini-3.1-flash-lite-image")
 
         with (
-            patch.dict(image_gen.SETTINGS, gemini_key="gem-key"),
+            patch.object(image_gen, "SETTINGS", {"gemini_key": "gem-key"}),
+            patch("routes.image_studio.get_key", return_value="gem-key"),
             patch("routes.image_studio.load_anchors", AsyncMock(return_value=[
                 {"id": "anchor_1", "name": "Aion", "aliases": "", "image": "/image-anchors/aion.png"},
             ])),
@@ -257,7 +297,8 @@ class ImageStudioTests(unittest.IsolatedAsyncioTestCase):
             return None
 
         with (
-            patch.dict(image_gen.SETTINGS, gemini_key="gem-key"),
+            patch.object(image_gen, "SETTINGS", {"gemini_key": "gem-key"}),
+            patch("routes.image_studio.get_key", return_value="gem-key"),
             patch("image_gen.generate_image", side_effect=slow_generate),
         ):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://testserver") as client:
@@ -276,26 +317,17 @@ class ImageStudioTests(unittest.IsolatedAsyncioTestCase):
 
     def test_config_exposes_openai_presets_without_leaking_keys(self):
         with (
-            patch.dict(
-                image_gen.SETTINGS,
-                image_gen_provider="existing",
-                image_gen_api_presets=[
-                    {
-                        "id": "mm",
-                        "name": "MiniMax H3",
-                        "base_url": "https://api.minimax.cn/v1",
-                        "api_key": "minimax-super-secret-key",
-                        "model": "MiniMax-H3-Image",
-                    },
-                    {
-                        "id": "gif_p",
-                        "name": "动图线路",
-                        "base_url": "https://relay.example.com/v1",
-                        "api_key": "relay-super-secret-key",
-                        "model": "gpt-image-2.6-sunburst",
-                    },
+            preset_env(
+                [
+                    image_preset(id="mm", model="MiniMax-H3-Image",
+                                 name="MiniMax H3",
+                                 base_url="https://api.minimax.cn/v1",
+                                 api_key="minimax-super-secret-key"),
+                    image_preset(id="gif_p", model="gpt-image-2.6-sunburst",
+                                 name="动图线路",
+                                 api_key="relay-super-secret-key"),
                 ],
-                image_gen_active_preset_id="mm",
+                active_id="mm",
             ),
             patch("routes.image_studio.load_anchors", AsyncMock(return_value=[])),
         ):
@@ -322,26 +354,17 @@ class ImageStudioTests(unittest.IsolatedAsyncioTestCase):
             return await album.save_generated_image(make_gif_bytes(), prompt=prompt, model="gpt-image-2.6-sunburst")
 
         with (
-            patch.dict(
-                image_gen.SETTINGS,
-                image_gen_provider="existing",
-                image_gen_api_presets=[
-                    {
-                        "id": "mm",
-                        "name": "MiniMax H3",
-                        "base_url": "https://api.minimax.cn/v1",
-                        "api_key": "mm-key",
-                        "model": "MiniMax-H3-Image",
-                    },
-                    {
-                        "id": "gif_p",
-                        "name": "动图线路",
-                        "base_url": "https://relay.example.com/v1",
-                        "api_key": "gif-key",
-                        "model": "gpt-image-2.6-sunburst",
-                    },
+            preset_env(
+                [
+                    image_preset(id="mm", model="MiniMax-H3-Image",
+                                 name="MiniMax H3",
+                                 base_url="https://api.minimax.cn/v1",
+                                 api_key="mm-key"),
+                    image_preset(id="gif_p", model="gpt-image-2.6-sunburst",
+                                 name="动图线路",
+                                 api_key="gif-key"),
                 ],
-                image_gen_active_preset_id="mm",
+                active_id="mm",
             ),
             patch("routes.image_studio.load_anchors", AsyncMock(return_value=[])),
             patch("image_gen.generate_image", side_effect=fake_generate),

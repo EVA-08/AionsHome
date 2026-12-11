@@ -5,7 +5,7 @@ from typing import Optional
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 
-from config import DEFAULT_MODEL, SETTINGS
+from config import DEFAULT_MODEL, get_secret
 from database import get_db
 from routes.files import export_conversation
 from wechat_bridge import build_wechat_user_content, get_recorded_wechat_route
@@ -51,7 +51,7 @@ def _resolve_route(body: WeChatInbound) -> tuple[str, str]:
 
 
 def _check_inbound_token(authorization: str | None) -> None:
-    expected = str(SETTINGS.get("wechat_bridge_inbound_token") or "").strip()
+    expected = str(get_secret("wechat_bridge_inbound_token") or "").strip()
     if not expected:
         return
     supplied = (authorization or "").strip()

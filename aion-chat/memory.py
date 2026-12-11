@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 
 import aiosqlite, httpx
 
-from config import get_key, get_sentinel_config, get_embedding_config, load_worldbook, load_digest_anchor, save_digest_anchor, DEFAULT_MODEL
+from config import get_embedding_config, load_worldbook, load_digest_anchor, save_digest_anchor, DEFAULT_MODEL, GEMINI_SAFETY_SETTINGS, openai_compatible_url
 from database import get_db
 from model_json import extract_json_object
 from ws import manager
@@ -236,7 +236,7 @@ async def get_embedding(text: str, *, timeout: float | None = None) -> list[floa
         return None
     if ecfg["use_openai"]:
         # OpenAI 兼容格式（硅基流动等）
-        url = f"{ecfg['base_url']}/v1/embeddings"
+        url = openai_compatible_url(ecfg["base_url"], "/embeddings")
         headers = {"Authorization": f"Bearer {ecfg['api_key']}", "Content-Type": "application/json"}
         body = {"model": ecfg["model"], "input": text}
         try:
@@ -575,7 +575,7 @@ async def _call_sentinel_text(scfg: dict, prompt: str, timeout: int = 60) -> str
             timeout=timeout,
         )
     if scfg.get("use_openai"):
-        url = f"{scfg['base_url']}/v1/chat/completions"
+        url = openai_compatible_url(scfg["base_url"])
         headers = {"Authorization": f"Bearer {scfg['api_key']}", "Content-Type": "application/json"}
         payload = {
             "model": scfg["model"],
@@ -594,12 +594,7 @@ async def _call_sentinel_text(scfg: dict, prompt: str, timeout: int = 60) -> str
         model = scfg["model"]
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={scfg['api_key']}"
         contents = [{"role": "user", "parts": [{"text": prompt}]}]
-        safety_settings = [
-            {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"},
-            {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"},
-            {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE"},
-            {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"},
-        ]
+        safety_settings = GEMINI_SAFETY_SETTINGS
         async with httpx.AsyncClient(timeout=timeout) as client:
             resp = await client.post(url, json={"contents": contents, "safetySettings": safety_settings})
             resp.raise_for_status()
@@ -620,7 +615,7 @@ async def _call_sentinel_vision(scfg: dict, prompt: str, img_b64: str, mime_type
             timeout=timeout,
         )
     if scfg.get("use_openai"):
-        url = f"{scfg['base_url']}/v1/chat/completions"
+        url = openai_compatible_url(scfg["base_url"])
         headers = {"Authorization": f"Bearer {scfg['api_key']}", "Content-Type": "application/json"}
         payload = {
             "model": scfg["model"],
@@ -645,12 +640,7 @@ async def _call_sentinel_vision(scfg: dict, prompt: str, img_b64: str, mime_type
             {"text": prompt},
             {"inline_data": {"mime_type": mime_type, "data": img_b64}}
         ]}]
-        safety_settings = [
-            {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"},
-            {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"},
-            {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE"},
-            {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"},
-        ]
+        safety_settings = GEMINI_SAFETY_SETTINGS
         async with httpx.AsyncClient(timeout=timeout) as client:
             resp = await client.post(url, json={"contents": contents, "safetySettings": safety_settings})
             resp.raise_for_status()

@@ -13,7 +13,7 @@ from pathlib import Path
 import httpx
 import weakref
 
-from config import SETTINGS, get_key, TTS_CACHE_DIR, TTS_CACHE_MAX_BYTES
+from config import SETTINGS, get_key, integration_enabled, TTS_CACHE_DIR, TTS_CACHE_MAX_BYTES
 from expressive_voice_markup import VOICE_SPAN, strip_voice_blocks
 from chat_web_cards import strip_drawings
 from link_preview import strip_urls_for_message
@@ -279,6 +279,9 @@ async def _request_tts_audio(text: str, voice: str, *, seq: int | None = None) -
     if not text:
         return None
     if voice.startswith("elevenlabs:"):
+        if not integration_enabled("elevenlabs"):
+            log.warning("TTS: ElevenLabs 集成未开启，跳过合成 seq=%s", seq)
+            return None
         from elevenlabs_tts import request_audio
         return await request_audio(text, voice[len("elevenlabs:"):])
     if voice.startswith("edge:"):
@@ -315,6 +318,9 @@ async def _request_tts_audio(text: str, voice: str, *, seq: int | None = None) -
 
 async def _request_minimax_tts_audio(text: str, voice_id: str, *, seq: int | None = None) -> bytes | None:
     """Synthesize one MP3 segment through the independent MiniMax pipeline."""
+    if not integration_enabled("minimax_tts"):
+        log.warning("TTS: MiniMax 集成未开启，跳过合成 seq=%s", seq)
+        return None
     key = get_key("minimax")
     if not key:
         log.warning("TTS: 无 MiniMax 订阅 Key，跳过合成 seq=%s", seq)

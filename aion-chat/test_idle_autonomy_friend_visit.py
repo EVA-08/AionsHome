@@ -9,10 +9,19 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import pytest
+
 import autonomy
+import config
 from lounge_friends import LoungeFriend, LoungeFriendStore
 from lounge_visit import LoungeVisitResult
 from lounge_visit_status import VisitStatusHandle
+
+
+@pytest.fixture(autouse=True)
+def _enable_lounge_mcp(monkeypatch):
+    """These tests focus on visit orchestration, not the integration switch."""
+    monkeypatch.setattr(config, "integration_enabled", lambda _name: True)
 
 
 def test_activity_timeline_builds_safe_autonomous_visit_cards():
@@ -38,6 +47,10 @@ global.escHtml = value => String(value ?? '');
 global.showToast = () => {};
 global.requestAnimationFrame = callback => callback();
 global.setTimeout = () => 0;
+// activity-logs.html installs a top-level repeating timer; without a stub it keeps
+// Node's event loop alive forever and the subprocess never exits.
+global.setInterval = () => 0;
+global.clearInterval = () => {};
 vm.runInThisContext(blocks.at(-1));
 const items = autonomousVisitTimelineItems(
   {

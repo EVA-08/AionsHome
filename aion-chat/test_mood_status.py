@@ -1,4 +1,5 @@
 import asyncio
+import json
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -13,18 +14,14 @@ from routes.mood_status import router as mood_status_router
 
 
 @pytest.fixture
-def isolated_mood_env(tmp_path: Path, monkeypatch):
-    db_file = tmp_path / "mood_test.db"
+def isolated_mood_env(isolated_data_dir, monkeypatch):
+    db_file = Path(isolated_data_dir) / "mood_test.db"
     monkeypatch.setattr(config, "DB_PATH", db_file)
     monkeypatch.setattr(user_mood_status, "DB_PATH", db_file)
-    fake_settings = {}
-    monkeypatch.setattr(user_mood_status, "SETTINGS", fake_settings)
-    monkeypatch.setattr(user_mood_status, "save_settings", lambda data: fake_settings.update(data))
-    return db_file, fake_settings
+    return db_file
 
 
-def test_mood_status_lifecycle_duration_and_history_cap(isolated_mood_env):
-    _, fake_settings = isolated_mood_env
+def test_mood_status_lifecycle_duration_and_history_cap(isolated_mood_env, isolated_data_dir):
     base_ts = 1_700_000_000.0
 
     # Emoji-only status is allowed and updates default duration.
@@ -41,7 +38,11 @@ def test_mood_status_lifecycle_duration_and_history_cap(isolated_mood_env):
     assert snap["active"]["emoji"] == "🌧️"
     assert snap["active"]["duration_hours"] == 6.0
     assert snap["default_duration_hours"] == 6.0
-    assert fake_settings[user_mood_status.DEFAULT_HOURS_SETTING_KEY] == 6.0
+    assert config.SETTINGS.get(user_mood_status.DEFAULT_HOURS_SETTING_KEY) == 6.0
+    stored = json.loads(
+        (Path(isolated_data_dir) / "config.json").read_text(encoding="utf-8")
+    )
+    assert stored["core"]["mood_status_default_hours"] == 6.0
 
     # Expired status automatically vanishes.
     expired_snap = asyncio.run(user_mood_status.get_mood_status_snapshot(now=base_ts + 6 * 3600 + 1))

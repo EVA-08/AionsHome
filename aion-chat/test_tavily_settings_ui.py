@@ -11,8 +11,15 @@ class TavilySettingsUiTests(unittest.TestCase):
 
         self.assertIn('id="tavilyApiKeyInput"', html)
         self.assertIn("Tavily API Key", html)
-        self.assertIn("s.tavily_api_key", html)
-        self.assertIn('tavily_api_key: $("tavilyApiKeyInput").value.trim()', html)
+        # The key is tracked as a dirty secret and only submitted when edited.
+        self.assertIn('tavilyApiKeyInput: "tavily_api_key"', html)
+        self.assertIn("markSecretDirty('tavilyApiKeyInput')", html)
+        # Saved keys arrive masked and are shown as a placeholder hint.
+        self.assertIn(
+            'setSecretInputState("tavilyApiKeyInput", s.tavily_api_key_masked)', html
+        )
+        self.assertNotIn('tavily_api_key: $("tavilyApiKeyInput").value.trim()', html)
+        self.assertNotIn('$("tavilyApiKeyInput").value = s.tavily_api_key', html)
 
     def test_personal_data_cleanup_mentions_tavily_key(self):
         cleanup_bat = (ROOT.parent / "清理个人数据.bat").read_text(encoding="utf-8")

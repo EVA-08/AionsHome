@@ -7,12 +7,16 @@ from unittest.mock import AsyncMock
 
 
 @pytest.fixture
-def isolated(monkeypatch):
-    monkeypatch.setitem(capabilities.SETTINGS, 'toy_profile', 'svakom')
+def isolated(isolated_data_dir, monkeypatch):
+    import config
+
+    config.update_config({
+        'toy_profile': 'svakom',
+        capabilities.CAPABILITY_SETTINGS_KEY: {
+            item.key: False for item in capabilities.CAPABILITY_DEFS
+        },
+    })
     monkeypatch.setattr(svakom_ai, '_reports', {}, raising=False)
-    monkeypatch.setitem(capabilities.SETTINGS, capabilities.CAPABILITY_SETTINGS_KEY,
-                        {item.key: False for item in capabilities.CAPABILITY_DEFS})
-    monkeypatch.setattr(capabilities, 'save_settings', lambda settings: None)
     monkeypatch.setattr(context_builder, 'get_device_context_for_prompt', lambda: '')
     return monkeypatch
 
@@ -133,7 +137,7 @@ def test_real_private_and_group_prompt_assembly(isolated):
         isolated.setattr(svakom_ai.manager, 'broadcast', AsyncMock(side_effect=sent.append))
         capabilities.set_capability_enabled('svakom', True)
         history = []
-        await chat._insert_private_ability_block(history, 0, 0, user_name='测试用户', model_key='test', whisper_mode=False)
+        await chat._insert_private_ability_block(history, 0, 0, user_name='测试用户', ai_name='测试AI', model_key='test', whisper_mode=False)
         assert '[SVAKOM:LOOP:' in str(history)
         # The response worker inherits the prompt builder's request permission.
         await asyncio.create_task(svakom_ai.process_commands('[SVAKOM:STOP]', 'private'))

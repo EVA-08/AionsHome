@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-import os
 import re
 from typing import Any
 
 import httpx
 
-from config import SETTINGS
+import config
 from expressive_voice_markup import LEGACY_OPEN, OPEN, VOICE_SPAN
 
 
@@ -32,11 +31,16 @@ class TavilyError(RuntimeError):
 
 
 def tavily_api_key() -> str:
-    return (SETTINGS.get("tavily_api_key") or os.environ.get("TAVILY_API_KEY") or "").strip()
+    """Resolve the Tavily key through the shared secret accessor.
+
+    ``TAVILY_API_KEY`` is part of the store's environment allowlist, so this
+    deliberately has no separate env fallback of its own.
+    """
+    return config.get_secret("tavily_api_key").strip()
 
 
 def is_web_search_available() -> bool:
-    return bool(tavily_api_key())
+    return config.integration_enabled("tavily", default=True) and bool(tavily_api_key())
 
 
 def clean_web_command_text(text: str) -> str:

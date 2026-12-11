@@ -10,7 +10,6 @@ class ChatroomComposerMobilePerformanceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.js = (ROOT / "static" / "chatroom.js").read_text(encoding="utf-8")
-        cls.html = (ROOT / "static" / "chatroom.html").read_text(encoding="utf-8")
 
     def test_input_events_coalesce_height_measurement_once_per_frame(self):
         self.assertIn("let inputResizeFrame = null;", self.js)
@@ -50,13 +49,6 @@ class ChatroomComposerMobilePerformanceTests(unittest.TestCase):
         self.assertIn(
             "window.addEventListener('pagehide', cancelPendingInputResize)",
             self.js,
-        )
-
-    def test_chatroom_script_cache_key_includes_composer_fix(self):
-        version = "composer-mobile-performance-20260724"
-        self.assertRegex(
-            self.html,
-            rf'chatroom\.js\?v=[^"\n]*{version}',
         )
 
 

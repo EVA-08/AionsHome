@@ -20,24 +20,148 @@ import link_preview
 import xhs_lite
 
 
-class XhsReadFailureTests(unittest.IsolatedAsyncioTestCase):
+_STORE_PATH_NAMES = ("DATA_DIR", "SETTINGS_PATH", "CONFIG_PATH", "SECRETS_PATH", "XHS_LITE_RUNTIME_PATH")
+
+
+def _isolate_store(root: Path) -> dict:
+    """Point the config facade at a per-test root (xhs config now lives there)."""
+    import config as app_config
+
+    originals = {name: getattr(app_config, name) for name in _STORE_PATH_NAMES}
+    app_config.DATA_DIR = root
+    app_config.SETTINGS_PATH = root / "settings.json"
+    app_config.CONFIG_PATH = root / "config.json"
+    app_config.SECRETS_PATH = root / "secrets.json"
+    app_config.XHS_LITE_RUNTIME_PATH = root / "xhs_lite_runtime.json"
+    app_config.reload_settings()
+    return originals
+
+
+def _restore_store(originals: dict) -> None:
+    import config as app_config
+
+    for name, value in originals.items():
+        setattr(app_config, name, value)
+    app_config.reload_settings()
+
+
+class XhsConfigStoreTests(unittest.IsolatedAsyncioTestCase):
+    """Config/secrets/runtime split for Xiaohongshu (#43), fully offline."""
+
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self._root = Path(self._tmp.name)
-        xhs_lite._LAST_XHS_REQUEST_AT = 0.0
         self._patches = [
-            patch.object(xhs_lite, "CONFIG_PATH", self._root / "xhs_lite_config.json"),
+            patch.object(xhs_lite, "RUNTIME_STATE_PATH", self._root / "xhs_lite_runtime.json"),
             patch.object(xhs_lite, "LOG_PATH", self._root / "xhs_lite_runs.jsonl"),
             patch.object(xhs_lite, "MENTIONS_STATE_PATH", self._root / "xhs_lite_mentions_state.json"),
             patch.object(xhs_lite, "ROAM_STATE_PATH", self._root / "xhs_lite_roam_state.json"),
             patch.object(xhs_lite, "NOTE_CACHE_PATH", self._root / "xhs_lite_note_cache.json"),
         ]
+        self._store_originals = _isolate_store(self._root)
         for p in self._patches:
             p.start()
 
     def tearDown(self):
         for p in reversed(self._patches):
             p.stop()
+        _restore_store(self._store_originals)
+        self._tmp.cleanup()
+
+    def test_config_secrets_and_runtime_are_split(self):
+        xhs_lite.save_config({
+            "enabled": True,
+            "auto_enabled": True,
+            "allow_write_comments": True,
+            "read_delay_min_seconds": 3.0,
+            "cookie": "a1=secret_cookie",
+            "target_user_id": "user-1",
+            "target_nickname": "nick",
+            "target_xsec_token": "XSEC-SECRET-0123456789",
+            "logged_in_user_id": "self-1",
+            "logged_in_nickname": "me",
+        })
+
+        config_raw = json.loads((self._root / "config.json").read_text(encoding="utf-8"))
+        secrets_raw = json.loads((self._root / "secrets.json").read_text(encoding="utf-8"))
+        runtime_raw = json.loads(xhs_lite.RUNTIME_STATE_PATH.read_text(encoding="utf-8"))
+        config_text = json.dumps(config_raw, ensure_ascii=False)
+        runtime_text = json.dumps(runtime_raw, ensure_ascii=False)
+
+        xhs = config_raw["integrations"]["xhs"]
+        assert xhs["enabled"] is True
+        assert xhs["auto_enabled"] is True
+        assert xhs["allow_write_comments"] is True
+        assert xhs["read_delay_min_seconds"] == 3.0
+        assert xhs["targets"] == [{"user_id": "user-1", "nickname": "nick"}]
+        assert "cookie" not in config_text
+        assert "XSEC-SECRET-0123456789" not in config_text
+        assert secrets_raw["secrets"]["integrations.xhs.cookie"] == "a1=secret_cookie"
+        assert (
+            secrets_raw["secrets"]["integrations.xhs.target_xsec_token"]
+            == "XSEC-SECRET-0123456789"
+        )
+        # Runtime account state stays in its own file; config knobs do not.
+        assert runtime_raw["logged_in_user_id"] == "self-1"
+        assert runtime_raw["logged_in_nickname"] == "me"
+        assert "enabled" not in runtime_text
+        assert "cookie" not in runtime_text
+
+        # Loading merges the store, secrets and runtime state again.
+        loaded = xhs_lite.load_config()
+        assert loaded["enabled"] is True
+        assert loaded["cookie"] == "a1=secret_cookie"
+        assert loaded["target_user_id"] == "user-1"
+        assert loaded["target_xsec_token"] == "XSEC-SECRET-0123456789"
+        assert loaded["logged_in_user_id"] == "self-1"
+
+    async def test_missing_cookie_and_disabled_switch_block_auto_and_worker(self):
+        assert xhs_lite.is_ready_for_auto("aion") is False
+        with self.assertRaisesRegex(RuntimeError, "未配置小红书 cookie"):
+            await xhs_lite._call_worker("check-login", {}, kind="read")
+
+        xhs_lite.save_config({"enabled": True, "auto_enabled": True, "cookie": "a1=offline"})
+        assert xhs_lite.is_ready_for_auto("aion") is True
+        xhs_lite.save_config({"enabled": False})
+        assert xhs_lite.is_ready_for_auto("aion") is False
+
+    def test_public_config_never_returns_raw_secrets(self):
+        xhs_lite.save_config({
+            "cookie": "a1=secret_cookie",
+            "target_xsec_token": "XSEC-SECRET-0123456789",
+        })
+        public = xhs_lite.public_config()
+        serialized = json.dumps(public, ensure_ascii=False)
+
+        assert "cookie" not in public
+        assert "target_xsec_token" not in public
+        assert public["cookie_configured"] is True
+        assert public["target_xsec_token_configured"] is True
+        assert "XSEC-SECRET-0123456789" not in serialized
+        assert "a1=secret_cookie" not in serialized
+        assert public["target_xsec_token_masked"] == "XSEC" + "*" * 14 + "6789"
+
+
+class XhsReadFailureTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self._root = Path(self._tmp.name)
+        xhs_lite._LAST_XHS_REQUEST_AT = 0.0
+        self._patches = [
+            patch.object(xhs_lite, "RUNTIME_STATE_PATH", self._root / "xhs_lite_runtime.json"),
+            patch.object(xhs_lite, "LOG_PATH", self._root / "xhs_lite_runs.jsonl"),
+            patch.object(xhs_lite, "MENTIONS_STATE_PATH", self._root / "xhs_lite_mentions_state.json"),
+            patch.object(xhs_lite, "ROAM_STATE_PATH", self._root / "xhs_lite_roam_state.json"),
+            patch.object(xhs_lite, "NOTE_CACHE_PATH", self._root / "xhs_lite_note_cache.json"),
+        ]
+        self._store_originals = _isolate_store(Path(self._tmp.name))
+        for p in self._patches:
+            p.start()
+
+    def tearDown(self):
+        for p in reversed(self._patches):
+            p.stop()
+        _restore_store(self._store_originals)
         self._tmp.cleanup()
 
     async def worker_result(self, endpoint, data):
@@ -145,18 +269,20 @@ class XhsAntiRiskPacingTests(unittest.IsolatedAsyncioTestCase):
         self._root = Path(self._tmp.name)
         xhs_lite._LAST_XHS_REQUEST_AT = 0.0
         self._patches = [
-            patch.object(xhs_lite, "CONFIG_PATH", self._root / "xhs_lite_config.json"),
+            patch.object(xhs_lite, "RUNTIME_STATE_PATH", self._root / "xhs_lite_runtime.json"),
             patch.object(xhs_lite, "LOG_PATH", self._root / "xhs_lite_runs.jsonl"),
             patch.object(xhs_lite, "MENTIONS_STATE_PATH", self._root / "xhs_lite_mentions_state.json"),
             patch.object(xhs_lite, "ROAM_STATE_PATH", self._root / "xhs_lite_roam_state.json"),
             patch.object(xhs_lite, "NOTE_CACHE_PATH", self._root / "xhs_lite_note_cache.json"),
         ]
+        self._store_originals = _isolate_store(Path(self._tmp.name))
         for p in self._patches:
             p.start()
 
     def tearDown(self):
         for p in reversed(self._patches):
             p.stop()
+        _restore_store(self._store_originals)
         self._tmp.cleanup()
 
     async def test_read_and_write_calls_always_apply_randomized_delays(self):
@@ -220,19 +346,21 @@ class XhsMentionFlowTests(unittest.IsolatedAsyncioTestCase):
         root = Path(self._tmp.name)
         xhs_lite._LAST_XHS_REQUEST_AT = 0.0
         self._patches = [
-            patch.object(xhs_lite, "CONFIG_PATH", root / "xhs_lite_config.json"),
+            patch.object(xhs_lite, "RUNTIME_STATE_PATH", root / "xhs_lite_runtime.json"),
             patch.object(xhs_lite, "LOG_PATH", root / "xhs_lite_runs.jsonl"),
             patch.object(xhs_lite, "MENTIONS_STATE_PATH", root / "xhs_lite_mentions_state.json"),
             patch.object(xhs_lite, "ROAM_STATE_PATH", root / "xhs_lite_roam_state.json"),
             patch.object(xhs_lite, "NOTE_CACHE_PATH", root / "xhs_lite_note_cache.json"),
             patch.object(xhs_lite, "actor_label", side_effect=lambda a: "Aion" if a == "aion" else "Connor"),
         ]
+        self._store_originals = _isolate_store(Path(self._tmp.name))
         for p in self._patches:
             p.start()
 
     def tearDown(self):
         for p in reversed(self._patches):
             p.stop()
+        _restore_store(self._store_originals)
         self._tmp.cleanup()
 
     def test_save_config_clears_resolved_id_only_when_target_changes(self):
@@ -621,7 +749,7 @@ class XhsImageAttachmentTests(unittest.IsolatedAsyncioTestCase):
         self._uploads.mkdir(parents=True, exist_ok=True)
         xhs_lite._LAST_XHS_REQUEST_AT = 0.0
         self._patches = [
-            patch.object(xhs_lite, "CONFIG_PATH", self._root / "xhs_lite_config.json"),
+            patch.object(xhs_lite, "RUNTIME_STATE_PATH", self._root / "xhs_lite_runtime.json"),
             patch.object(xhs_lite, "LOG_PATH", self._root / "xhs_lite_runs.jsonl"),
             patch.object(xhs_lite, "MENTIONS_STATE_PATH", self._root / "xhs_lite_mentions_state.json"),
             patch.object(xhs_lite, "ROAM_STATE_PATH", self._root / "xhs_lite_roam_state.json"),
@@ -631,12 +759,14 @@ class XhsImageAttachmentTests(unittest.IsolatedAsyncioTestCase):
             patch.object(ai_providers, "UPLOADS_DIR", self._uploads),
             patch.object(xhs_lite, "actor_label", side_effect=lambda a: "Aion" if a == "aion" else "Connor"),
         ]
+        self._store_originals = _isolate_store(Path(self._tmp.name))
         for p in self._patches:
             p.start()
 
     def tearDown(self):
         for p in reversed(self._patches):
             p.stop()
+        _restore_store(self._store_originals)
         self._tmp.cleanup()
 
     @staticmethod
@@ -815,7 +945,7 @@ class XhsUpgradedFlowTests(unittest.IsolatedAsyncioTestCase):
         self._uploads.mkdir(parents=True, exist_ok=True)
         xhs_lite._LAST_XHS_REQUEST_AT = 0.0
         self._patches = [
-            patch.object(xhs_lite, "CONFIG_PATH", self._root / "xhs_lite_config.json"),
+            patch.object(xhs_lite, "RUNTIME_STATE_PATH", self._root / "xhs_lite_runtime.json"),
             patch.object(xhs_lite, "LOG_PATH", self._root / "xhs_lite_runs.jsonl"),
             patch.object(xhs_lite, "MENTIONS_STATE_PATH", self._root / "xhs_lite_mentions_state.json"),
             patch.object(xhs_lite, "ROAM_STATE_PATH", self._root / "xhs_lite_roam_state.json"),
@@ -825,12 +955,14 @@ class XhsUpgradedFlowTests(unittest.IsolatedAsyncioTestCase):
             patch.object(ai_providers, "UPLOADS_DIR", self._uploads),
             patch.object(xhs_lite, "actor_label", side_effect=lambda a: "Aion" if a == "aion" else "Connor"),
         ]
+        self._store_originals = _isolate_store(Path(self._tmp.name))
         for p in self._patches:
             p.start()
 
     def tearDown(self):
         for p in reversed(self._patches):
             p.stop()
+        _restore_store(self._store_originals)
         self._tmp.cleanup()
 
     async def test_profile_roam_uses_resolved_id_reads_worker_comments_and_respects_write_limit(self):

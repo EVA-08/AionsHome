@@ -85,7 +85,7 @@ class ScheduleStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
     async def test_monitor_selfie_is_dispatched_once_and_hidden_from_history_and_voice(self):
         from routes import chatroom
         raw = '一起遛狗。\n[SELFIE: characters=anchor_legacy,朋友 | On a walk.]'
-        with patch.dict('capabilities.SETTINGS', {'image_gen_enabled': True}), \
+        with patch('capabilities.SETTINGS', {'image_gen_enabled': True}), \
                 patch.object(chatroom, '_chatroom_image_gen', new=AsyncMock()) as draw:
             visible = await _process_background_reply_commands(raw, target={'type':'chatroom', 'room_id':'room'},
                 conv_id=None, sender='connor', ai_msg_id='msg')

@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from config import SETTINGS, get_key, PUBLIC_DIR
+from config import SETTINGS, get_key, get_secret, PUBLIC_DIR, GEMINI_SAFETY_SETTINGS
 from album import save_generated_image
 from system_logs import logged_ai_call
 
@@ -68,7 +68,9 @@ def validate_image_gen_base_url(base_url: str) -> str:
     return url
 
 
-def normalize_image_gen_presets(raw_presets, *, strict: bool = False) -> list[dict]:
+def normalize_image_gen_presets(
+    raw_presets, *, strict: bool = False, require_key: bool = True
+) -> list[dict]:
     if not isinstance(raw_presets, list):
         if strict:
             raise ValueError("自定义生图线路格式不正确")
@@ -87,7 +89,7 @@ def normalize_image_gen_presets(raw_presets, *, strict: bool = False) -> list[di
         model = str(item.get("model") or "").strip()
         if not any((name, base_url, api_key, model)):
             continue
-        if not all((base_url, api_key, model)):
+        if not base_url or not model or (require_key and not api_key):
             if strict:
                 raise ValueError(f"第 {idx} 条生图线路请完整填写 API 地址、Key 和模型名")
             continue
@@ -115,30 +117,26 @@ def normalize_image_gen_presets(raw_presets, *, strict: bool = False) -> list[di
 
 
 def get_image_gen_presets(settings: dict | None = None) -> list[dict]:
+    """Return image presets with API keys resolved from the secret store.
+
+    Presets do not carry secrets in ``config.json``; the ``api_key`` member of
+    any flat/nested snapshot is therefore never trusted. Keys are resolved by
+    stable preset id through :func:`config.get_secret`.
+    """
     cfg = SETTINGS if settings is None else settings
-    if "image_gen_api_presets" in cfg:
-        return normalize_image_gen_presets(cfg.get("image_gen_api_presets"), strict=False)
-    base_url = str(cfg.get("image_gen_base_url") or "").strip()
-    api_key = str(cfg.get("image_gen_api_key") or "").strip()
-    model = str(cfg.get("image_gen_model") or "").strip()
-    if base_url and api_key and model:
-        try:
-            base_url = validate_image_gen_base_url(base_url)
-        except ValueError:
-            return []
-        return [{
-            "id": "default",
-            "name": model,
-            "base_url": base_url,
-            "api_key": api_key,
-            "model": model,
-        }]
-    return []
+    raw = cfg.get("image_gen_api_presets")
+    presets = normalize_image_gen_presets(raw, strict=False, require_key=False)
+    for preset in presets:
+        preset["api_key"] = get_secret(
+            f"image_gen_api_presets.{preset['id']}.api_key"
+        )
+    return presets
 
 
 def resolve_openai_image_preset(preset_id: str | None = None, settings: dict | None = None) -> dict | None:
     cfg = SETTINGS if settings is None else settings
-    presets = get_image_gen_presets(cfg)
+    # A preset without a resolved secret is not usable for a request.
+    presets = [p for p in get_image_gen_presets(cfg) if p.get("api_key")]
     requested = str(preset_id or "").strip()
     if requested:
         for preset in presets:
@@ -408,7 +406,7 @@ def route_model_label(provider: str | None = None, flow_model: str | None = None
             preset = None
         if preset:
             return preset['model']
-        return (SETTINGS.get('image_gen_model') or '').strip() or 'openai-image'
+        return 'openai-image'
     if provider == 'gemini':
         return IMAGE_GEN_MODEL
     current = SETTINGS.get('image_gen_provider')
@@ -419,7 +417,7 @@ def route_model_label(provider: str | None = None, flow_model: str | None = None
     if current == 'gemini':
         return IMAGE_GEN_MODEL
     preset = resolve_openai_image_preset()
-    return preset['model'] if preset else ((SETTINGS.get('image_gen_model') or '').strip() or IMAGE_GEN_MODEL)
+    return preset['model'] if preset else IMAGE_GEN_MODEL
 
 
 def image_model_label():
@@ -572,29 +570,18 @@ async def generate_image(prompt: str, is_selfie: bool = False, source_identity: 
             options['references'] = references
         if output_format:
             options['output_format'] = output_format
-        if "image_gen_api_presets" in SETTINGS:
-            try:
-                preset = resolve_openai_image_preset(openai_preset_id)
-            except ValueError:
-                if raise_errors:
-                    raise
-                return None
-            if preset is not None:
-                return await _generate_openai_image(
-                    prompt, is_selfie, source_identity,
-                    preset["base_url"], preset["api_key"], preset["model"],
-                    **options,
-                )
-        else:
-            custom = [(SETTINGS.get(key) or "").strip() for key in
-                      ("image_gen_base_url", "image_gen_api_key", "image_gen_model")]
-            if any(custom):
-                if not all(custom):
-                    if raise_errors:
-                        raise ValueError("请在设置里补全生图 API 地址、Key 和模型名")
-                    print("[image_gen] 请完整填写生图 API 地址、Key 和模型名，或全部清空以使用 Gemini")
-                    return None
-                return await _generate_openai_image(prompt, is_selfie, source_identity, *custom, **options)
+        try:
+            preset = resolve_openai_image_preset(openai_preset_id)
+        except ValueError:
+            if raise_errors:
+                raise
+            return None
+        if preset is not None:
+            return await _generate_openai_image(
+                prompt, is_selfie, source_identity,
+                preset["base_url"], preset["api_key"], preset["model"],
+                **options,
+            )
 
     api_key = get_key("gemini")
     if not api_key:
@@ -635,12 +622,7 @@ async def generate_image(prompt: str, is_selfie: bool = False, source_identity: 
         "generationConfig": {
             "responseModalities": ["IMAGE", "TEXT"],
         },
-        "safetySettings": [
-            {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"},
-            {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"},
-            {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE"},
-            {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"},
-        ]
+        "safetySettings": GEMINI_SAFETY_SETTINGS,
     }
 
     try:

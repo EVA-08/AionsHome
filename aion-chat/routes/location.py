@@ -12,9 +12,10 @@ from location import (
     load_location_status, save_location_status,
     process_heartbeat,
     amap_poi_search, format_nearby_pois_for_prompt,
-    is_location_quiet_hours, load_amap_usage,
+    is_location_quiet_hours, load_amap_usage, get_amap_key,
 )
 from ws import manager
+from settings_serialization import mask_secret
 
 router = APIRouter()
 
@@ -141,7 +142,7 @@ class PoiSearchBody(BaseModel):
 async def poi_search(body: PoiSearchBody):
     """手动触发 POI 搜索（刷新某个类型）"""
     cfg = load_location_config()
-    amap_key = cfg.get("amap_key", "")
+    amap_key = get_amap_key()
     if not amap_key:
         return {"ok": False, "error": "高德 API Key 未配置"}
 
@@ -195,11 +196,9 @@ class LocationConfigUpdate(BaseModel):
 @router.get("/api/location/config")
 async def get_location_config():
     cfg = load_location_config()
-    # 脱敏 Key
-    masked_key = ""
-    k = cfg.get("amap_key", "")
-    if k and len(k) >= 8:
-        masked_key = k[:4] + "*" * (len(k) - 8) + k[-4:]
+    # 脱敏 Key（密钥只从 secrets.json 读取，绝不回显原文）
+    k = get_amap_key()
+    masked_key = mask_secret(k)
     return {
         **cfg,
         "amap_key": "",
@@ -211,30 +210,30 @@ async def get_location_config():
 
 @router.put("/api/location/config")
 async def update_location_config(body: LocationConfigUpdate):
-    cfg = load_location_config()
+    updates: dict = {}
     if body.amap_key is not None:
-        cfg["amap_key"] = body.amap_key
+        updates["amap_key"] = body.amap_key
     if body.home_lng is not None:
-        cfg["home_lng"] = body.home_lng
+        updates["home_lng"] = body.home_lng
     if body.home_lat is not None:
-        cfg["home_lat"] = body.home_lat
+        updates["home_lat"] = body.home_lat
     if body.home_threshold is not None:
-        cfg["home_threshold"] = max(50, body.home_threshold)
+        updates["home_threshold"] = max(50, body.home_threshold)
     if body.heartbeat_outdoor_min is not None:
-        cfg["heartbeat_outdoor_min"] = max(1, body.heartbeat_outdoor_min)
+        updates["heartbeat_outdoor_min"] = max(1, body.heartbeat_outdoor_min)
     if body.heartbeat_home_min is not None:
-        cfg["heartbeat_home_min"] = max(5, body.heartbeat_home_min)
+        updates["heartbeat_home_min"] = max(5, body.heartbeat_home_min)
     if body.poi_radius is not None:
-        cfg["poi_radius"] = max(500, min(10000, body.poi_radius))
+        updates["poi_radius"] = max(500, min(10000, body.poi_radius))
     if body.enabled is not None:
-        cfg["enabled"] = body.enabled
+        updates["enabled"] = body.enabled
     if body.quiet_hours_enabled is not None:
-        cfg["quiet_hours_enabled"] = body.quiet_hours_enabled
+        updates["quiet_hours_enabled"] = body.quiet_hours_enabled
     if body.quiet_hours_start is not None:
-        cfg["quiet_hours_start"] = body.quiet_hours_start
+        updates["quiet_hours_start"] = body.quiet_hours_start
     if body.quiet_hours_end is not None:
-        cfg["quiet_hours_end"] = body.quiet_hours_end
-    save_location_config(cfg)
+        updates["quiet_hours_end"] = body.quiet_hours_end
+    save_location_config(updates)
     return {"ok": True}
 
 
@@ -245,10 +244,10 @@ async def set_home_location():
     status = load_location_status()
     if status.get("lng", 0) == 0 or status.get("lat", 0) == 0:
         return {"ok": False, "error": "当前位置未知，请先上报一次定位"}
-    cfg = load_location_config()
-    cfg["home_lng"] = status["lng"]
-    cfg["home_lat"] = status["lat"]
-    save_location_config(cfg)
+    save_location_config({
+        "home_lng": status["lng"],
+        "home_lat": status["lat"],
+    })
     return {
         "ok": True,
         "home_lng": status["lng"],

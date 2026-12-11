@@ -1,7 +1,9 @@
 """One saved toy selection per home; each controller retains its own protocol."""
 from contextvars import ContextVar
 from uuid import uuid4
-from config import SETTINGS, save_settings
+import config
+from config import SETTINGS, update_config
+
 
 PROFILES = ('sosexy', 'svakom', 'ankni')
 _epoch = uuid4().hex
@@ -9,7 +11,7 @@ _permission = ContextVar('selected_toy_permission', default=None)
 
 
 def selected():
-    value = SETTINGS.get('toy_profile')
+    value = config.SETTINGS.get('toy_profile')
     return value if value in PROFILES else None
 
 
@@ -28,19 +30,17 @@ def select(profile):
     if profile not in PROFILES:
         raise ValueError('未知玩具')
     if selected() != profile:
-        save_settings({**SETTINGS, 'toy_profile': profile})
-        SETTINGS['toy_profile'] = profile
+        update_config({'toy_profile': profile})
         _epoch = uuid4().hex
     return state()
 
 
 def custom_phases():
-    return {'phases': SETTINGS.get('ankni_custom_phases')}
+    return {'phases': config.SETTINGS.get('ankni_custom_phases')}
 
 
 def save_custom_phases(phases):
-    save_settings({**SETTINGS, 'ankni_custom_phases': phases})
-    SETTINGS['ankni_custom_phases'] = phases
+    update_config({'ankni_custom_phases': phases})
     return custom_phases()
 
 

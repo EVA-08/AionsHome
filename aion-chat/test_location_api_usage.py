@@ -12,6 +12,30 @@ import location
 from routes import location as location_routes
 
 
+_STORE_PATH_NAMES = ("DATA_DIR", "SETTINGS_PATH", "CONFIG_PATH", "SECRETS_PATH")
+
+
+def _use_temp_store(root: Path) -> dict:
+    """Point the config facade at a per-test root (location config moved there)."""
+    import config as app_config
+
+    originals = {name: getattr(app_config, name) for name in _STORE_PATH_NAMES}
+    app_config.DATA_DIR = root
+    app_config.SETTINGS_PATH = root / "settings.json"
+    app_config.CONFIG_PATH = root / "config.json"
+    app_config.SECRETS_PATH = root / "secrets.json"
+    app_config.reload_settings()
+    return originals
+
+
+def _restore_store(originals: dict) -> None:
+    import config as app_config
+
+    for name, value in originals.items():
+        setattr(app_config, name, value)
+    app_config.reload_settings()
+
+
 class _FakeResponse:
     def __init__(self, payload):
         self._payload = payload
@@ -109,10 +133,10 @@ class HeartbeatAmapPolicyTest(unittest.IsolatedAsyncioTestCase):
         }
 
         with tempfile.TemporaryDirectory() as tmp:
-            config_path = Path(tmp) / "location_config.json"
             status_path = Path(tmp) / "location_status.json"
-            config_path.write_text(json.dumps(config), encoding="utf-8")
             status_path.write_text(json.dumps(status), encoding="utf-8")
+            originals = _use_temp_store(Path(tmp))
+            location.save_location_config(config)
 
             async def fail_weather(*args, **kwargs):
                 raise AssertionError("fresh cached weather must not be queried")
@@ -120,23 +144,25 @@ class HeartbeatAmapPolicyTest(unittest.IsolatedAsyncioTestCase):
             async def fail_poi(*args, **kwargs):
                 raise AssertionError("automatic heartbeats must not query POIs")
 
-            with (
-                patch.object(location, "LOCATION_CONFIG_PATH", config_path),
-                patch.object(location, "LOCATION_STATUS_PATH", status_path),
-                patch.object(location, "amap_regeo", new=AsyncMock(return_value={
-                    "address": "新地址",
-                    "adcode": "110101",
-                })),
-                patch.object(location, "amap_weather", new=fail_weather),
-                patch.object(location, "amap_poi_search", new=fail_poi),
-                patch.object(location.manager, "broadcast", new=AsyncMock()),
-            ):
-                result = await location.process_heartbeat(
-                    116.31,
-                    39.9,
-                    is_gcj02=True,
-                    skip_sentinel=True,
-                )
+            try:
+                with (
+                    patch.object(location, "LOCATION_STATUS_PATH", status_path),
+                    patch.object(location, "amap_regeo", new=AsyncMock(return_value={
+                        "address": "新地址",
+                        "adcode": "110101",
+                    })),
+                    patch.object(location, "amap_weather", new=fail_weather),
+                    patch.object(location, "amap_poi_search", new=fail_poi),
+                    patch.object(location.manager, "broadcast", new=AsyncMock()),
+                ):
+                    result = await location.process_heartbeat(
+                        116.31,
+                        39.9,
+                        is_gcj02=True,
+                        skip_sentinel=True,
+                    )
+            finally:
+                _restore_store(originals)
 
             saved = json.loads(status_path.read_text(encoding="utf-8"))
             self.assertTrue(result["full_api"])
@@ -171,45 +197,50 @@ class HeartbeatAmapPolicyTest(unittest.IsolatedAsyncioTestCase):
         }
 
         with tempfile.TemporaryDirectory() as tmp:
-            config_path = Path(tmp) / "location_config.json"
             status_path = Path(tmp) / "location_status.json"
-            config_path.write_text(json.dumps(config), encoding="utf-8")
             status_path.write_text(json.dumps(status), encoding="utf-8")
+            originals = _use_temp_store(Path(tmp))
+            location.save_location_config(config)
 
             async def fail_poi(*args, **kwargs):
                 raise AssertionError("weather refresh must not query POIs")
 
-            with (
-                patch.object(location, "LOCATION_CONFIG_PATH", config_path),
-                patch.object(location, "LOCATION_STATUS_PATH", status_path),
-                patch.object(location, "amap_weather", new=AsyncMock(return_value={
-                    "live": {"weather": "晴"},
-                    "forecast": [],
-                })),
-                patch.object(location, "amap_poi_search", new=fail_poi),
-                patch.object(location.manager, "broadcast", new=AsyncMock()),
-            ):
-                await location.process_heartbeat(
-                    116.3,
-                    39.9,
-                    is_gcj02=True,
-                    skip_sentinel=True,
-                )
+            try:
+                with (
+                    patch.object(location, "LOCATION_STATUS_PATH", status_path),
+                    patch.object(location, "amap_weather", new=AsyncMock(return_value={
+                        "live": {"weather": "晴"},
+                        "forecast": [],
+                    })),
+                    patch.object(location, "amap_poi_search", new=fail_poi),
+                    patch.object(location.manager, "broadcast", new=AsyncMock()),
+                ):
+                    await location.process_heartbeat(
+                        116.3,
+                        39.9,
+                        is_gcj02=True,
+                        skip_sentinel=True,
+                    )
+            finally:
+                _restore_store(originals)
 
             saved = json.loads(status_path.read_text(encoding="utf-8"))
             self.assertEqual({"weather": "晴"}, saved["weather"])
             self.assertGreater(saved["weather_fetched_at"], status["weather_fetched_at"])
 
 
-class LocationConfigPrivacyTest(unittest.TestCase):
+class LocationConfigPrivacyTest(unittest.IsolatedAsyncioTestCase):
     def test_config_endpoint_never_returns_the_raw_amap_key(self):
         app = FastAPI()
         app.include_router(location_routes.router)
         with (
             patch.object(location_routes, "load_location_config", return_value={
                 **location.DEFAULT_LOCATION_CONFIG,
-                "amap_key": "1234567890abcdef",
+                "enabled": True,
             }),
+            patch.object(
+                location_routes, "get_amap_key", return_value="1234567890abcdef"
+            ),
             patch.object(location_routes, "load_amap_usage", return_value={
                 "date": "2026-08-25",
                 "counts": {"regeo": 1, "weather": 2, "poi": 3, "total": 6},
@@ -222,6 +253,59 @@ class LocationConfigPrivacyTest(unittest.TestCase):
         self.assertTrue(payload["amap_key_configured"])
         self.assertEqual(6, payload["amap_usage_today"]["counts"]["total"])
         self.assertNotIn("1234567890abcdef", json.dumps(payload))
+
+    def test_config_endpoint_reads_the_key_from_secrets_not_the_config_file(self):
+        app = FastAPI()
+        app.include_router(location_routes.router)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            originals = _use_temp_store(root)
+            try:
+                location.save_location_config({
+                    "enabled": True,
+                    "amap_key": "abcdef1234567890",
+                })
+                payload = TestClient(app).get("/api/location/config").json()
+                config_text = (root / "config.json").read_text(encoding="utf-8")
+                secrets_text = (root / "secrets.json").read_text(encoding="utf-8")
+                legacy_file_exists = (root / "location_config.json").exists()
+            finally:
+                _restore_store(originals)
+
+        self.assertTrue(payload["enabled"])
+        self.assertEqual("", payload["amap_key"])
+        self.assertEqual("abcd********7890", payload["amap_key_masked"])
+        self.assertNotIn("abcdef1234567890", json.dumps(payload))
+        self.assertNotIn("abcdef1234567890", config_text)
+        self.assertIn("integrations.location.amap_key", secrets_text)
+        self.assertFalse(legacy_file_exists)
+
+    async def test_heartbeat_without_a_key_saves_coordinates_without_network(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            status_path = root / "location_status.json"
+            originals = _use_temp_store(root)
+            try:
+                location.save_location_config({"enabled": True})
+                with (
+                    patch.object(location, "LOCATION_STATUS_PATH", status_path),
+                    patch.object(location, "amap_regeo", new=AsyncMock()) as regeo,
+                    patch.object(location, "amap_weather", new=AsyncMock()) as weather,
+                    patch.object(location, "amap_poi_search", new=AsyncMock()) as poi,
+                ):
+                    result = await location.process_heartbeat(
+                        116.3, 39.9, is_gcj02=True, skip_sentinel=True
+                    )
+            finally:
+                _restore_store(originals)
+
+            saved = json.loads(status_path.read_text(encoding="utf-8"))
+
+        self.assertIn("高德 API Key 未配置", result["error"])
+        self.assertEqual(round(116.3, 6), saved["lng"])
+        regeo.assert_not_awaited()
+        weather.assert_not_awaited()
+        poi.assert_not_awaited()
 
 
 if __name__ == "__main__":

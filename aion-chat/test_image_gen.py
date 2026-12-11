@@ -4,12 +4,14 @@ import json
 import sys
 import tempfile
 import unittest
+from contextlib import contextmanager
 from email.parser import BytesParser
 from email.policy import default
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import httpx
+import pytest
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parent
@@ -22,6 +24,61 @@ from test_album import sample_image
 from test_chat_image_delivery import setup_drawing_history
 from database import get_db
 from routes import chatroom as chatroom_routes
+
+
+@pytest.fixture(autouse=True)
+def _enable_image_adapters(monkeypatch):
+    """These tests exercise provider dispatch, not the integration switches."""
+    import codex_image_gen
+    import flowai_image_gen
+
+    monkeypatch.setattr(codex_image_gen, "integration_enabled", lambda _name: True)
+    monkeypatch.setattr(flowai_image_gen, "integration_enabled", lambda _name: True)
+
+
+def preset(id="default", model="gpt-image-2.6-sunburst",
+           base_url="https://api.openai.com/v1", api_key="test-key", name=""):
+    """A preset as stored non-secret config plus the key in the secret store."""
+    return {
+        "id": id,
+        "name": name or model,
+        "base_url": base_url,
+        "api_key": api_key,
+        "model": model,
+    }
+
+
+@contextmanager
+def preset_env(presets, *, provider="existing", active_id="default", extra=None):
+    """Patch the flat compatibility view plus the secret accessor.
+
+    ``config.json`` never carries preset keys, so the code under test resolves
+    them through ``get_secret``; tests inject the same seam.
+    """
+    data = {
+        "image_gen_provider": provider,
+        "image_gen_api_presets": [
+            {key: value for key, value in item.items() if key != "api_key"}
+            for item in presets
+        ],
+        "image_gen_active_preset_id": active_id,
+        **(extra or {}),
+    }
+    keys = {
+        f"image_gen_api_presets.{item['id']}.api_key": item.get("api_key", "")
+        for item in presets
+    }
+    with patch.object(image_gen, "SETTINGS", data), patch(
+        "image_gen.get_secret", side_effect=lambda name: keys.get(name, "")
+    ), patch(
+        "image_gen.get_key",
+        side_effect=lambda provider: (
+            str(data.get("gemini_key", ""))
+            if provider in ("gemini", "gemini_free")
+            else ""
+        ),
+    ):
+        yield data
 
 
 class FakeImageGenResponse:
@@ -67,7 +124,7 @@ class FakeAsyncClient:
 
 class ImageGenerationModelTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.enterContext(patch.dict(image_gen.SETTINGS, {}, clear=True))
+        self.enterContext(patch.object(image_gen, "SETTINGS", {}))
 
     async def test_gif_chat_command_preserves_animation_and_reference_retry(self):
         frames = [Image.new('RGB', (16, 16), color) for color in ('red', 'blue')]
@@ -91,9 +148,7 @@ class ImageGenerationModelTests(unittest.IsolatedAsyncioTestCase):
 
                 client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
                 with (
-                    patch.dict(image_gen.SETTINGS, image_gen_provider='existing',
-                               image_gen_base_url='https://api.openai.com/v1',
-                               image_gen_api_key='test-key', image_gen_model='gpt-image-2.6-sunburst'),
+                    preset_env([preset(model="gpt-image-2.6-sunburst")]),
                     patch('image_gen.httpx.AsyncClient', return_value=client),
                     patch('album.get_album_store', return_value=store),
                     patch('image_anchors.load_anchors', AsyncMock(return_value=cast)),
@@ -139,9 +194,7 @@ class ImageGenerationModelTests(unittest.IsolatedAsyncioTestCase):
             store = AlbumStore(Path(tmpdir))
             client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
             with (
-                patch.dict(image_gen.SETTINGS, image_gen_provider='existing',
-                           image_gen_base_url='https://relay.invalid/v1/',
-                           image_gen_api_key='test-key', image_gen_model=model),
+                preset_env([preset(model=model, base_url='https://relay.invalid/v1/')]),
                 patch('image_gen.httpx.AsyncClient', return_value=client),
                 patch('album.get_album_store', return_value=store),
             ):
@@ -173,9 +226,7 @@ class ImageGenerationModelTests(unittest.IsolatedAsyncioTestCase):
             store = AlbumStore(Path(tmpdir))
             client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
             with (
-                patch.dict(image_gen.SETTINGS, image_gen_provider='existing',
-                           image_gen_base_url='https://api.openai.com/v1',
-                           image_gen_api_key='test-key', image_gen_model='gpt-image-2.6-sunburst'),
+                preset_env([preset(model='gpt-image-2.6-sunburst')]),
                 patch('image_gen.httpx.AsyncClient', return_value=client),
                 patch('album.get_album_store', return_value=store),
             ):
@@ -207,15 +258,13 @@ class ImageGenerationModelTests(unittest.IsolatedAsyncioTestCase):
                 path = root / f'{index}.png'
                 path.write_bytes(name.encode('utf-8'))
                 refs.append({'name': name, 'path': str(path)})
-            with patch.dict(image_gen.SETTINGS, image_gen_provider='codex'):
+            with patch.object(image_gen, "SETTINGS", {'image_gen_provider': 'codex'}):
                 payload = await retry.snapshot('两人在窗边喝茶', refs, False, 'connor')
             for ref in refs:
                 Path(ref['path']).unlink()
             client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
             with (
-                patch.dict(image_gen.SETTINGS, image_gen_provider='existing',
-                           image_gen_base_url='https://relay.invalid',
-                           image_gen_api_key='test-key', image_gen_model=model),
+                preset_env([preset(model=model, base_url='https://relay.invalid')]),
                 patch('image_gen.httpx.AsyncClient', return_value=client),
                 patch('album.get_album_store', return_value=store),
             ):
@@ -339,7 +388,7 @@ class ImageGenerationModelTests(unittest.IsolatedAsyncioTestCase):
 
 class ChatroomImageGenerationTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.enterContext(patch.dict(image_gen.SETTINGS, {}, clear=True))
+        self.enterContext(patch.object(image_gen, "SETTINGS", {}))
         self.delivery_events = await setup_drawing_history(self)
 
     async def retry_inputs(self, message):
@@ -354,12 +403,7 @@ class ChatroomImageGenerationTests(unittest.IsolatedAsyncioTestCase):
                 client = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(
                     400, json={'error': {'code': code, 'message': 'private prompt and secret-test-key'}})))
                 with (
-                    patch.dict(image_gen.SETTINGS, {
-                        'image_gen_provider': 'existing',
-                        'image_gen_base_url': 'https://api.openai.com/v1',
-                        'image_gen_api_key': 'secret-test-key',
-                        'image_gen_model': 'gpt-image-2.6-sunburst',
-                    }, clear=True),
+                    preset_env([preset(api_key='secret-test-key')]),
                     patch('image_gen.httpx.AsyncClient', return_value=client),
                     patch('image_anchors.resolve_chat_references', AsyncMock(return_value=('Blink slowly.', []))),
                     patch('builtins.print') as output,
@@ -391,12 +435,7 @@ class ChatroomImageGenerationTests(unittest.IsolatedAsyncioTestCase):
         for prefix in ('', 'format=gif | '):
             with (
                 self.subTest(format='gif' if prefix else 'png'),
-                patch.dict(image_gen.SETTINGS, {
-                    'image_gen_provider': 'existing',
-                    'image_gen_base_url': 'https://api.openai.com/v1',
-                    'image_gen_api_key': 'test-key',
-                    'image_gen_model': 'gpt-image-2.6-sunburst',
-                }, clear=True),
+                preset_env([preset()]),
                 patch('image_gen.httpx.AsyncClient', new=client_factory),
                 patch('image_anchors.resolve_chat_references', AsyncMock(return_value=('Blink slowly.', []))),
             ):
@@ -424,7 +463,7 @@ class ChatroomImageGenerationTests(unittest.IsolatedAsyncioTestCase):
             })
             return None
 
-        with patch.dict(image_gen.SETTINGS, {'image_gen_provider': 'existing'}), \
+        with patch.object(image_gen, "SETTINGS", {'image_gen_provider': 'existing'}), \
                 patch("image_gen.generate_image", new=fake_generate_image):
             await chatroom_routes._chatroom_image_gen(
                 "room-1",
@@ -461,9 +500,8 @@ class ChatroomImageGenerationTests(unittest.IsolatedAsyncioTestCase):
 
             client = httpx.AsyncClient(transport=httpx.MockTransport(openai_respond))
             with (
-                patch.dict(image_gen.SETTINGS, image_gen_provider='existing',
-                           image_gen_base_url='https://relay.invalid/v1',
-                           image_gen_api_key='test-key', image_gen_model='gpt-image-2.6-flare'),
+                preset_env([preset(model='gpt-image-2.6-flare',
+                                   base_url='https://relay.invalid/v1')]),
                 patch('image_gen.httpx.AsyncClient', return_value=client),
                 patch('album.get_album_store', return_value=store),
                 patch('image_gen.SECONDARY_REFERENCE_IMAGE_PATH', selfie_ref),
@@ -494,9 +532,8 @@ class ChatroomImageGenerationTests(unittest.IsolatedAsyncioTestCase):
                 return httpx.Response(200, json={'choices': [{'message': {'content': f'![img](data:image/png;base64,{b64})'}}]})
             chat_client = httpx.AsyncClient(transport=httpx.MockTransport(chat_respond))
             with (
-                patch.dict(image_gen.SETTINGS, image_gen_provider='existing',
-                           image_gen_base_url='https://relay.invalid/v1/chat/completions',
-                           image_gen_api_key='test-key', image_gen_model='gemini-image'),
+                preset_env([preset(model='gemini-image',
+                                   base_url='https://relay.invalid/v1/chat/completions')]),
                 patch('image_gen.httpx.AsyncClient', return_value=chat_client),
                 patch('album.get_album_store', return_value=store),
                 patch('image_gen.SECONDARY_REFERENCE_IMAGE_PATH', selfie_ref),
@@ -517,7 +554,7 @@ class ChatroomImageGenerationTests(unittest.IsolatedAsyncioTestCase):
                 gemini_clients.append(c)
                 return c
             with (
-                patch.dict(image_gen.SETTINGS, {}, clear=True),
+                patch.object(image_gen, "SETTINGS", {}),
                 patch('image_gen.get_key', return_value='test-key'),
                 patch('album.get_album_store', return_value=store),
                 patch('image_gen.SECONDARY_REFERENCE_IMAGE_PATH', selfie_ref),
@@ -589,30 +626,18 @@ class ChatroomImageGenerationTests(unittest.IsolatedAsyncioTestCase):
             ]})
 
         presets = [
-            {
-                'id': 'p_minimax',
-                'name': 'MiniMax H3',
-                'base_url': 'https://api.minimax.cn/v1',
-                'api_key': 'mm-secret-key',
-                'model': 'MiniMax-H3-Image',
-            },
-            {
-                'id': 'p_gpt',
-                'name': 'GPT Relay',
-                'base_url': 'https://relay.invalid/v1',
-                'api_key': 'gpt-secret-key',
-                'model': 'gpt-image-2.6-sunburst',
-            },
+            preset(id='p_minimax', name='MiniMax H3',
+                   base_url='https://api.minimax.cn/v1',
+                   api_key='mm-secret-key', model='MiniMax-H3-Image'),
+            preset(id='p_gpt', name='GPT Relay',
+                   base_url='https://relay.invalid/v1',
+                   api_key='gpt-secret-key', model='gpt-image-2.6-sunburst'),
         ]
         real_async_client = httpx.AsyncClient
         with tempfile.TemporaryDirectory() as tmpdir:
             store = AlbumStore(Path(tmpdir))
             with (
-                patch.dict(image_gen.SETTINGS, {
-                    'image_gen_provider': 'existing',
-                    'image_gen_api_presets': presets,
-                    'image_gen_active_preset_id': 'p_minimax',
-                }, clear=True),
+                preset_env(presets, active_id='p_minimax'),
                 patch('image_gen.httpx.AsyncClient',
                       side_effect=lambda *a, **kw: real_async_client(transport=httpx.MockTransport(respond))),
                 patch('album.get_album_store', return_value=store),
@@ -636,12 +661,13 @@ class ChatroomImageGenerationTests(unittest.IsolatedAsyncioTestCase):
                 return c
 
             with (
-                patch.dict(image_gen.SETTINGS, {
+                patch.object(image_gen, "SETTINGS", {
                     'image_gen_provider': 'existing',
                     'image_gen_api_presets': [],
                     'image_gen_active_preset_id': '',
                     'gemini_key': 'gem-fallback-key',
-                }, clear=True),
+                }),
+                patch('image_gen.get_key', return_value='gem-fallback-key'),
                 patch('album.get_album_store', return_value=store),
                 patch('image_gen.httpx.AsyncClient', new=gemini_factory),
             ):
@@ -659,18 +685,13 @@ class ChatroomImageGenerationTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             store = AlbumStore(Path(tmpdir))
             with (
-                patch.dict(image_gen.SETTINGS, {
-                    'image_gen_provider': 'gemini',
-                    'image_gen_api_presets': [{
-                        'id': 'p1',
-                        'name': 'MiniMax',
-                        'base_url': 'https://api.minimax.cn/v1',
-                        'api_key': 'mm-key',
-                        'model': 'MiniMax-H3-Image',
-                    }],
-                    'image_gen_active_preset_id': 'p1',
-                    'gemini_key': 'gem-key',
-                }, clear=True),
+                preset_env(
+                    [preset(id='p1', name='MiniMax',
+                            base_url='https://api.minimax.cn/v1',
+                            api_key='mm-key', model='MiniMax-H3-Image')],
+                    provider='gemini', active_id='p1',
+                    extra={'gemini_key': 'gem-key'},
+                ),
                 patch('album.get_album_store', return_value=store),
                 patch('image_gen.httpx.AsyncClient', new=gemini_factory),
             ):
@@ -695,17 +716,12 @@ class ChatroomImageGenerationTests(unittest.IsolatedAsyncioTestCase):
             selfie_ref = root / 'selfie.jpg'
             selfie_ref.write_bytes(b'selfie-anchor-bytes')
             with (
-                patch.dict(image_gen.SETTINGS, {
-                    'image_gen_provider': 'existing',
-                    'image_gen_api_presets': [{
-                        'id': 'mm_h3',
-                        'name': 'MiniMax H3',
-                        'base_url': 'https://api.minimax.cn/v1',
-                        'api_key': 'mm-key',
-                        'model': 'MiniMax-H3-Image',
-                    }],
-                    'image_gen_active_preset_id': 'mm_h3',
-                }, clear=True),
+                preset_env(
+                    [preset(id='mm_h3', name='MiniMax H3',
+                            base_url='https://api.minimax.cn/v1',
+                            api_key='mm-key', model='MiniMax-H3-Image')],
+                    active_id='mm_h3',
+                ),
                 patch('image_gen.httpx.AsyncClient',
                       side_effect=lambda *a, **kw: real_async_client(transport=httpx.MockTransport(respond))),
                 patch('album.get_album_store', return_value=store),
@@ -725,70 +741,126 @@ class ChatroomImageGenerationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(file_parts[0].get_param('name', header='content-disposition'), 'image[]')
             self.assertEqual(file_parts[0].get_payload(decode=True), b'selfie-anchor-bytes')
 
-    def test_settings_api_migrates_legacy_and_switches_presets(self):
+    def test_settings_api_round_trips_presets_without_legacy_fields(self):
         from fastapi.testclient import TestClient
+        import config
         import main
-        from routes import settings as settings_routes
 
-        shared_settings = {
+        seed = {
             'image_gen_provider': 'existing',
-            'image_gen_base_url': 'https://legacy.invalid/v1',
-            'image_gen_api_key': 'legacy-key',
-            'image_gen_model': 'gpt-image-2.5-flare',
+            'image_gen_api_presets': [{
+                'id': 'default',
+                'name': 'Default',
+                'base_url': 'https://img.invalid/v1',
+                'api_key': 'legacy-key',
+                'model': 'gpt-image-2.5-flare',
+            }],
+            'image_gen_active_preset_id': 'default',
         }
-        with (
-            patch.dict(image_gen.SETTINGS, shared_settings, clear=True),
-            patch.object(settings_routes, 'SETTINGS', image_gen.SETTINGS),
-            patch('routes.settings.save_settings'),
-        ):
-            client = TestClient(main.app)
-            got = client.get('/api/settings')
-            self.assertEqual(got.status_code, 200)
-            data = got.json()
-            self.assertEqual(len(data['image_gen_api_presets']), 1)
-            self.assertEqual(data['image_gen_active_preset_id'], 'default')
-            self.assertEqual(data['image_gen_api_presets'][0]['model'], 'gpt-image-2.5-flare')
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with (
+                patch.object(config, 'DATA_DIR', root),
+                patch.object(config, 'CONFIG_PATH', root / 'config.json'),
+                patch.object(config, 'SECRETS_PATH', root / 'secrets.json'),
+                patch.object(config, 'SETTINGS_PATH', root / 'settings.json'),
+            ):
+                config.apply_settings(seed)
+                client = TestClient(main.app)
+                got = client.get('/api/settings')
+                self.assertEqual(got.status_code, 200)
+                data = got.json()
+                self.assertEqual(len(data['image_gen_api_presets']), 1)
+                self.assertEqual(data['image_gen_active_preset_id'], 'default')
+                self.assertEqual(data['image_gen_api_presets'][0]['model'], 'gpt-image-2.5-flare')
+                for legacy_field in (
+                    'image_gen_base_url', 'image_gen_api_key', 'image_gen_model',
+                    'image_gen_api_key_masked',
+                ):
+                    self.assertNotIn(legacy_field, data)
 
-            put_res = client.put('/api/settings', json={
-                'image_gen_provider': 'existing',
-                'image_gen_api_presets': [
-                    {
-                        'id': 'mm',
-                        'name': 'MiniMax',
+                put_res = client.put('/api/settings', json={
+                    'image_gen_provider': 'existing',
+                    'image_gen_api_presets': [
+                        {
+                            'id': 'mm',
+                            'name': 'MiniMax',
+                            'base_url': 'https://api.minimax.cn/v1',
+                            'api_key': 'mm-key',
+                            'model': 'MiniMax-H3-Image',
+                        },
+                        {
+                            'id': 'relay',
+                            'name': '中转',
+                            'base_url': 'https://relay.invalid/v1',
+                            'api_key': 'relay-key',
+                            'model': 'gpt-image-2.6-flare',
+                        },
+                    ],
+                    'image_gen_active_preset_id': 'mm',
+                })
+                self.assertEqual(put_res.status_code, 200)
+                self.assertEqual(put_res.json()['image_gen_active_preset_id'], 'mm')
+                self.assertEqual(
+                    config.config_snapshot()['models']['image_active_preset_id'], 'mm'
+                )
+                self.assertEqual(
+                    config.get_secret('image_gen_api_presets.mm.api_key'), 'mm-key'
+                )
+
+                switch_res = client.put('/api/settings', json={'image_gen_active_preset_id': 'relay'})
+                self.assertEqual(switch_res.status_code, 200)
+                self.assertEqual(switch_res.json()['image_gen_active_preset_id'], 'relay')
+                self.assertEqual(
+                    config.config_snapshot()['models']['image_active_preset_id'], 'relay'
+                )
+
+                # A new preset with an empty key is rejected.
+                bad_incomplete = client.put('/api/settings', json={
+                    'image_gen_api_presets': [{'id': 'bad', 'name': 'Bad', 'base_url': 'https://a.com/v1', 'api_key': '', 'model': 'm'}]
+                })
+                self.assertEqual(bad_incomplete.status_code, 400)
+
+                # An existing preset may clear its key.
+                clear_key = client.put('/api/settings', json={
+                    'image_gen_api_presets': [{
+                        'id': 'mm', 'name': 'MiniMax',
                         'base_url': 'https://api.minimax.cn/v1',
-                        'api_key': 'mm-key',
-                        'model': 'MiniMax-H3-Image',
-                    },
-                    {
-                        'id': 'relay',
-                        'name': '中转',
-                        'base_url': 'https://relay.invalid/v1',
-                        'api_key': 'relay-key',
-                        'model': 'gpt-image-2.6-flare',
-                    },
-                ],
-                'image_gen_active_preset_id': 'mm',
-            })
-            self.assertEqual(put_res.status_code, 200)
-            self.assertEqual(put_res.json()['image_gen_active_preset_id'], 'mm')
-            self.assertEqual(image_gen.SETTINGS['image_gen_model'], 'MiniMax-H3-Image')
+                        'api_key': '', 'model': 'MiniMax-H3-Image',
+                    }],
+                    'image_gen_active_preset_id': 'mm',
+                })
+                self.assertEqual(clear_key.status_code, 200)
+                self.assertEqual(
+                    config.get_secret('image_gen_api_presets.mm.api_key'), ''
+                )
 
-            switch_res = client.put('/api/settings', json={'image_gen_active_preset_id': 'relay'})
-            self.assertEqual(switch_res.status_code, 200)
-            self.assertEqual(switch_res.json()['image_gen_active_preset_id'], 'relay')
-            self.assertEqual(image_gen.SETTINGS['image_gen_base_url'], 'https://relay.invalid/v1')
-            self.assertEqual(image_gen.SETTINGS['image_gen_model'], 'gpt-image-2.6-flare')
+                bad_url = client.put('/api/settings', json={
+                    'image_gen_api_presets': [{'id': 'bad', 'name': 'Bad', 'base_url': 'ftp://a.com/v1', 'api_key': 'k', 'model': 'm'}]
+                })
+                self.assertEqual(bad_url.status_code, 400)
 
-            bad_incomplete = client.put('/api/settings', json={
-                'image_gen_api_presets': [{'id': 'bad', 'name': 'Bad', 'base_url': 'https://a.com/v1', 'api_key': '', 'model': 'm'}]
-            })
-            self.assertEqual(bad_incomplete.status_code, 400)
+                # The legacy triple is not accepted as a PUT field either.
+                for legacy_field, value in (
+                    ('image_gen_base_url', 'https://legacy.invalid/v1'),
+                    ('image_gen_api_key', 'legacy-key'),
+                    ('image_gen_model', 'legacy-model'),
+                ):
+                    legacy_res = client.put('/api/settings', json={legacy_field: value})
+                    self.assertEqual(legacy_res.status_code, 400, legacy_field)
 
-            bad_url = client.put('/api/settings', json={
-                'image_gen_api_presets': [{'id': 'bad', 'name': 'Bad', 'base_url': 'ftp://a.com/v1', 'api_key': 'k', 'model': 'm'}]
-            })
-            self.assertEqual(bad_url.status_code, 400)
-            self.assertNotIn('grok_models', data)
+                serialized = (
+                    (root / 'config.json').read_text(encoding='utf-8')
+                    + (root / 'secrets.json').read_text(encoding='utf-8')
+                )
+                for legacy_field in (
+                    'image_base_url', 'image_gen_base_url',
+                    'image_gen_api_key', 'image_gen_model',
+                ):
+                    self.assertNotIn(legacy_field, serialized)
+                self.assertNotIn('grok_models', data)
+
+        config.reload_settings()
 
     def test_grok_channel_removed_from_models_and_image_routes(self):
         import config

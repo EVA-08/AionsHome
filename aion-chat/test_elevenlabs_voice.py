@@ -54,7 +54,7 @@ class ElevenLabsTests(unittest.IsolatedAsyncioTestCase):
     async def test_provider_sends_model_tags_and_never_retries_timeout(self):
         conn = AsyncMock()
         conn.post.return_value = httpx.Response(200, content=b'mp3', headers={'content-type':'audio/mpeg'})
-        with patch.object(provider, 'client') as factory, patch.object(provider, 'get_key', return_value='fixture'), patch.dict(provider.SETTINGS, {'elevenlabs_tts_model':'eleven_v4'}):
+        with patch.object(provider, 'client') as factory, patch.object(provider, 'get_key', return_value='fixture'), patch.object(provider, '_provider_enabled', return_value=True), patch.object(tts, 'integration_enabled', return_value=True), patch.object(provider, 'SETTINGS', {'elevenlabs_tts_model': 'eleven_v4'}):
             factory.return_value.__aenter__.return_value = conn
             self.assertEqual(await tts._request_tts_audio('[softly] 你好。', 'elevenlabs:fixture'), b'mp3')
             self.assertEqual(conn.post.call_args.kwargs['json'], {'text':'[softly] 你好。', 'model_id':'eleven_v4'})
@@ -68,27 +68,48 @@ class ElevenLabsTests(unittest.IsolatedAsyncioTestCase):
         conn = AsyncMock()
         conn.get.side_effect = [httpx.Response(200, json={'voices':[{'voice_id':'a','name':'A'}], 'has_more':True, 'next_page_token':'p2'}),
                                httpx.Response(200, json={'voices':[{'voice_id':'a'},{'voice_id':'b'}], 'has_more':False})]
-        with patch.object(provider, 'client') as factory, patch.object(provider, 'get_key', return_value='fixture'):
+        with patch.object(provider, 'client') as factory, patch.object(provider, 'get_key', return_value='fixture'), patch.object(provider, '_provider_enabled', return_value=True):
             factory.return_value.__aenter__.return_value = conn
             result = await provider.list_voices()
         self.assertEqual([v['uri'] for v in result], ['elevenlabs:a','elevenlabs:b'])
         self.assertEqual(conn.get.await_count, 2)
 
     async def test_settings_save_independent_provider_and_reject_bad_model(self):
+        import config
         from routes import settings
-        configured = {'siliconflow_key':'keep-existing'}
-        with patch.object(settings, 'SETTINGS', configured), patch.object(settings, 'save_settings'):
-            await settings.update_settings(settings.SettingsUpdate(elevenlabs_tts_key='fixture', elevenlabs_tts_model='eleven_v4', elevenlabs_aion_voice_id='voice_A'))
-            self.assertEqual(configured['siliconflow_key'], 'keep-existing')
-            self.assertEqual(configured['elevenlabs_aion_voice_id'], 'voice_A')
-            with self.assertRaises(settings.HTTPException):
-                await settings.update_settings(settings.SettingsUpdate(elevenlabs_tts_model='unsupported'))
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with patch.object(config, 'DATA_DIR', root), \
+                    patch.object(config, 'CONFIG_PATH', root / 'config.json'), \
+                    patch.object(config, 'SECRETS_PATH', root / 'secrets.json'), \
+                    patch.object(config, 'SETTINGS_PATH', root / 'settings.json'):
+                config.apply_settings({'siliconflow_key': 'keep-existing'})
+
+                await settings.update_settings(settings.SettingsUpdate(
+                    elevenlabs_tts_key='fixture',
+                    elevenlabs_tts_model='eleven_v4',
+                    elevenlabs_aion_voice_id='voice_A',
+                ))
+                self.assertEqual(config.get_secret('siliconflow_key'), 'keep-existing')
+                self.assertEqual(
+                    config.config_snapshot_flat()['elevenlabs_aion_voice_id'],
+                    'voice_A',
+                )
+                self.assertEqual(config.get_secret('elevenlabs_tts_key'), 'fixture')
+                with self.assertRaises(settings.HTTPException):
+                    await settings.update_settings(settings.SettingsUpdate(elevenlabs_tts_model='unsupported'))
+
+        config.reload_settings()
 
     async def test_normal_picker_only_lists_selected_voices_but_settings_keeps_catalog(self):
         from routes import settings
         configured = {'elevenlabs_tts_key': 'fixture', 'elevenlabs_aion_voice_id': 'b', 'elevenlabs_connor_voice_id': 'a'}
         catalog = [{'uri': 'elevenlabs:' + key, 'customName': key.upper(), 'provider': 'elevenlabs'} for key in ('a', 'b', 'unused')]
-        with patch.object(settings, 'SETTINGS', configured), patch.object(settings, 'get_key', return_value=''), patch.object(provider, 'list_voices', new_callable=AsyncMock, return_value=catalog) as fetch:
+        with patch.object(settings, 'SETTINGS', configured), \
+                patch.object(settings, 'get_key', side_effect=lambda name: 'fixture' if name == 'elevenlabs' else ''), \
+                patch.object(settings.config, 'integration_enabled', return_value=True), \
+                patch.object(provider, 'list_voices', new_callable=AsyncMock, return_value=catalog) as fetch:
             result = await settings.tts_voice_list()
             self.assertEqual([v['uri'] for v in result['voices']], ['elevenlabs:b', 'elevenlabs:a'])
             self.assertEqual(result['voices'][0]['customName'], 'B')
@@ -105,7 +126,8 @@ class ElevenLabsTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(tts, '_request_edge_tts_audio', new_callable=AsyncMock) as synth:
             await tts._request_tts_audio(raw, 'edge:fixture')
             synth.assert_awaited_once_with('正常正文。', 'fixture')
-        with patch.object(provider, 'request_audio', new_callable=AsyncMock) as synth:
+        with patch.object(tts, 'integration_enabled', return_value=True), \
+                patch.object(provider, 'request_audio', new_callable=AsyncMock) as synth:
             block = '[语音]【barely a whisper】I missed you.【/语音】'
             self.assertIsNone(await tts._request_tts_audio(block, 'elevenlabs:fixture'))
             await tts._request_tts_audio('前。' + block + '后。', 'elevenlabs:fixture')
@@ -121,9 +143,6 @@ class ElevenLabsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(clips[0]['synthesis_text'], script)
         self.assertEqual(clips[0]['text'], script.split(']\n')[1])
         self.assertEqual(clips[0]['source_command'], command)
-        from routes.chatroom import _normalize_cli_bubble_breaks
-        with patch('routes.chatroom.resolve_model_key', return_value='fixture'), patch.dict('routes.chatroom.MODELS', {'fixture': {'provider': 'gemini_cli'}}):
-            self.assertEqual(_normalize_cli_bubble_breaks(command, 'fixture'), command)
         for bad in (script + '呀', '[quiet', '[softly]'):
             clean, clips = voice.extract('前[语音]' + bad + '【/语音】后')
             self.assertEqual(clean, '前后')

@@ -1,3 +1,4 @@
+import re
 import unittest
 from pathlib import Path
 
@@ -28,6 +29,19 @@ class ChatBubbleStyleParityTests(unittest.TestCase):
             decls[key.strip()] = value.strip()
         return decls
 
+    def _resolve_vars(self, value, variables):
+        """Resolve var(--name) references so equality is behavioral, not textual."""
+        for _ in range(10):
+            resolved = re.sub(
+                r"var\(\s*(--[\w-]+)\s*\)",
+                lambda match: variables.get(match.group(1), match.group(0)),
+                value,
+            )
+            if resolved == value:
+                break
+            value = resolved
+        return value
+
     def _chat_bubble_blocks(self, chat_css):
         theme_start = chat_css.index(".chat-area::before")
         mobile_start = chat_css.index("@media (max-width: 768px)")
@@ -46,19 +60,22 @@ class ChatBubbleStyleParityTests(unittest.TestCase):
         chat_css = (root / "chat.css").read_text(encoding="utf-8")
         chatroom_css = (root / "chatroom.css").read_text(encoding="utf-8")
 
+        chat_root = self._decls(self._css_block(chat_css, ":root"))
+        chatroom_root = self._decls(self._css_block(chatroom_css, ":root"))
         chatroom_bubble = self._decls(self._css_block(chatroom_css, ".bubble {"))
         expected = {
-            "padding": chatroom_bubble["padding"],
-            "border-radius": chatroom_bubble["border-radius"],
-            "font-size": chatroom_bubble["font-size"],
-            "line-height": chatroom_bubble["line-height"],
+            key: self._resolve_vars(chatroom_bubble[key], chatroom_root)
+            for key in ("padding", "border-radius", "font-size", "line-height")
         }
 
         for block in self._chat_bubble_blocks(chat_css):
             bubble = self._decls(block)
             for key, value in expected.items():
+                actual = bubble.get(key)
+                if actual is not None:
+                    actual = self._resolve_vars(actual, chat_root)
                 self.assertEqual(
-                    bubble.get(key),
+                    actual,
                     value,
                     f"{key} should stay aligned with chatroom bubble sizing",
                 )

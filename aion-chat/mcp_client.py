@@ -4,9 +4,9 @@ MCP 连接管理器：管理多个 MCP Server 的连接生命周期
 """
 
 import asyncio
-import json, logging
+import copy
+import json, logging, os
 from contextlib import AsyncExitStack
-from pathlib import Path
 from typing import Any
 
 import anyio
@@ -19,11 +19,10 @@ from mcp.client.stdio import stdio_client, StdioServerParameters
 from mcp.client.sse import sse_client
 from mcp.shared.session import CONNECTION_CLOSED
 
-from config import DATA_DIR
+import config
+from mcp_headers import is_secret_header, sanitize_server_id
 
 logger = logging.getLogger("mcp_client")
-
-MCP_SERVERS_PATH = DATA_DIR / "mcp_servers.json"
 
 
 class MCPToolProtocolError(RuntimeError):
@@ -73,37 +72,94 @@ def _is_known_tool_transport_failure(error: Exception) -> bool:
         )
     return False
 
-# ── 默认配置 ──────────────────────────────────────
-_DEFAULT_CONFIG = {
-    "servers": [
-        {
-            "name": "AI小镇",
-            "type": "http",
-            "url": "https://aisay.top/chatroom/mcp",
-            "headers": {},
-            "enabled": True
-        }
+# ── Config-backed server list (#44) ──────────────
+# The list lives in ``integrations.mcp.servers`` (config.json). Auth-like
+# header values live in secrets.json; the header names stay recoverable
+# through ``config.secret_names`` so hydration never needs the values in
+# config. No default server is auto-created and the legacy
+# ``mcp_servers.json`` file is never read or written.
+def _secret_header_prefix(server_id: str) -> str:
+    return f"integrations.mcp.servers.{server_id}.headers."
+
+
+def _stored_servers() -> list[dict]:
+    """Raw config servers (only non-secret headers are stored there)."""
+    raw = config.get_integration("mcp").get("servers") or []
+    return [copy.deepcopy(item) for item in raw if isinstance(item, dict)]
+
+
+def _hydrate_server(server: dict, used_ids: set[str], index: int) -> dict:
+    """Reconcile id/name and splice secret headers back from get_secret."""
+    server_id = str(server.get("id") or "").strip()
+    if server_id:
+        used_ids.add(server_id)
+    else:
+        server_id = sanitize_server_id(
+            server.get("name") or f"server_{index}", index, used_ids
+        )
+        server["id"] = server_id
+    if not str(server.get("name") or "").strip():
+        server["name"] = server_id
+
+    headers = server.get("headers")
+    if not isinstance(headers, dict):
+        headers = {}
+    prefix = _secret_header_prefix(server_id)
+    for name in config.secret_names(prefix):
+        header_name = name[len(prefix):]
+        value = config.get_secret(name)
+        if value:
+            headers[header_name] = value
+    server["headers"] = headers
+    return server
+
+
+def _load_servers() -> list[dict]:
+    used_ids: set[str] = set()
+    return [
+        _hydrate_server(server, used_ids, index)
+        for index, server in enumerate(_stored_servers())
     ]
-}
 
 
-def _load_config() -> dict:
-    if MCP_SERVERS_PATH.exists():
-        try:
-            return json.loads(MCP_SERVERS_PATH.read_text(encoding="utf-8"))
-        except Exception:
-            pass
-    # 首次使用，自动创建默认配置
-    MCP_SERVERS_PATH.write_text(
-        json.dumps(_DEFAULT_CONFIG, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
-    return dict(_DEFAULT_CONFIG)
+def _split_headers(headers: dict | None) -> tuple[dict, dict[str, str]]:
+    """Split headers into config-safe and secret-bearing maps."""
+    plain: dict[str, Any] = {}
+    secret: dict[str, str] = {}
+    for name, value in (headers or {}).items():
+        text_name = str(name)
+        if is_secret_header(text_name):
+            secret[text_name] = str(value)
+        else:
+            plain[text_name] = value
+    return plain, secret
 
 
-def _save_config(cfg: dict):
-    MCP_SERVERS_PATH.write_text(
-        json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+def _persist_servers(servers: list[dict]) -> None:
+    config.update_integration("mcp", {"servers": servers})
+
+
+def _apply_header_secrets(server_id: str, desired: dict[str, str]) -> None:
+    """Write the desired secret headers and clear stale ones for this server."""
+    prefix = _secret_header_prefix(server_id)
+    existing = {
+        name[len(prefix):]: name for name in config.secret_names(prefix)
+    }
+    for header_name, secret_name in existing.items():
+        if header_name not in desired:
+            config.clear_secret(secret_name)
+    for header_name, value in desired.items():
+        secret_name = f"{prefix}{header_name}"
+        if value:
+            config.set_secret(secret_name, value)
+        else:
+            config.clear_secret(secret_name)
+
+
+def _clear_header_secrets(server_id: str) -> None:
+    prefix = _secret_header_prefix(server_id)
+    for name in config.secret_names(prefix):
+        config.clear_secret(name)
 
 
 class MCPManager:
@@ -115,18 +171,18 @@ class MCPManager:
 
     # ── 列出所有配置 ────────────────────────
     def list_servers(self) -> list[dict]:
-        cfg = _load_config()
         result = []
-        for s in cfg.get("servers", []):
-            if s.get("visible", True) is False:
+        for server in _load_servers():
+            if server.get("visible", True) is False:
                 continue
+            name = server.get("name") or server.get("id", "")
             result.append({
-                "name": s["name"],
-                "type": s.get("type", "http"),
-                "url": s.get("url", ""),
-                "enabled": s.get("enabled", True),
-                "connected": s["name"] in self._connections,
-                "tool_count": len(self._connections[s["name"]]["tools"]) if s["name"] in self._connections else 0,
+                "name": name,
+                "type": server.get("type", "http"),
+                "url": server.get("url", ""),
+                "enabled": server.get("enabled", True),
+                "connected": name in self._connections,
+                "tool_count": len(self._connections[name]["tools"]) if name in self._connections else 0,
             })
         return result
 
@@ -136,11 +192,10 @@ class MCPManager:
         if server_name in self._connections:
             return self._connections[server_name]["tools"]
 
-        cfg = _load_config()
         server_cfg = None
-        for s in cfg.get("servers", []):
-            if s["name"] == server_name:
-                server_cfg = s
+        for server in _load_servers():
+            if server.get("name") == server_name or server.get("id") == server_name:
+                server_cfg = server
                 break
         if not server_cfg:
             raise ValueError(f"未找到 MCP Server 配置: {server_name}")
@@ -231,7 +286,14 @@ class MCPManager:
         cmd = cfg.get("command", "")
         args = cfg.get("args", [])
 
-        params = StdioServerParameters(command=cmd, args=args)
+        # The stdio child (for example the Home Assistant bridge) imports the
+        # same config facade. Forward the parent environment so it resolves the
+        # same DATA_DIR/config.json/secrets.json (#44).
+        params = StdioServerParameters(
+            command=cmd,
+            args=args,
+            env={**os.environ, **(cfg.get("env") or {})},
+        )
         transport_cm = stdio_client(params)
         streams = await transport_cm.__aenter__()
         read_stream, write_stream = streams
@@ -356,19 +418,22 @@ class MCPManager:
     # ── 服务器配置管理 ────────────────────
     def add_server(self, name: str, srv_type: str, url: str) -> dict:
         """添加一个新的 MCP Server 配置"""
-        cfg = _load_config()
-        for s in cfg.get("servers", []):
-            if s["name"] == name:
+        servers = _stored_servers()
+        used_ids = {str(server.get("id") or "") for server in servers}
+        for server in servers:
+            if server.get("name") == name:
                 raise ValueError(f"服务器名称已存在: {name}")
+        server_id = sanitize_server_id(name, len(servers), used_ids)
         new_server = {
+            "id": server_id,
             "name": name,
             "type": srv_type,
             "url": url,
             "headers": {},
             "enabled": True,
         }
-        cfg.setdefault("servers", []).append(new_server)
-        _save_config(cfg)
+        servers.append(new_server)
+        _persist_servers(servers)
         return new_server
 
     def upsert_server(
@@ -381,40 +446,57 @@ class MCPManager:
         enabled: bool = True,
         visible: bool = True,
     ) -> dict:
-        """Create or update an MCP server config."""
-        cfg = _load_config()
-        servers = cfg.setdefault("servers", [])
-        for s in servers:
-            if s.get("name") == name:
-                s.update({
-                    "type": srv_type,
-                    "url": url,
-                    "headers": headers or {},
-                    "enabled": enabled,
-                    "visible": visible,
-                })
-                _save_config(cfg)
-                return s
+        """Create or update an MCP server config (secrets split on write)."""
+        servers = _stored_servers()
+        used_ids: set[str] = set()
+        target: dict | None = None
+        for index, server in enumerate(servers):
+            server_id = str(server.get("id") or "").strip()
+            if server_id:
+                used_ids.add(server_id)
+            if server.get("name") == name:
+                target = server
+                if not server_id:
+                    server_id = sanitize_server_id(
+                        name, index, used_ids
+                    )
+                    server["id"] = server_id
+                break
+        if target is None:
+            server_id = sanitize_server_id(name, len(servers), used_ids)
+            target = {"id": server_id, "name": name}
+            servers.append(target)
 
-        new_server = {
-            "name": name,
+        plain_headers, secret_headers = _split_headers(headers)
+        target.update({
             "type": srv_type,
             "url": url,
-            "headers": headers or {},
+            "headers": plain_headers,
             "enabled": enabled,
             "visible": visible,
-        }
-        servers.append(new_server)
-        _save_config(cfg)
-        return new_server
+        })
+        _persist_servers(servers)
+        _apply_header_secrets(target["id"], secret_headers)
+        return dict(target)
 
     async def remove_server(self, name: str):
         """移除一个 MCP Server 配置（如果已连接则先断开）"""
         if name in self._connections:
             await self.disconnect(name)
-        cfg = _load_config()
-        cfg["servers"] = [s for s in cfg.get("servers", []) if s["name"] != name]
-        _save_config(cfg)
+        servers = _stored_servers()
+        kept: list[dict] = []
+        removed_ids: list[str] = []
+        for server in servers:
+            matches = server.get("name") == name or server.get("id") == name
+            if matches:
+                server_id = str(server.get("id") or "").strip()
+                if server_id:
+                    removed_ids.append(server_id)
+                continue
+            kept.append(server)
+        _persist_servers(kept)
+        for server_id in removed_ids:
+            _clear_header_secrets(server_id)
 
 
 # 全局单例

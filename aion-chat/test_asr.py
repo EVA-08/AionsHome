@@ -3,8 +3,10 @@ import asyncio
 import importlib.util
 import io
 import json
+import tempfile
 import unittest
 import wave
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -29,13 +31,18 @@ class AsrTests(unittest.IsolatedAsyncioTestCase):
     async def test_legacy_and_custom_openai_use_correct_key_url_and_model(self):
         client = AsyncMock()
         client.post.return_value = httpx.Response(200, json={'text': ' 你好😀 '}, request=httpx.Request('POST', 'https://fixture.test'))
-        with patch.object(self.asr.httpx, 'AsyncClient') as factory, patch.object(self.asr, 'SETTINGS', {'siliconflow_key': 'old-key'}):
+        with patch.object(self.asr.httpx, 'AsyncClient') as factory, \
+                patch.object(self.asr, 'SETTINGS', {'siliconflow_key': 'old-key'}), \
+                patch.object(self.asr, 'get_secret', return_value=''), \
+                patch.object(self.asr, 'get_key', return_value='old-key'):
             factory.return_value.__aenter__.return_value = client
             self.assertEqual(await self.asr.transcribe_audio(wav_audio()), '你好')
             self.assertEqual(client.post.call_args.args[0], 'https://api.siliconflow.cn/v1/audio/transcriptions')
             self.assertEqual(client.post.call_args.kwargs['headers']['Authorization'], 'Bearer old-key')
-        config = {'asr_provider': 'openai', 'asr_base_url': 'https://fixture.test/v1/', 'asr_api_key': 'new-key', 'asr_model': 'whisper-1', 'siliconflow_key': 'old-key'}
-        with patch.object(self.asr.httpx, 'AsyncClient') as factory, patch.object(self.asr, 'SETTINGS', config):
+        config = {'asr_provider': 'openai', 'asr_base_url': 'https://fixture.test/v1/', 'asr_model': 'whisper-1', 'siliconflow_key': 'old-key'}
+        with patch.object(self.asr.httpx, 'AsyncClient') as factory, \
+                patch.object(self.asr, 'SETTINGS', config), \
+                patch.object(self.asr, 'get_secret', return_value='new-key'):
             factory.return_value.__aenter__.return_value = client
             await self.asr.transcribe_audio(wav_audio())
         self.assertEqual(client.post.call_args.args[0], 'https://fixture.test/v1/audio/transcriptions')
@@ -51,8 +58,11 @@ class AsrTests(unittest.IsolatedAsyncioTestCase):
             event('result-generated', {'text': '你好。', 'sentence_end': True}),
             event('result-generated', {'text': 'Hello.', 'sentence_end': True}),
             event('task-finished')]
-        config = {'asr_provider': 'dashscope', 'asr_api_key': 'fixture'}
-        with patch.object(self.asr, 'SETTINGS', config), patch.object(self.asr, 'connect') as factory:
+        config = {'asr_provider': 'dashscope'}
+        with patch.object(self.asr, 'SETTINGS', config), \
+                patch.object(self.asr, 'get_secret', return_value='fixture'), \
+                patch.object(self.asr, 'integration_enabled', return_value=True), \
+                patch.object(self.asr, 'connect') as factory:
             factory.return_value.__aenter__.return_value = socket
             self.assertEqual(await self.asr.transcribe_audio(wav_audio()), '你好。Hello.')
         sent = [call.args[0] for call in socket.send.call_args_list]
@@ -64,12 +74,16 @@ class AsrTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(factory.call_args.kwargs['additional_headers']['Authorization'], 'Bearer fixture')
 
     async def test_provider_failure_and_incomplete_config_are_not_silent_fallbacks(self):
-        with patch.object(self.asr, 'SETTINGS', {'asr_api_key': 'new-key', 'siliconflow_key': 'old-key'}):
+        with patch.object(self.asr, 'SETTINGS', {'siliconflow_key': 'old-key'}), \
+                patch.object(self.asr, 'get_secret', return_value='new-key'):
             with self.assertRaisesRegex(ValueError, '完整'):
                 await self.asr.transcribe_audio(wav_audio())
         socket = AsyncMock()
         socket.recv.return_value = json.dumps({'header': {'event': 'task-failed', 'error_code': 'InvalidApiKey', 'error_message': 'bad key'}})
-        with patch.object(self.asr, 'SETTINGS', {'asr_provider': 'dashscope', 'asr_api_key': 'fixture'}), patch.object(self.asr, 'connect') as factory:
+        with patch.object(self.asr, 'SETTINGS', {'asr_provider': 'dashscope'}), \
+                patch.object(self.asr, 'get_secret', return_value='fixture'), \
+                patch.object(self.asr, 'integration_enabled', return_value=True), \
+                patch.object(self.asr, 'connect') as factory:
             factory.return_value.__aenter__.return_value = socket
             with self.assertRaisesRegex(RuntimeError, 'InvalidApiKey'):
                 await self.asr.transcribe_audio(wav_audio())
@@ -77,7 +91,10 @@ class AsrTests(unittest.IsolatedAsyncioTestCase):
         async def stalled_receive():
             await asyncio.sleep(10)
         socket.recv.side_effect = stalled_receive
-        with patch.object(self.asr, 'SETTINGS', {'asr_provider': 'dashscope', 'asr_api_key': 'fixture'}), patch.object(self.asr, 'connect') as factory:
+        with patch.object(self.asr, 'SETTINGS', {'asr_provider': 'dashscope'}), \
+                patch.object(self.asr, 'get_secret', return_value='fixture'), \
+                patch.object(self.asr, 'integration_enabled', return_value=True), \
+                patch.object(self.asr, 'connect') as factory:
             factory.return_value.__aenter__.return_value = socket
             with self.assertRaisesRegex(RuntimeError, '超时'):
                 await self.asr.transcribe_audio(wav_audio(), timeout=0.02)
@@ -87,35 +104,60 @@ class AsrTests(unittest.IsolatedAsyncioTestCase):
         from routes import voice as routes
         import numpy as np
         import voice
+        # (endpoint, default filename, default mime, endpoint timeout or None when the transcriber default applies)
+        cases = (
+            (routes.remote_asr, 'audio.wav', 'audio/wav', 15),
+            (routes.transcribe_voice_message, 'voice.webm', 'audio/webm', None),
+        )
         with patch.object(routes, 'transcribe_audio', new_callable=AsyncMock, return_value='你好') as recognize:
-            for endpoint in (routes.remote_asr, routes.transcribe_voice_message):
-                result = await endpoint(UploadFile(filename='fixture.wav', file=io.BytesIO(wav_audio())))
+            for endpoint, default_name, default_mime, timeout in cases:
+                result = await endpoint(UploadFile(filename=None, file=io.BytesIO(wav_audio())))
                 self.assertEqual(result, {'text': '你好'})
-                self.assertEqual(recognize.call_args.args[0], wav_audio())
+                self.assertEqual(recognize.call_args.args, (wav_audio(), default_name, default_mime))
+                if timeout is None:
+                    self.assertNotIn('timeout', recognize.call_args.kwargs)
+                else:
+                    self.assertEqual(recognize.call_args.kwargs, {'timeout': timeout})
+                upload = UploadFile(filename='fixture.wav', file=io.BytesIO(wav_audio()), headers={'content-type': 'audio/x-fixture'})
+                self.assertEqual(await endpoint(upload), {'text': '你好'})
+                self.assertEqual(recognize.call_args.args[1:], ('fixture.wav', 'audio/x-fixture'))
             recognize.side_effect = RuntimeError('fixture error')
-            result = await routes.remote_asr(UploadFile(filename='fixture.wav', file=io.BytesIO(wav_audio())))
-            self.assertEqual(result['error'], 'fixture error')
+            for endpoint, *_ in cases:
+                result = await endpoint(UploadFile(filename='fixture.wav', file=io.BytesIO(wav_audio())))
+                self.assertEqual(result, {'text': '', 'error': 'fixture error'})
         with patch.object(voice, 'transcribe_audio', new_callable=AsyncMock, return_value='你好') as recognize:
             result = await asyncio.to_thread(voice.voice._asr, np.zeros(1600, dtype=np.int16))
             self.assertEqual(result, '你好')
             self.assertEqual(recognize.call_args.args[0], wav_audio())
 
     async def test_settings_roundtrip_and_invalid_save_preserves_current_settings(self):
+        import config
         from routes import settings
-        config = {'siliconflow_key': 'existing'}
-        with patch.object(settings, 'SETTINGS', config), patch.object(settings, 'save_settings'):
-            await settings.update_settings(settings.SettingsUpdate(asr_provider='dashscope', asr_api_key='fixture'))
-            result = await settings.get_settings()
-            self.assertEqual(result.get('asr_provider'), 'dashscope')
-            self.assertEqual(result.get('asr_model'), 'paraformer-realtime-v2')
-            self.assertEqual(config['siliconflow_key'], 'existing')
-            previous = config.copy()
-            with self.assertRaises(settings.HTTPException):
-                await settings.update_settings(settings.SettingsUpdate(asr_base_url='https://fixture.test'))
-            self.assertEqual(config, previous)
-            with self.assertRaises(settings.HTTPException):
-                await settings.update_settings(settings.SettingsUpdate(asr_api_key='changed-key', minimax_tts_model='unsupported'))
-            self.assertEqual(config, previous)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with patch.object(config, 'DATA_DIR', root), \
+                    patch.object(config, 'CONFIG_PATH', root / 'config.json'), \
+                    patch.object(config, 'SECRETS_PATH', root / 'secrets.json'), \
+                    patch.object(config, 'SETTINGS_PATH', root / 'settings.json'):
+                config.apply_settings({'siliconflow_key': 'existing'})
+
+                await settings.update_settings(settings.SettingsUpdate(asr_provider='dashscope', asr_api_key='fixture'))
+                result = await settings.get_settings()
+                self.assertEqual(result.get('asr_provider'), 'dashscope')
+                self.assertEqual(result.get('asr_model'), 'paraformer-realtime-v2')
+                self.assertEqual(config.get_secret('siliconflow_key'), 'existing')
+                self.assertEqual(config.get_secret('asr_api_key'), 'fixture')
+                previous = dict(config.config_snapshot_flat())
+                with self.assertRaises(settings.HTTPException):
+                    await settings.update_settings(settings.SettingsUpdate(asr_base_url='https://fixture.test'))
+                self.assertEqual(config.config_snapshot_flat(), previous)
+                with self.assertRaises(settings.HTTPException):
+                    await settings.update_settings(settings.SettingsUpdate(asr_api_key='changed-key', minimax_tts_model='unsupported'))
+                self.assertEqual(config.config_snapshot_flat(), previous)
+                self.assertEqual(config.get_secret('asr_api_key'), 'fixture')
+
+        config.reload_settings()
 
 
 if __name__ == '__main__':

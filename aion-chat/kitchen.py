@@ -11,8 +11,10 @@ from uuid import uuid4
 
 import aiosqlite
 
-from config import SETTINGS, save_settings
+import config
+from config import SETTINGS, update_config
 from database import get_db
+
 
 
 DEFAULT_PREFERENCES = {
@@ -135,8 +137,7 @@ async def set_enabled(value: bool) -> dict:
                 await db.execute('UPDATE kitchen_state SET enabled=?,epoch=epoch+1,activated_at=? WHERE id=1', (int(value),time.time()))
                 await db.execute("UPDATE kitchen_jobs SET status='skipped' WHERE status IN ('pending','running','failed')")
                 await db.commit()
-            SETTINGS['kitchen_enabled'] = bool(value)
-            save_settings(SETTINGS)
+            update_config({'kitchen_enabled': bool(value)})
         finally:
             _transitioning = False
     return await state()

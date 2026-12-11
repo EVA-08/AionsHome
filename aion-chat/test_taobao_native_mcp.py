@@ -2,14 +2,54 @@
 import json
 import subprocess
 import unittest
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import httpx
+import pytest
 
 import taobao_native_mcp as bridge
 
 
+def _touch(path: Path) -> Path:
+    path.write_text("", encoding="utf-8")
+    return path
+
+
+def test_native_command_accepts_configured_paths(tmp_path):
+    node = _touch(tmp_path / "node.exe")
+    script = _touch(tmp_path / "cli-rpc.js")
+
+    assert bridge.native_command({"node": str(node), "script": str(script)}) == [
+        str(node),
+        str(script),
+        "--stdin",
+    ]
+
+
+def test_native_command_reads_integrations_taobao_cli(isolated_data_dir):
+    import config
+
+    node = _touch(Path(isolated_data_dir) / "node.exe")
+    script = _touch(Path(isolated_data_dir) / "cli-rpc.js")
+    (Path(isolated_data_dir) / "config.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "integrations": {
+                    "taobao": {"cli": {"node": str(node), "script": str(script)}}
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    config.load_settings()
+
+    assert bridge.native_command() == [str(node), str(script), "--stdin"]
+
+
 class NativeSearchTests(unittest.IsolatedAsyncioTestCase):
+    @pytest.mark.requires_cli  # needs Taobao native Node CLI (H:/taobao/bin/cli-rpc.js)
     async def test_authorization_failure_survives_unavailable_cli_fallback(self):
         def unauthorized(request):
             return httpx.Response(401, json={
@@ -56,6 +96,7 @@ class NativeSearchTests(unittest.IsolatedAsyncioTestCase):
             "image": "https://g.search.alicdn.com/example.jpg",
         }])
 
+    @pytest.mark.requires_cli  # needs Taobao native Node CLI (H:/taobao/bin/cli-rpc.js)
     async def test_search_uses_known_working_node_command_and_stdin(self):
         response = subprocess.CompletedProcess([], 0, '{"result":{"products":[]}}', '')
         with patch.object(bridge, "_search_a2a", new=AsyncMock(side_effect=RuntimeError("offline"))), \
@@ -72,6 +113,7 @@ class NativeSearchTests(unittest.IsolatedAsyncioTestCase):
             encoding="utf-8", capture_output=True, timeout=120,
         )
 
+    @pytest.mark.requires_cli  # needs Taobao native Node CLI (H:/taobao/bin/cli-rpc.js)
     async def test_login_failure_is_reported_without_retry(self):
         response = subprocess.CompletedProcess([], 0, json.dumps({
             "error": "未登录，已打开登录页面，请先登录淘宝账号",
@@ -84,6 +126,7 @@ class NativeSearchTests(unittest.IsolatedAsyncioTestCase):
                 await bridge.search_products("桌面手机支架")
         self.assertEqual(run.call_count, 1)
 
+    @pytest.mark.requires_cli  # needs Taobao native Node CLI (H:/taobao/bin/cli-rpc.js)
     async def test_native_stderr_error_is_preserved(self):
         response = subprocess.CompletedProcess([], 1, '', json.dumps({
             "error": "应用未运行，请先执行 taobao-native start",
@@ -94,6 +137,7 @@ class NativeSearchTests(unittest.IsolatedAsyncioTestCase):
                 await bridge.search_products("桌面手机支架")
         self.assertEqual(run.call_count, 1)
 
+    @pytest.mark.requires_cli  # needs Taobao native Node CLI (H:/taobao/bin/cli-rpc.js)
     async def test_plain_stderr_failure_is_reported(self):
         response = subprocess.CompletedProcess([], 1, '', 'Error: connect EACCES')
         with patch.object(bridge, "_search_a2a", new=AsyncMock(side_effect=RuntimeError("offline"))), \

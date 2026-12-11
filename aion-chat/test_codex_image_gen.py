@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from PIL import Image
 import image_gen
 from codex_app_server import CodexAppServerEvent, stream_codex_app_server
@@ -13,7 +14,16 @@ from test_codex_app_server import _FakeProcess, _happy_messages
 from test_album import sample_image
 
 
+@pytest.fixture(autouse=True)
+def _enable_codex_image_integration(monkeypatch):
+    """These tests exercise generation, not the integration switch."""
+    import codex_image_gen
+
+    monkeypatch.setattr(codex_image_gen, "integration_enabled", lambda _name: True)
+
+
 class CodexImageTests(unittest.IsolatedAsyncioTestCase):
+    @pytest.mark.requires_cli  # needs the bundled Codex CLI (not installed)
     async def test_slow_original_can_win_after_backup_starts(self):
         import codex_image_gen as provider
         backup_started = asyncio.Event()
@@ -43,6 +53,7 @@ class CodexImageTests(unittest.IsolatedAsyncioTestCase):
         self.assertCountEqual(closed, [1, 2])
         save.assert_awaited_once()
 
+    @pytest.mark.requires_cli  # needs the bundled Codex CLI (not installed)
     async def test_cli_receives_small_copies_in_order_and_keeps_original_anchors(self):
         import codex_image_gen as provider
         with tempfile.TemporaryDirectory() as directory:
@@ -71,6 +82,7 @@ class CodexImageTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(originals, [p.read_bytes() for p in paths])
             self.assertFalse(any(p.exists() for p in sent[:2]))
 
+    @pytest.mark.requires_cli  # needs the bundled Codex CLI (not installed)
     async def test_two_photos_run_independently_and_expired_waiter_never_starts(self):
         import codex_image_gen as provider
         both_started, finish = asyncio.Event(), asyncio.Event()
@@ -104,10 +116,11 @@ class CodexImageTests(unittest.IsolatedAsyncioTestCase):
     async def test_chat_timeout_is_not_swallowed(self):
         with patch('image_anchors.resolve_chat_references', AsyncMock(return_value=('portrait', []))), \
                 patch('codex_image_gen.generate_codex_image', AsyncMock(side_effect=TimeoutError())), \
-                patch.dict(image_gen.SETTINGS, {'image_gen_provider': 'codex'}, clear=True):
+                patch.object(image_gen, "SETTINGS", {'image_gen_provider': 'codex'}):
             with self.assertRaises(TimeoutError):
                 await image_gen.generate_chat_image('portrait')
 
+    @pytest.mark.requires_cli  # needs the bundled Codex CLI (not installed)
     async def test_missing_image_keeps_provider_explanation_for_theater(self):
         import codex_image_gen as provider
         attempts = []
@@ -118,7 +131,7 @@ class CodexImageTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(provider, '_build_codex_chat_environment', return_value={'CODEX_HOME': '.'}), \
                 patch.object(provider, 'image_command', return_value=['codex']), \
                 patch.object(provider, 'stream_codex_app_server', stream), \
-                patch.dict(image_gen.SETTINGS, {'image_gen_provider': 'codex'}):
+                patch.object(image_gen, "SETTINGS", {'image_gen_provider': 'codex'}):
             with self.assertRaisesRegex(RuntimeError, 'safety policy'):
                 await image_gen.generate_image('draw', raise_errors=True)
         self.assertEqual(len(attempts), 1)
@@ -153,6 +166,7 @@ class CodexImageTests(unittest.IsolatedAsyncioTestCase):
         save.assert_awaited_once()
         self.assertEqual(save.call_args.args[0], sample_image())
 
+    @pytest.mark.requires_cli  # needs the bundled Codex CLI (not installed)
     async def test_timeout_closes_stream_without_saving_an_unfinished_image(self):
         import codex_image_gen as provider
         closed = []
@@ -173,6 +187,7 @@ class CodexImageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(closed, [True, True])
         save.assert_not_awaited()
 
+    @pytest.mark.requires_cli  # needs the bundled Codex CLI (not installed)
     async def test_broken_first_connection_uses_backup_without_waiting(self):
         import codex_image_gen as provider
         starts = []
@@ -191,6 +206,7 @@ class CodexImageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(starts), 2)
         save.assert_awaited_once()
 
+    @pytest.mark.requires_cli  # needs the bundled Codex CLI (not installed)
     async def test_selfie_keeps_secondary_anchor_and_missing_photo_fails(self):
         import codex_image_gen as provider
         seen = []
@@ -214,24 +230,59 @@ class CodexImageTests(unittest.IsolatedAsyncioTestCase):
                     await provider.generate_codex_image('自拍', True, 'connor')
 
     async def test_settings_persists_codex_route_without_an_api_key(self):
+        import config
         from routes import settings
-        with patch.dict(settings.SETTINGS, {}, clear=True), \
-                patch.object(settings, 'save_settings'), \
-                patch.object(settings.manager, 'broadcast', new=AsyncMock()):
-            await settings.update_settings(settings.SettingsUpdate(image_gen_provider='codex'))
-            self.assertEqual(settings.SETTINGS['image_gen_provider'], 'codex')
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with patch.object(config, 'DATA_DIR', root), \
+                    patch.object(settings.manager, 'broadcast', new=AsyncMock()):
+                await settings.update_settings(
+                    settings.SettingsUpdate(image_gen_provider='codex')
+                )
+                self.assertEqual(
+                    config.config_snapshot_flat()['image_gen_provider'], 'codex'
+                )
 
     async def test_switching_sources_preserves_existing_api_configuration(self):
+        import config
         from routes import settings
-        original = {'image_gen_base_url': 'https://example.invalid/v1',
-                    'image_gen_api_key': 'test-key', 'image_gen_model': 'test-model'}
-        with patch.dict(settings.SETTINGS, original, clear=True), \
-                patch.object(settings, 'save_settings'), \
-                patch.object(settings.manager, 'broadcast', new=AsyncMock()):
-            for provider in ('codex', 'existing', 'codex'):
-                await settings.update_settings(settings.SettingsUpdate(image_gen_provider=provider))
-                self.assertEqual(settings.SETTINGS['image_gen_provider'], provider)
-                self.assertEqual({key: settings.SETTINGS[key] for key in original}, original)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with patch.object(config, 'DATA_DIR', root), \
+                    patch.object(config, 'CONFIG_PATH', root / 'config.json'), \
+                    patch.object(config, 'SECRETS_PATH', root / 'secrets.json'), \
+                    patch.object(config, 'SETTINGS_PATH', root / 'settings.json'), \
+                    patch.object(settings.manager, 'broadcast', new=AsyncMock()):
+                config.apply_settings({
+                    'image_gen_provider': 'existing',
+                    'image_gen_api_presets': [{
+                        'id': 'p1', 'name': 'Preset',
+                        'base_url': 'https://example.invalid/v1',
+                        'api_key': 'preset-key-0123456789',
+                        'model': 'test-model',
+                    }],
+                    'image_gen_active_preset_id': 'p1',
+                })
+                config.reload_settings()
+
+                for provider in ('codex', 'existing', 'codex'):
+                    await settings.update_settings(
+                        settings.SettingsUpdate(image_gen_provider=provider)
+                    )
+                    snapshot = config.config_snapshot()['models']
+                    self.assertEqual(snapshot['image_provider'], provider)
+                    self.assertEqual(snapshot['image_presets'][0]['id'], 'p1')
+                    self.assertEqual(snapshot['image_active_preset_id'], 'p1')
+                    self.assertEqual(
+                        config.get_secret(
+                            'image_gen_api_presets.p1.api_key'
+                        ),
+                        'preset-key-0123456789',
+                    )
+
+        config.reload_settings()
 
     async def test_protocol_returns_image_without_turning_it_into_chat_text(self):
         messages = _happy_messages()
@@ -256,13 +307,14 @@ class CodexImageTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_selected_codex_keeps_named_references_and_never_falls_back(self):
         references = [{'name': name, 'path': f'{i}.png'} for i, name in enumerate(['Aion', 'Ithil', 'Connor'])]
-        with patch.dict(image_gen.SETTINGS, {'image_gen_provider': 'codex'}, clear=True), \
+        with patch.object(image_gen, "SETTINGS", {'image_gen_provider': 'codex'}), \
                 patch('image_gen._generate_codex_image', new=AsyncMock(return_value=None), create=True) as generate, \
                 patch('image_gen.get_key', return_value='') as key:
             self.assertIsNone(await image_gen.generate_image('三人同框', references=references))
         generate.assert_awaited_once_with('三人同框', False, '', references=references)
         key.assert_not_called()
 
+    @pytest.mark.requires_cli  # needs the bundled Codex CLI (not installed)
     async def test_codex_sends_all_named_photos_and_saves_image(self):
         import codex_image_gen as provider
         captured = {}

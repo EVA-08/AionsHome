@@ -4,6 +4,8 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
+import pytest
+
 import config
 import flowai_image_gen as flowai
 import chatroom_image_retry as retry
@@ -11,11 +13,19 @@ import image_gen
 from routes import settings
 
 
+@pytest.fixture(autouse=True)
+def _enable_flowwall_image_integration(monkeypatch):
+    """These tests exercise generation, not the integration switch."""
+    monkeypatch.setattr(flowai, "integration_enabled", lambda _name: True)
+
+
 class FlowImageTests(unittest.IsolatedAsyncioTestCase):
     async def test_settings_and_dispatch_presets_and_custom_id(self):
-        with patch.dict(image_gen.SETTINGS, {'image_gen_model': 'my-api-model'}, clear=True), \
-                patch.object(settings, 'save_settings'), patch.object(settings.manager, 'broadcast', new_callable=AsyncMock), \
+        with tempfile.TemporaryDirectory() as td, \
+                patch.object(config, 'DATA_DIR', Path(td)), \
+                patch.object(settings.manager, 'broadcast', new_callable=AsyncMock), \
                 patch('flowai_image_gen.generate_flowai_image', new_callable=AsyncMock) as generate:
+            config.reload_settings()
             generate.return_value = 'album/test.jpg'
             for model in ('gpt_image2_5_flare', 'seedream_5_5', 'future_image_v1'):
                 await settings.update_settings(settings.SettingsUpdate(image_gen_provider='flowai', flowai_image_model=f' {model} '))
@@ -24,8 +34,9 @@ class FlowImageTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(path, 'album/test.jpg')
                 self.assertEqual(generate.await_args.kwargs['model'], model)
             await settings.update_settings(settings.SettingsUpdate(image_gen_provider='codex'))
-            self.assertEqual(image_gen.SETTINGS['flowai_image_model'], 'future_image_v1')
-            self.assertEqual(image_gen.SETTINGS['image_gen_model'], 'my-api-model')
+            self.assertEqual(
+                config.config_snapshot_flat()['flowai_image_model'], 'future_image_v1'
+            )
 
     async def test_group_retry_resumes_only_the_selected_models_job(self):
         snapshots = []
@@ -41,13 +52,14 @@ class FlowImageTests(unittest.IsolatedAsyncioTestCase):
                 raise TimeoutError()
             return 'album/completed.jpg'
 
-        with patch.dict(image_gen.SETTINGS, image_gen_provider='flowai', flowai_image_model='seedream_5_5'), \
+        with patch.object(image_gen, "SETTINGS", {'image_gen_provider': 'flowai', 'flowai_image_model': 'seedream_5_5'}), \
+                patch.object(retry, "SETTINGS", {'image_gen_provider': 'flowai'}), \
                 patch('system_logs._publish', new_callable=AsyncMock), \
                 patch.object(flowai, 'generate_flowai_image', fake_generate):
             payload = await retry.snapshot('scene', [], False, 'connor')
             with self.assertRaises(TimeoutError):
                 await retry.generate(payload, on_snapshot=remember)
-            with patch.dict(image_gen.SETTINGS, flowai_image_model='gpt_image2_5_flare'):
+            with patch.object(image_gen, "SETTINGS", {'image_gen_provider': 'flowai', 'flowai_image_model': 'gpt_image2_5_flare'}):
                 with self.assertRaises(TimeoutError):
                     await retry.generate(snapshots[-1], on_snapshot=remember)
                 self.assertEqual(await retry.generate(snapshots[-1]), 'album/completed.jpg')
@@ -55,16 +67,19 @@ class FlowImageTests(unittest.IsolatedAsyncioTestCase):
                                     ('gpt_image2_5_flare', 'job-gpt_image2_5_flare')])
 
     def test_old_saved_model_upgrades_but_cannot_be_selected(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(config, 'SETTINGS_PATH', Path(tmp) / 'settings.json'):
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(config, 'DATA_DIR', Path(tmp)):
+            config.reload_settings()
             for model in ('jimeng_imgref_v4.5', 'seedream_5_0_flash', 'grok_imagine_image_2_0'):
-                config.save_settings({'image_gen_provider': 'flowai', 'flowai_image_model': model})
+                config.apply_settings({'image_gen_provider': 'flowai', 'flowai_image_model': model})
                 self.assertEqual(config.load_settings()['flowai_image_model'], 'seedream_5_5')
                 with self.assertRaises(ValueError):
                     settings.SettingsUpdate(flowai_image_model=model)
-            config.save_settings({'flowai_image_model': 'future_image_v1'})
+            config.apply_settings({'flowai_image_model': 'future_image_v1'})
             self.assertEqual(config.load_settings()['flowai_image_model'], 'future_image_v1')
             with self.assertRaises(ValueError):
                 settings.SettingsUpdate(flowai_image_model='   ')
+        config.reload_settings()
 
     async def test_model_reference_limits_apply_before_upload(self):
         for model, limit in [('seedream_5_5', 10), ('gpt_image2_5_flare', 16)]:

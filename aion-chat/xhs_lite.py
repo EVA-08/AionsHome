@@ -1,4 +1,5 @@
 import asyncio
+import copy
 import hashlib
 import io
 import json
@@ -14,10 +15,17 @@ from urllib.parse import parse_qs, quote, urlparse
 
 import httpx
 
-from config import BASE_DIR, DATA_DIR, UPLOADS_DIR, load_worldbook
+from config import (
+    BASE_DIR, DATA_DIR, UPLOADS_DIR, XHS_LITE_RUNTIME_PATH, clear_secret,
+    get_integration, get_secret, load_worldbook, set_secret, update_integration,
+)
+from settings_serialization import mask_secret as _mask_secret
 
 
-CONFIG_PATH = DATA_DIR / "xhs_lite_config.json"
+# Configuration lives in config.json / secrets.json (#43). This dedicated
+# runtime file keeps only the logged-in account display state; the legacy
+# ``xhs_lite_config.json`` is never read at runtime (#47).
+RUNTIME_STATE_PATH = XHS_LITE_RUNTIME_PATH
 LOG_PATH = DATA_DIR / "xhs_lite_runs.jsonl"
 MENTIONS_STATE_PATH = DATA_DIR / "xhs_lite_mentions_state.json"
 ROAM_STATE_PATH = DATA_DIR / "xhs_lite_roam_state.json"
@@ -95,6 +103,98 @@ DEFAULT_CONFIG: dict[str, Any] = {
 }
 
 
+_CONFIG_SECRET_NAMES = {
+    "cookie": "integrations.xhs.cookie",
+    "target_xsec_token": "integrations.xhs.target_xsec_token",
+}
+
+# Runtime/domain state that stays in ``xhs_lite_runtime.json`` (never config).
+_RUNTIME_KEYS = (
+    "logged_in_user_id",
+    "logged_in_nickname",
+    "logged_in_red_id",
+    "last_login_check_at",
+)
+
+# Flat compatibility keys loaded/saved through ``integrations.xhs``.
+_CONFIG_PATHS: dict[str, tuple[str, ...]] = {
+    "enabled": ("enabled",),
+    "auto_enabled": ("auto_enabled",),
+    "free_roam_enabled": ("free_roam_enabled",),
+    "share_interesting_to_chat": ("share_interesting_to_chat",),
+    "parse_user_shared_links": ("parse_user_shared_links",),
+    "min_auto_roam_interval_minutes": ("min_auto_roam_interval_minutes",),
+    "max_auto_roams_per_day": ("max_auto_roams_per_day",),
+    "max_writes_per_day": ("max_writes_per_day",),
+    "risk_cooldown_minutes": ("risk_cooldown_minutes",),
+    "task_instruction": ("task_instruction",),
+    "use_following_list": ("use_following_list",),
+    "max_following_pages": ("max_following_pages",),
+    "allow_write_comments": ("allow_write_comments",),
+    "read_delay_min_seconds": ("read_delay_min_seconds",),
+    "read_delay_max_seconds": ("read_delay_max_seconds",),
+    "write_delay_seconds": ("write_delay_seconds",),
+    "max_comments_for_prompt": ("max_comments_for_prompt",),
+    "max_images_for_prompt": ("max_images_for_prompt",),
+    "comment_signature_template": ("comment_signature_template",),
+    "mention_include_comment_replies": ("mention_include_comment_replies",),
+    "no_proxy": ("no_proxy",),
+    "mention_in_auto_roam": ("mention_in_auto_roam",),
+}
+
+# The single configured target, stored as ``integrations.xhs.targets[0]``
+# (the shape produced by the legacy importer).
+_TARGET_KEYS = {
+    "target_user_id": "user_id",
+    "target_resolved_user_id": "resolved_user_id",
+    "target_nickname": "nickname",
+    "target_profile_url": "profile_url",
+}
+
+
+def _nested_get(source: Any, path: tuple[str, ...]) -> tuple[bool, Any]:
+    cursor = source
+    for key in path:
+        if not isinstance(cursor, dict) or key not in cursor:
+            return False, None
+        cursor = cursor[key]
+    return True, cursor
+
+
+def _nested_set(target: dict, path: tuple[str, ...], value: Any) -> None:
+    cursor = target
+    for key in path[:-1]:
+        child = cursor.get(key)
+        if not isinstance(child, dict):
+            child = {}
+            cursor[key] = child
+        cursor = child
+    cursor[path[-1]] = value
+
+
+def _read_runtime_state() -> dict[str, Any]:
+    """Read only the runtime account display fields from the dedicated file."""
+    if not RUNTIME_STATE_PATH.exists():
+        return {}
+    try:
+        raw = json.loads(RUNTIME_STATE_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {key: raw[key] for key in _RUNTIME_KEYS if key in raw}
+
+
+def _write_runtime_state(updates: dict[str, Any]) -> None:
+    state = _read_runtime_state()
+    state.update({key: updates[key] for key in _RUNTIME_KEYS if key in updates})
+    _atomic_write_json(RUNTIME_STATE_PATH, state)
+
+
+def _target_from_config(cfg: dict[str, Any]) -> dict[str, Any]:
+    return {target_key: cfg.get(flat_key, "") for flat_key, target_key in _TARGET_KEYS.items()}
+
+
 def _atomic_write_json(path: Path, payload: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     text = json.dumps(payload, ensure_ascii=False, indent=2)
@@ -107,29 +207,30 @@ def _atomic_write_json(path: Path, payload: Any) -> None:
         pending.unlink(missing_ok=True)
 
 
-def _deep_merge(default: dict, raw: dict) -> dict:
-    result = dict(default)
-    for key, value in (raw or {}).items():
-        if isinstance(value, dict) and isinstance(result.get(key), dict):
-            result[key] = _deep_merge(result[key], value)
-        else:
-            result[key] = value
-    return result
-
-
 def load_config() -> dict[str, Any]:
-    if CONFIG_PATH.exists():
-        try:
-            raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-        except Exception:
-            raw = {}
-    else:
-        raw = {}
-    cfg = _deep_merge(DEFAULT_CONFIG, raw)
-    if isinstance(raw, dict) and "browser_no_proxy" in raw and "no_proxy" not in raw:
-        cfg["no_proxy"] = bool(raw["browser_no_proxy"])
-    for legacy_key in ("allow_worker_fallback", "browser_headless", "browser_no_proxy", "browser_use_system_chrome"):
-        cfg.pop(legacy_key, None)
+    """Load the flat compatibility view from the config store + secrets.
+
+    ``integrations.xhs`` supplies every non-secret knob, secrets.json supplies
+    ``cookie`` / ``target_xsec_token``, and the legacy-named runtime file
+    supplies only the logged-in account display fields.
+    """
+    cfg = copy.deepcopy(DEFAULT_CONFIG)
+    integration = get_integration("xhs")
+    for flat_key, path in _CONFIG_PATHS.items():
+        found, value = _nested_get(integration, path)
+        if found:
+            cfg[flat_key] = value
+
+    targets = integration.get("targets") or []
+    if targets and isinstance(targets[0], dict):
+        for flat_key, target_key in _TARGET_KEYS.items():
+            if target_key in targets[0]:
+                cfg[flat_key] = targets[0][target_key]
+
+    for flat_key, secret_name in _CONFIG_SECRET_NAMES.items():
+        cfg[flat_key] = get_secret(secret_name)
+
+    cfg.update(_read_runtime_state())
     cfg.setdefault("actors", {})
     for actor in ("aion", "connor"):
         cfg["actors"].setdefault(actor, {"enabled": True})
@@ -137,28 +238,70 @@ def load_config() -> dict[str, Any]:
 
 
 def save_config(updates: dict[str, Any]) -> dict[str, Any]:
+    """Persist updates across config, secrets and runtime state.
+
+    Non-secret knobs go to ``integrations.xhs``, ``cookie`` /
+    ``target_xsec_token`` go to ``secrets.json``, and the logged-in account
+    fields stay in the runtime file. Returns the merged flat view.
+    """
     cfg = load_config()
     prev_target_user_id = str(cfg.get("target_user_id") or "").strip()
     prev_cookie = str(cfg.get("cookie") or "").strip()
+
+    nested: dict[str, Any] = {}
+    runtime_updates: dict[str, Any] = {}
+    target_updates: dict[str, Any] = {}
+
     for key, value in updates.items():
-        if key == "actors" and isinstance(value, dict):
-            actors = cfg.setdefault("actors", {})
+        if key in _RUNTIME_KEYS:
+            runtime_updates[key] = value
+        elif key in _TARGET_KEYS:
+            target_updates[key] = value
+        elif key in _CONFIG_SECRET_NAMES:
+            continue  # handled below (empty means clear)
+        elif key == "actors" and isinstance(value, dict):
+            actors = copy.deepcopy(cfg.get("actors") or {})
             for actor, actor_update in value.items():
                 if actor not in ("aion", "connor") or not isinstance(actor_update, dict):
                     continue
                 actors.setdefault(actor, {})
                 actors[actor].update(actor_update)
-        elif key in DEFAULT_CONFIG:
-            cfg[key] = value
-    new_target_user_id = str(cfg.get("target_user_id") or "").strip()
-    if (
-        "target_user_id" in updates
-        and new_target_user_id != prev_target_user_id
-        and "target_resolved_user_id" not in updates
-    ):
-        cfg["target_resolved_user_id"] = ""
-    _atomic_write_json(CONFIG_PATH, cfg)
+            nested["actors"] = actors
+        elif key in _CONFIG_PATHS:
+            nested[key] = value
+
+    if target_updates:
+        target = _target_from_config(cfg)
+        target.update({_TARGET_KEYS[key]: value for key, value in target_updates.items()})
+        new_target_user_id = str(target.get("user_id") or "").strip()
+        if (
+            "target_user_id" in target_updates
+            and new_target_user_id != prev_target_user_id
+            and "target_resolved_user_id" not in target_updates
+        ):
+            target["resolved_user_id"] = ""
+        nested["targets"] = [target]
+
+    if nested:
+        update_integration("xhs", nested)
+
     new_cookie = str(cfg.get("cookie") or "").strip()
+    if "cookie" in updates:
+        new_cookie = str(updates.get("cookie") or "").strip()
+        if new_cookie:
+            set_secret(_CONFIG_SECRET_NAMES["cookie"], new_cookie)
+        else:
+            clear_secret(_CONFIG_SECRET_NAMES["cookie"])
+    if "target_xsec_token" in updates:
+        token = str(updates.get("target_xsec_token") or "").strip()
+        if token:
+            set_secret(_CONFIG_SECRET_NAMES["target_xsec_token"], token)
+        else:
+            clear_secret(_CONFIG_SECRET_NAMES["target_xsec_token"])
+
+    if runtime_updates:
+        _write_runtime_state(runtime_updates)
+
     if "cookie" in updates and new_cookie and new_cookie != prev_cookie:
         state = load_roam_state()
         if (state.get("circuit_breaker") or {}).get("code") == "LOGIN_EXPIRED":
@@ -194,10 +337,17 @@ def has_xhs_auth(cfg: dict[str, Any] | None = None) -> bool:
 def public_config() -> dict[str, Any]:
     cfg = load_config()
     cookie = cfg.get("cookie") or ""
-    public = {k: v for k, v in cfg.items() if k != "cookie"}
+    xsec_token = cfg.get("target_xsec_token") or ""
+    public = {
+        k: v
+        for k, v in cfg.items()
+        if k not in ("cookie", "target_xsec_token")
+    }
     public["backend"] = "api_worker"
     public["cookie_configured"] = bool(cookie.strip())
     public["cookie_masked"] = mask_cookie(cookie)
+    public["target_xsec_token_configured"] = bool(xsec_token.strip())
+    public["target_xsec_token_masked"] = _mask_secret(xsec_token)
     public["risk_status"] = get_risk_status(cfg)
     public["actor_labels"] = {
         "aion": actor_label("aion"),
@@ -1164,7 +1314,7 @@ def _find_comment_parent_id(comments: list[dict[str, Any]], comment_id: str) -> 
 # ── Logging & target user resolution ──
 
 def _safe_log_payload(payload: dict) -> dict:
-    blocked = {"cookie"}
+    blocked = {"cookie", "target_xsec_token"}
     return {k: v for k, v in payload.items() if k not in blocked}
 
 

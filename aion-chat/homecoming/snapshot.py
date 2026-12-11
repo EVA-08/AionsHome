@@ -26,7 +26,6 @@ _SECRET_SETTING_KEYS = {
     "gemini_key",
     "gemini_free_key",
     "siliconflow_key",
-    "aipro_key",
     "openrouter_key",
     "sentinel_api_key",
     "embedding_api_key",
@@ -229,7 +228,7 @@ def _public_route_descriptors(settings: dict) -> list[dict]:
 def _load_defaults() -> dict:
     from app_supervision_ai import state_cache
     from chatroom import load_chatroom_config
-    from config import SETTINGS, load_cam_config, load_worldbook
+    from config import config_snapshot_flat, load_cam_config, load_worldbook
     from location import (
         load_location_config,
         load_location_status,
@@ -244,7 +243,9 @@ def _load_defaults() -> dict:
     return {
         "worldbook": load_worldbook(),
         "chatroom_config": load_chatroom_config(),
-        "settings": dict(SETTINGS),
+        # Non-secret only: provider keys come from ``get_secret`` at the
+        # portable-route builder, never from this snapshot.
+        "settings": config_snapshot_flat(),
         "location_config": load_location_config(),
         "location_status": load_location_status(),
         "camera_config": load_cam_config(),

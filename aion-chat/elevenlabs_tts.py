@@ -5,11 +5,19 @@ import urllib.request
 
 import httpx
 
-from config import SETTINGS, get_key
+from config import SETTINGS, get_integration, get_key
 
 VOICE_PREFIX = "elevenlabs:"
 MODELS = {"eleven_v4", "eleven_v3"}
 API = "https://api.elevenlabs.io"
+
+
+def _provider_enabled() -> bool:
+    """Normal TTS uses the base switch; expressive voice has its own switch."""
+    section = get_integration("elevenlabs")
+    return bool(
+        section.get("enabled") or section.get("expressive_voice_enabled")
+    )
 
 
 def client():
@@ -23,6 +31,8 @@ def voice_for(sender):
 
 
 async def request_audio(text: str, voice_id: str) -> bytes:
+    if not _provider_enabled():
+        raise ValueError("ElevenLabs 语音集成未开启")
     key = get_key("elevenlabs")
     if not key or not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", voice_id):
         raise ValueError("请先在设置中配置 ElevenLabs Key 和音色")
@@ -48,6 +58,8 @@ async def request_audio(text: str, voice_id: str) -> bytes:
 
 
 async def list_voices() -> list[dict]:
+    if not _provider_enabled():
+        return []
     key = get_key("elevenlabs")
     if not key:
         return []

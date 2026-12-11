@@ -3,19 +3,20 @@ from __future__ import annotations
 
 import asyncio
 import hmac
-import json
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request, HTTPException
 
+from config import DATA_DIR, integration_enabled
+from .credentials import load_credentials
 from .service import Service
 from .store import Store
 from .transport import BotTransport
 from qq_social_process import PORT
 
-DIRECTORY = Path(__file__).resolve().parents[1] / 'data' / 'qq_social'
+DIRECTORY = DATA_DIR / 'qq_social'
 
 
 def create_app(directory=DIRECTORY):
@@ -44,7 +45,13 @@ def create_app(directory=DIRECTORY):
     async def reload_credentials(reconnect=False):
         nonlocal applied, reloading, digest_job
         async with reload_lock:
-            credentials = json.loads((directory/'credentials.json').read_text(encoding='utf8'))
+            # Source of truth is the config store; the facade reload picks up
+            # values written by the home process without touching SETTINGS.
+            credentials = load_credentials(directory, refresh=True)
+            if not integration_enabled("qq"):
+                # The integration switch is off: stop every bot even though
+                # the stored credentials are still valid.
+                credentials = {}
             changed = [actor for actor in ('aion','connor') if applied.get(actor)!=credentials.get(actor)
                        or (reconnect and actor in credentials and
                            (actor not in bot_jobs or bot_jobs[actor].done()

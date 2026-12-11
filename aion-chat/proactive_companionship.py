@@ -10,7 +10,9 @@ from datetime import datetime
 
 import aiosqlite
 
-from config import DB_PATH, SETTINGS, save_settings
+import config
+from config import DB_PATH, SETTINGS, update_config
+
 
 
 PROACTIVE_TYPE = "proactive"
@@ -30,12 +32,11 @@ def _actor_id(actor: str | None) -> str:
 
 
 def is_proactive_enabled(actor: str) -> bool:
-    return bool(SETTINGS.get(_SETTING_KEYS[_actor_id(actor)], False))
+    return bool(config.SETTINGS.get(_SETTING_KEYS[_actor_id(actor)], False))
 
 
 def set_proactive_enabled(actor: str, enabled: bool) -> None:
-    SETTINGS[_SETTING_KEYS[_actor_id(actor)]] = bool(enabled)
-    save_settings(SETTINGS)
+    update_config({_SETTING_KEYS[_actor_id(actor)]: bool(enabled)})
 
 
 def proactive_ability_text(actor: str) -> str:

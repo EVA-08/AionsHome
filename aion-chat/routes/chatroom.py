@@ -18,7 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFil
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from config import DEFAULT_MODEL, DATA_DIR, CODEX_UPLOADS_DIR, ALBUM_IMAGES_DIR, MODELS, SETTINGS, get_sentinel_config, resolve_model_key, resolve_model_transport_mode
+from config import DEFAULT_MODEL, DATA_DIR, CODEX_UPLOADS_DIR, ALBUM_IMAGES_DIR, MODELS, SETTINGS, get_sentinel_config, resolve_model_transport_mode
 from capabilities import is_capability_enabled
 from message_reactions import (
     AUTONOMOUS_NO_REPLY_CAPABILITY_KEY,
@@ -39,6 +39,12 @@ from message_reactions import (
 from database import get_db
 from ws import manager
 from system_logs import emit_chat_debug
+from message_validation import (
+    normalize_feedback,
+    require_actor,
+    require_message,
+    require_non_empty_content,
+)
 from reply_timing import model_started
 from generation_control import (cancellable, cancel_generation, generation_status, GenerationQueue, spawn_generation_task, current_generation, stream_generation_queue)
 from cancelled_reply import save_cancelled_replies
@@ -92,7 +98,6 @@ from stream_safety import (
     consume_safe_stream,
 )
 from safe_live_stream import consume_safe_live_stream, KnownCommandStreamFilter
-from expressive_voice_markup import VOICE_SPAN
 from realtime_stream_transport import consume_realtime_transport
 from band_commands import process_band_vibration, with_band_vibration_attachment
 from hug_pillow_commands import process_hug_pillow_commands
@@ -457,7 +462,6 @@ async def _with_link_previews(content: str, attachments: list | None, *, resolve
     return _dedupe_chatroom_attachments(att_list + previews)
 
 TRANSFER_CMD_PATTERN = re.compile(r'\[转账(?:给([^：:]+?))?[：:]\s*(-?\d+(?:\.\d+)?)\s*元\]')
-_STRUCTURED_LINE_RE = re.compile(r"^\s*(```|[-*+]\s+|\d+[.)]\s+|[>|#]|\|)")
 ORPHAN_HOME_ARGS_PATTERN = re.compile(
     r'(?im)^\s*[^\n\[]+\|(?:mode|hvac_mode|temperature|temp|fan_mode|fan|swing_mode|swing)\s*=[^\n\]]*\]?\s*$'
 )
@@ -465,25 +469,6 @@ _AMBIENT_LAST_TRIGGER_BY_ROOM: dict[str, float] = {}
 _AMBIENT_GENERATING_ROOMS: set[str] = set()
 _AMBIENT_LISTENER_TTL = 18.0
 _AMBIENT_ACTIVE_LISTENER: dict = {}
-
-
-def _normalize_cli_bubble_breaks(text: str, model_key: str | None) -> str:
-    """Gemini CLI often returns casual chat paragraphs separated by single LF only."""
-    resolved_model = resolve_model_key(model_key or DEFAULT_MODEL)
-    if (MODELS.get(resolved_model, {}).get("provider") != "gemini_cli"):
-        return text
-
-    normalized = (text or "").replace("\r\n", "\n").replace("\r", "\n")
-    if not normalized.strip() or VOICE_SPAN.search(normalized):
-        return text
-
-    lines = [line.strip() for line in normalized.split("\n") if line.strip()]
-    if len(lines) < 2:
-        return text
-    if any(_STRUCTURED_LINE_RE.match(line) for line in lines):
-        return text
-
-    return "\n\n".join(lines)
 
 
 def _visible_chatroom_text(text: str) -> str:
@@ -1564,7 +1549,7 @@ async def _chatroom_cam_check(
         sender=sender,
         ai_msg_id=reply_msg_id,
     )
-    full_text = _normalize_cli_bubble_breaks(_visible_chatroom_text(full_text), model_key)
+    full_text = _visible_chatroom_text(full_text)
     saved_model_key = _resolve_connor_model(model_key) if sender == "connor" else model_key
     await _save_msg(room_id, sender, full_text, msg_id=reply_msg_id, auto_tts=tts_from_model, model_key=saved_model_key)
     print(f"[CHATROOM_CAM_CHECK] {sender} 查看监控完成, room={room_id}")
@@ -1635,7 +1620,7 @@ async def _chatroom_activity_check(room_id: str, sender: str, model_key: str, n:
         sender=sender,
         ai_msg_id=reply_msg_id,
     )
-    full_text = _normalize_cli_bubble_breaks(_visible_chatroom_text(full_text), model_key)
+    full_text = _visible_chatroom_text(full_text)
     saved_model_key = _resolve_connor_model(model_key) if sender == "connor" else model_key
     await _save_msg(room_id, sender, full_text, msg_id=reply_msg_id, auto_tts=tts_from_model, model_key=saved_model_key)
     print(f"[CHATROOM_ACTIVITY] {sender} 查看动态完成, room={room_id}, n={n}")
@@ -1645,12 +1630,12 @@ async def _chatroom_poi_check(room_id: str, sender: str, model_key: str, categor
     """聊天室版 POI 搜索：搜索周边 → AI 追加回复到聊天室"""
     from location import (
         load_location_config, load_location_status, save_location_status,
-        amap_poi_search, amap_regeo, format_location_for_prompt,
+        amap_poi_search, amap_regeo, format_location_for_prompt, get_amap_key,
     )
     from config import load_worldbook, SETTINGS
 
     cfg = load_location_config()
-    amap_key = cfg.get("amap_key", "")
+    amap_key = get_amap_key()
     if not amap_key:
         return
 
@@ -1754,7 +1739,7 @@ async def _chatroom_poi_check(room_id: str, sender: str, model_key: str, categor
         sender=sender,
         ai_msg_id=reply_msg_id,
     )
-    full_text = _normalize_cli_bubble_breaks(_visible_chatroom_text(full_text), model_key)
+    full_text = _visible_chatroom_text(full_text)
     saved_model_key = _resolve_connor_model(model_key) if sender == "connor" else model_key
     await _save_msg(room_id, sender, full_text, msg_id=reply_msg_id, auto_tts=tts_from_model, model_key=saved_model_key)
     searched_cats = "、".join(c.strip() for c in categories)
@@ -1843,7 +1828,7 @@ async def _chatroom_web_search(room_id: str, sender: str, model_key: str, payloa
         sender=sender,
         ai_msg_id=reply_msg_id,
     )
-    full_text = _normalize_cli_bubble_breaks(_visible_chatroom_text(clean_web_command_text(full_text)), model_key)
+    full_text = _visible_chatroom_text(clean_web_command_text(full_text))
     if not full_text.strip():
         return
     saved_model_key = _resolve_connor_model(model_key) if sender == "connor" else model_key
@@ -1948,9 +1933,7 @@ async def _chatroom_memory_search(room_id: str, sender: str, model_key: str, pay
         sender=actor,
         ai_msg_id=reply_msg_id,
     )
-    full_text = _normalize_cli_bubble_breaks(
-        _visible_chatroom_text(full_text), model_key
-    )
+    full_text = _visible_chatroom_text(full_text)
     if actor == "connor":
         full_text = _rewrite_connor_paths(full_text)
     if not full_text.strip():
@@ -3317,16 +3300,13 @@ async def delete_message(msg_id: str):
 @router.put("/messages/{msg_id}")
 async def update_message(msg_id: str, body: MsgUpdate):
     """Save an AI text correction without invoking reply/command processing."""
-    if not body.content.strip():
-        raise HTTPException(status_code=400, detail="内容不能为空")
+    require_non_empty_content(body.content)
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
         cur = await db.execute("SELECT * FROM chatroom_messages WHERE id=?", (msg_id,))
         msg = await cur.fetchone()
-        if not msg:
-            raise HTTPException(status_code=404, detail="消息不存在")
-        if msg["sender"] not in ("aion", "connor"):
-            raise HTTPException(status_code=400, detail="这里只能编辑 AI 回复")
+        require_message(msg, detail="消息不存在")
+        require_actor(msg, field="sender", allowed=("aion", "connor"), detail="这里只能编辑 AI 回复")
         await db.execute("UPDATE chatroom_messages SET content=? WHERE id=?", (body.content, msg_id))
         await db.commit()
         data = _chatroom_message_dict(msg)
@@ -3337,12 +3317,7 @@ async def update_message(msg_id: str, body: MsgUpdate):
 
 @router.patch("/messages/{msg_id}/feedback")
 async def update_message_feedback(msg_id: str, body: MessageFeedbackUpdate):
-    rating = (body.rating or "").strip().lower()
-    reason = (body.reason or "").strip()
-    if rating not in ("like", "dislike"):
-        raise HTTPException(status_code=400, detail="rating must be like or dislike")
-    if not reason:
-        raise HTTPException(status_code=400, detail="reason is required")
+    rating, reason = normalize_feedback(body.rating, body.reason)
     now = time.time()
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
@@ -3352,15 +3327,12 @@ async def update_message_feedback(msg_id: str, body: MessageFeedbackUpdate):
             (msg_id,),
         )
         row = await cur.fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="message not found")
-        can_rate = (
-            row["room_type"] == "group" and row["sender"] in ("aion", "connor")
-        ) or (
-            row["room_type"] == "connor_1v1" and row["sender"] == "connor"
-        )
-        if not can_rate:
-            raise HTTPException(status_code=400, detail="only AI messages can be rated here")
+        require_message(row, detail="message not found")
+        allowed = {
+            "group": ("aion", "connor"),
+            "connor_1v1": ("connor",),
+        }.get(row["room_type"], ())
+        require_actor(row, field="sender", allowed=allowed, detail="only AI messages can be rated here")
         created_at = row["ai_feedback_created_at"] or now
         await db.execute(
             "UPDATE chatroom_messages SET ai_feedback_rating=?, ai_feedback_reason=?, "
@@ -4261,7 +4233,6 @@ async def _generate_connor_reply(room_id, room, msgs, _q, context_limit, *, conn
         triggered = {}
 
     clean_text, kitchen_atts = await finish_kitchen_reply(clean_text, actor='connor', state=kitchen_state)
-    clean_text = _normalize_cli_bubble_breaks(clean_text, connor_model_key)
 
     if triggered.get("memory_search") and not clean_text:
         await _q.put({"type": "connor_done", "message": None})
@@ -4545,7 +4516,6 @@ async def _reply_aion(room_id, msgs, context_limit, query_text, model_key, _q, *
         triggered = {}
 
     clean_text, kitchen_atts = await finish_kitchen_reply(clean_text, actor='aion', state=kitchen_state)
-    clean_text = _normalize_cli_bubble_breaks(clean_text, model_key)
 
     if triggered.get("memory_search") and not clean_text:
         await _q.put({"type": "aion_done", "message": None})
@@ -4751,7 +4721,6 @@ async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_
         triggered = {}
 
     clean_text, kitchen_atts = await finish_kitchen_reply(clean_text, actor='connor', state=kitchen_state)
-    clean_text = _normalize_cli_bubble_breaks(clean_text, connor_model_key)
 
     if triggered.get("memory_search") and not clean_text:
         await _q.put({"type": "connor_done", "message": None})
@@ -5245,10 +5214,8 @@ async def set_chatroom_user_reaction(msg_id: str, body: ChatroomUserReactionRequ
             (msg_id,),
         )
         row = await cur.fetchone()
-    if not row:
-        raise HTTPException(status_code=404, detail="message not found")
-    if row["sender"] not in ("aion", "connor"):
-        raise HTTPException(status_code=400, detail="only AI messages can receive user reactions")
+    require_message(row, detail="message not found")
+    require_actor(row, field="sender", allowed=("aion", "connor"), detail="only AI messages can receive user reactions")
 
     raw_emoji = (body.emoji or "").strip()
     if not raw_emoji:
@@ -5272,10 +5239,8 @@ async def clear_chatroom_user_read_stamp(msg_id: str):
             (msg_id,),
         )
         row = await cur.fetchone()
-    if not row:
-        raise HTTPException(status_code=404, detail="message not found")
-    if row["sender"] not in ("aion", "connor"):
-        raise HTTPException(status_code=400, detail="only AI messages can be stamped")
+    require_message(row, detail="message not found")
+    require_actor(row, field="sender", allowed=("aion", "connor"), detail="only AI messages can be stamped")
 
     state = await remove_message_read("chatroom", msg_id, "user")
     await broadcast_reaction_update("chatroom", row["room_id"], msg_id, state)
@@ -5290,11 +5255,14 @@ async def stamp_chatroom_message_read(msg_id: str, body: ChatroomUserReadStampRe
         db.row_factory = aiosqlite.Row
         cur = await db.execute("SELECT * FROM chatroom_messages WHERE id=?", (msg_id,))
         target = await cur.fetchone()
-    if not target:
-        raise HTTPException(status_code=404, detail="message not found")
-    target_actor = str(target["sender"] or "").strip().lower()
-    if target_actor not in ("aion", "connor"):
-        raise HTTPException(status_code=400, detail="only AI messages can be stamped")
+    require_message(target, detail="message not found")
+    target_actor = require_actor(
+        target,
+        field="sender",
+        allowed=("aion", "connor"),
+        detail="only AI messages can be stamped",
+        normalize=lambda value: str(value or "").strip().lower(),
+    )
 
     room_id = target["room_id"]
     state = await record_message_read("chatroom", msg_id, "user", silent_skip=True)

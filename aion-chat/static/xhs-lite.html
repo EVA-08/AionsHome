@@ -972,7 +972,10 @@ async function loadConfig(options = {}) {
   $('writeInput').checked = !!currentConfig.allow_write_comments;
   $('targetUserIdInput').value = currentConfig.target_user_id || '';
   $('targetNicknameInput').value = currentConfig.target_nickname || '';
-  $('targetXsecInput').value = currentConfig.target_xsec_token || '';
+  $('targetXsecInput').value = '';
+  $('targetXsecInput').placeholder = currentConfig.target_xsec_token_configured
+    ? ('已保存：' + currentConfig.target_xsec_token_masked + '（留空保持不变）')
+    : '可选，通常不用填';
   updateTargetSummary();
   $('taskInstructionInput').value = currentConfig.task_instruction || '';
   $('delayInput').value = currentConfig.write_delay_seconds ?? 8;
