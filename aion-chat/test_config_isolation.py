@@ -13,12 +13,14 @@ from pathlib import Path
 
 import pytest
 
+import activity  # imported before isolated_data_dir runs; derived path must move
 import config
 import database
 
 
 LIVE_DATA_DIR = (Path(config.__file__).resolve().parent / "data").resolve()
 SESSION_DATA_DIR = Path(os.environ["AIONSHOME_DATA_DIR"]).resolve()
+_FIRST_ISOLATED_ROOT: Path | None = None
 
 
 def _file_state(path: Path):
@@ -147,6 +149,8 @@ def test_isolated_data_dir_fixture_rebinds_all_data_paths(isolated_data_dir):
         ("mcp_servers.home_assistant_server", "ALIASES_PATH"),
         ("routes.homecoming", "RETURN_QUARANTINE_ROOT"),
         ("qq_social.worker", "DIRECTORY"),
+        ("qq_social.media", "DIRECTORY"),
+        ("qq_social_process", "DIRECTORY"),
         ("intimacy_skill", "_STATE_PATH"),
     ],
 )
@@ -156,6 +160,35 @@ def test_module_level_data_paths_follow_the_temp_root(module_name, attribute):
 
     assert path.is_relative_to(Path(config.DATA_DIR).resolve())
     assert not path.is_relative_to(LIVE_DATA_DIR)
+
+
+def test_qq_media_attachment_lookup_uses_the_temp_root():
+    from ai_providers import _resolve_attachment_path
+
+    path = _resolve_attachment_path("/qq-media/test.jpg")
+
+    assert path is not None
+    assert Path(path).resolve().is_relative_to(Path(config.DATA_DIR).resolve())
+
+
+def test_isolated_data_dir_rebinds_derived_module_paths(isolated_data_dir):
+    global _FIRST_ISOLATED_ROOT
+
+    root = Path(isolated_data_dir).resolve()
+    _FIRST_ISOLATED_ROOT = root
+
+    assert Path(activity.ACTIVITY_LOGS_DIR).resolve() == root / "activity_logs"
+
+
+def test_derived_module_paths_move_to_the_next_isolated_root(isolated_data_dir):
+    root = Path(isolated_data_dir).resolve()
+    moved = Path(activity.ACTIVITY_LOGS_DIR).resolve()
+
+    assert moved == root / "activity_logs"
+    assert moved != SESSION_DATA_DIR
+    if _FIRST_ISOLATED_ROOT is not None:
+        assert root != _FIRST_ISOLATED_ROOT
+        assert moved != _FIRST_ISOLATED_ROOT / "activity_logs"
 
 
 def test_seeded_settings_fixture_writes_into_the_isolated_root(

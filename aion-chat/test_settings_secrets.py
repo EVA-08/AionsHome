@@ -81,7 +81,7 @@ def seed_values() -> dict:
 
 
 @pytest.fixture
-def seeded_settings(app_client, monkeypatch) -> dict:
+def pinned_settings(app_client, monkeypatch) -> dict:
     """Seed known secrets into the settings dicts the endpoint modules read.
 
     ``isolated_data_dir`` rebinds modules imported before it runs; modules
@@ -128,7 +128,7 @@ def test_mask_secret_rules():
     assert mask_secret(TOP_SECRET) == expected_mask(TOP_SECRET)
 
 
-def test_get_settings_hides_every_secret_shape(seeded_settings, app_client):
+def test_get_settings_hides_every_secret_shape(pinned_settings, app_client):
     response = app_client.get("/api/settings")
     assert response.status_code == 200
     body = response.json()
@@ -171,7 +171,7 @@ def test_get_settings_hides_every_secret_shape(seeded_settings, app_client):
 
 
 def test_put_three_state_keeps_absent_and_null_writes_and_clears(
-    seeded_settings, app_client
+    pinned_settings, app_client
 ):
     import config
 
@@ -201,7 +201,7 @@ def test_put_three_state_keeps_absent_and_null_writes_and_clears(
 
 
 def test_nested_image_presets_merge_by_id_and_hydrate_stored_keys(
-    seeded_settings, app_client
+    pinned_settings, app_client
 ):
     import config
 
@@ -244,7 +244,7 @@ def test_nested_image_presets_merge_by_id_and_hydrate_stored_keys(
     assert returned["img2"]["api_key_masked"] == expected_mask(updated_key)
 
 
-def test_new_image_preset_without_key_is_rejected(seeded_settings, app_client):
+def test_new_image_preset_without_key_is_rejected(pinned_settings, app_client):
     import config
 
     before = _presets_by_id(config.SETTINGS["image_gen_api_presets"])
@@ -269,7 +269,7 @@ def test_new_image_preset_without_key_is_rejected(seeded_settings, app_client):
     assert "brand-new" not in after
 
 
-def test_clearing_existing_image_preset_key_is_rejected(seeded_settings, app_client):
+def test_clearing_existing_image_preset_key_is_rejected(pinned_settings, app_client):
     import config
 
     response = app_client.put(
@@ -294,7 +294,7 @@ def test_clearing_existing_image_preset_key_is_rejected(seeded_settings, app_cli
 
 
 def test_custom_route_hydrates_absent_key_and_allows_empty_key(
-    seeded_settings, app_client
+    pinned_settings, app_client
 ):
     import config
 
@@ -347,7 +347,7 @@ def test_custom_route_hydrates_absent_key_and_allows_empty_key(
 
 
 def test_put_settings_temperature_and_worldbook_responses_hide_secrets(
-    seeded_settings, app_client
+    pinned_settings, app_client
 ):
     calls = (
         ("/api/settings", {}),

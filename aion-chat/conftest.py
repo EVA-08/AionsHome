@@ -24,6 +24,11 @@ _SESSION_DATA_DIR = Path(tempfile.mkdtemp(prefix=f"aionshome-tests-{os.getpid()}
 os.environ["AIONSHOME_DATA_DIR"] = str(_SESSION_DATA_DIR)
 atexit.register(shutil.rmtree, _SESSION_DATA_DIR, ignore_errors=True)
 
+# Every data root this conftest has produced: the session root plus each
+# per-test root. Modules imported before a fixture may hold a ``Path`` derived
+# from any of these, so rebinding scans for values under all of them.
+_TRACKED_DATA_ROOTS: set[Path] = {_SESSION_DATA_DIR.resolve()}
+
 
 def _project_modules(base_dir: Path):
     """Yield already-imported production modules that live in this tree.
@@ -47,16 +52,42 @@ def _project_modules(base_dir: Path):
             yield module
 
 
+def _relative_under_tracked_root(path: Path) -> Path | None:
+    """Return ``path`` relative to a tracked data root, or ``None``."""
+    try:
+        resolved = path.resolve()
+    except OSError:
+        return None
+    for tracked in _TRACKED_DATA_ROOTS:
+        try:
+            return resolved.relative_to(tracked)
+        except ValueError:
+            continue
+    return None
+
+
 def _rebind_data_paths(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Point config and every already-imported project module at ``root``.
 
     Path constants are bound at import, so monkeypatching only ``config`` would
     leave ``from config import DB_PATH`` imports stale. Rebind every project
     module attribute that still holds an old path (or the old SETTINGS dict).
-    Module-level derived state (for example ``config.MODELS``) is not
-    re-derived; use this fixture for fresh settings/DB/storage paths.
+    Derived paths such as ``activity.ACTIVITY_LOGS_DIR`` are also moved: any
+    ``Path`` resolving under a previously tracked data root is re-anchored to
+    the same relative suffix under ``root``.
+
+    Remaining limitation: only module attributes that are ``Path`` objects are
+    scanned. Paths cached inside objects (or stored as strings) are not
+    rebound. A module first imported *after* a fixture's setup binds to the
+    then-current (already isolated) root, but moves to a stable root only when
+    a later ``isolated_data_dir`` fixture runs.
     """
     import config
+
+    root = Path(root).resolve()
+    # Seed with the root config resolved before this rebind, in case it differs
+    # from conftest's session directory (for example a caller override).
+    _TRACKED_DATA_ROOTS.add(Path(config.DATA_DIR).resolve())
 
     old_paths = {
         name: Path(getattr(config, name)) for name in config.DATA_PATH_NAMES
@@ -79,10 +110,28 @@ def _rebind_data_paths(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     base_dir = Path(config.BASE_DIR)
     for module in _project_modules(base_dir):
         for attribute, value in list(vars(module).items()):
-            if isinstance(value, Path) and value in replacements:
-                monkeypatch.setattr(module, attribute, replacements[value], raising=False)
+            if isinstance(value, Path):
+                if value in replacements:
+                    monkeypatch.setattr(
+                        module, attribute, replacements[value], raising=False
+                    )
+                    continue
+                suffix = _relative_under_tracked_root(value)
+                if suffix is None:
+                    continue
+                target = root / suffix
+                # Mirror import-time behaviour for derived directories such as
+                # ``activity_logs``: writers may open() without mkdir().
+                try:
+                    if value.is_dir():
+                        target.mkdir(parents=True, exist_ok=True)
+                except OSError:
+                    pass
+                monkeypatch.setattr(module, attribute, target, raising=False)
             elif value is old_settings:
                 monkeypatch.setattr(module, attribute, new_settings, raising=False)
+
+    _TRACKED_DATA_ROOTS.add(root)
 
 
 @pytest.fixture(scope="session")

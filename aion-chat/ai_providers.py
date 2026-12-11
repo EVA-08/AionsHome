@@ -362,7 +362,7 @@ def _resolve_attachment_path(att) -> Path | None:
         name = att[len('/qq-media/'):]
         if not re.fullmatch(r'[a-zA-Z0-9_-]+\.jpg', name):
             return None
-        return Path(__file__).resolve().parent / 'data/qq_social/media' / name
+        return DATA_DIR / 'qq_social/media' / name
     if att.startswith("/cr-uploads/"):
         # /cr-uploads/2026-05-07/xxx.jpg → CODEX_UPLOADS_DIR/2026-05-07/xxx.jpg
         rel = att[len("/cr-uploads/"):]

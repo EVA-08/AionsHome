@@ -1,9 +1,11 @@
 """HTTP serialization for settings payloads (P0 minimal masking, #20).
 
 Secrets live in ``settings.json`` exactly as before; only the response layer is
-changed. Every endpoint that returns a settings or preset structure goes through
+changed. The settings and preset endpoints in scope for #20 all go through
 :func:`serialize_settings_response`, so there is a single place that decides
-which fields are secret.
+which fields are secret. The WeChat-bridge token endpoints
+(``GET/PUT /api/settings/wechat-bridge``) intentionally remain outside P0 scope
+and are unchanged.
 
 The stored format is unchanged deliberately: P2 owns splitting configuration
 and secrets into separate files.
