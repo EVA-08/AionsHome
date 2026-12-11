@@ -85,6 +85,43 @@ def test_settings_split_into_config_and_secrets(tmp_path):
     assert plan["conflicts"] == []
 
 
+def test_wechat_runtime_state_is_reported_and_split_switches_are_derived(tmp_path):
+    runtime_keys = {
+        "wechat_last_route": {"source_type": "aion_private", "source_id": "conv-1"},
+        "wechat_bridge_bindings": {"aion_private:conv-1": {"source_id": "conv-1"}},
+        "wechat_bridge_pending_bindings": {"ABC": {"code": "ABC"}},
+        "wechat_bridge_pending_images": {"bot:peer": {"images": []}},
+        "wechat_bridge_last_send": {"ok": True},
+        "wechat_mode_sessions": {"[]": {"enabled": True}},
+    }
+    _write_json(
+        tmp_path / "settings.json",
+        {
+            "wechat_bridge_enabled": True,
+            "wechat_bridge_transport": "openclaw",
+            "wechat_bridge_openclaw_home": "C:/openclaw",
+            **runtime_keys,
+        },
+    )
+
+    plan = legacy_settings_import.build_plan(tmp_path)
+    wechat = plan["config"]["integrations"]["wechat"]
+
+    assert wechat["enabled"] is True
+    assert wechat["transport"] == "openclaw"
+    assert wechat["openclaw_enabled"] is True
+    assert wechat["webhook_enabled"] is False
+    for key in runtime_keys:
+        assert {
+            "source": "settings.json",
+            "key": key,
+            "reason": "runtime_state",
+        } in plan["unmapped"]
+    config_text = _plan_json(plan["config"])
+    for key in runtime_keys:
+        assert key not in config_text
+
+
 def test_legacy_image_triple_becomes_default_preset(tmp_path):
     _write_json(
         tmp_path / "settings.json",
@@ -342,18 +379,45 @@ def test_qq_credentials_map_ids_to_config_and_secret_to_secrets(tmp_path):
         "aion": "10001",
         "connor": "10002",
     }
+    # Every actor keeps its own secret; no lossy conflict.
     assert (
-        plan["secrets"]["integrations.qq.app_secret"]
+        plan["secrets"]["integrations.qq.app_ids.aion.app_secret"]
         == "QQ-AION-SECRET-0123456789"
     )
-    # The second actor's secret cannot share the single stable name: it is
-    # reported as a conflict, never silently dropped.
-    assert {
-        "target": "secrets.integrations.qq.app_secret",
-        "sources": ["qq_social/credentials.json:aion", "qq_social/credentials.json:connor"],
-    } in plan["conflicts"]
-    assert "QQ-AION-SECRET-0123456789" not in _plan_json(plan["conflicts"])
-    assert "QQ-CONNOR-SECRET-0123456789" not in _plan_json(plan["conflicts"])
+    assert (
+        plan["secrets"]["integrations.qq.app_ids.connor.app_secret"]
+        == "QQ-CONNOR-SECRET-0123456789"
+    )
+    assert plan["conflicts"] == []
+    assert "QQ-AION-SECRET-0123456789" not in _plan_json(plan["config"])
+    assert "QQ-CONNOR-SECRET-0123456789" not in _plan_json(plan["config"])
+    assert "QQ-AION-SECRET-0123456789" not in _plan_json(plan["unmapped"])
+    assert "QQ-CONNOR-SECRET-0123456789" not in _plan_json(plan["unmapped"])
+
+
+def test_each_qq_actor_secret_round_trips_through_the_store(tmp_path):
+    _write_json(
+        tmp_path / "qq_social" / "credentials.json",
+        {
+            "aion": {"app_id": "10001", "secret": "QQ-AION-SECRET-0123456789"},
+            "connor": {"app_id": "10002", "secret": "QQ-CONNOR-SECRET-0123456789"},
+        },
+    )
+
+    plan = legacy_settings_import.build_plan(tmp_path)
+    legacy_settings_import.apply_plan(plan, tmp_path)
+
+    state = config_store.load_state(tmp_path)
+    assert state.get_secret("integrations.qq.app_ids.aion.app_secret") == (
+        "QQ-AION-SECRET-0123456789"
+    )
+    assert state.get_secret("integrations.qq.app_ids.connor.app_secret") == (
+        "QQ-CONNOR-SECRET-0123456789"
+    )
+    assert state.config["integrations"]["qq"]["app_ids"] == {
+        "aion": "10001",
+        "connor": "10002",
+    }
 
 
 # ── OpenClaw ─────────────────────────────────────────────────────────────────

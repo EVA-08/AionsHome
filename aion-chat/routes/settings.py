@@ -566,6 +566,8 @@ async def update_song_gen_setting(body: SongGenToggle):
 class WeChatBridgeSettingsUpdate(BaseModel):
     enabled: Optional[bool] = None
     transport: Optional[str] = None
+    webhook_enabled: Optional[bool] = None
+    openclaw_enabled: Optional[bool] = None
     webhook_url: Optional[str] = None
     webhook_token: Optional[str] = None
     inbound_token: Optional[str] = None
@@ -579,71 +581,160 @@ class WeChatBridgeBindingCreate(BaseModel):
     ttl_seconds: Optional[int] = None
 
 
-@router.get("/api/settings/wechat-bridge")
-async def get_wechat_bridge_setting():
+def _wechat_secret_shape(name: str) -> dict:
+    """Masked / configured / source shape; never the raw token."""
+    from settings_serialization import mask_secret
+
+    value = config.get_secret(name)
+    source = config.secret_sources().get(name, "none")
+    return {
+        "masked": mask_secret(value),
+        "configured": bool(value),
+        "source": source,
+    }
+
+
+def _wechat_bridge_payload() -> dict:
+    """Compatibility payload for GET/PUT, with token shapes but no raw values."""
     from wechat_bridge import public_wechat_bindings
     from wechat_mode import public_wechat_modes
+    import wechat_runtime
+
+    section = config.get_integration("wechat")
+    state = wechat_runtime.state()
 
     openclaw_accounts = []
     openclaw_status_error = ""
     try:
         from openclaw_weixin import summarize_accounts
 
-        openclaw_accounts = summarize_accounts(SETTINGS.get("wechat_bridge_openclaw_home") or None)
+        openclaw_accounts = summarize_accounts(section.get("openclaw_home") or None)
     except Exception as exc:
         openclaw_status_error = str(exc)
 
-    pending = SETTINGS.get("wechat_bridge_pending_bindings")
+    pending = state.get("wechat_bridge_pending_bindings")
     if not isinstance(pending, dict):
         pending = {}
+    webhook = _wechat_secret_shape("wechat_bridge_webhook_token")
+    inbound = _wechat_secret_shape("wechat_bridge_inbound_token")
+    legacy_enabled = bool(
+        section.get("enabled")
+        or section.get("webhook_enabled")
+        or section.get("openclaw_enabled")
+    )
     return {
-        "wechat_bridge_enabled": SETTINGS.get("wechat_bridge_enabled", False),
-        "wechat_bridge_transport": SETTINGS.get("wechat_bridge_transport", "webhook"),
-        "wechat_bridge_webhook_url": SETTINGS.get("wechat_bridge_webhook_url", ""),
-        "wechat_bridge_webhook_token": SETTINGS.get("wechat_bridge_webhook_token", ""),
-        "wechat_bridge_inbound_token": SETTINGS.get("wechat_bridge_inbound_token", ""),
-        "wechat_bridge_openclaw_home": SETTINGS.get("wechat_bridge_openclaw_home", ""),
-        "wechat_bridge_context_stale_seconds": SETTINGS.get("wechat_bridge_context_stale_seconds", 15 * 60),
-        "wechat_bridge_last_send": SETTINGS.get("wechat_bridge_last_send"),
+        "wechat_bridge_enabled": legacy_enabled,
+        "wechat_bridge_transport": section.get("transport", "webhook"),
+        "wechat_bridge_webhook_enabled": bool(section.get("webhook_enabled")),
+        "wechat_bridge_openclaw_enabled": bool(section.get("openclaw_enabled")),
+        "wechat_bridge_webhook_url": section.get("webhook_url", ""),
+        "wechat_bridge_openclaw_home": section.get("openclaw_home", ""),
+        "wechat_bridge_context_stale_seconds": section.get(
+            "context_stale_seconds", 15 * 60
+        ),
+        "wechat_bridge_webhook_token_masked": webhook["masked"],
+        "wechat_bridge_webhook_token_configured": webhook["configured"],
+        "wechat_bridge_webhook_token_source": webhook["source"],
+        "wechat_bridge_inbound_token_masked": inbound["masked"],
+        "wechat_bridge_inbound_token_configured": inbound["configured"],
+        "wechat_bridge_inbound_token_source": inbound["source"],
+        "wechat_bridge_last_send": state.get("wechat_bridge_last_send"),
         "openclaw_accounts": openclaw_accounts,
         "openclaw_status_error": openclaw_status_error,
-        "bindings": public_wechat_bindings(settings=SETTINGS),
-        "modes": public_wechat_modes(SETTINGS),
+        "bindings": public_wechat_bindings(settings=state),
+        "modes": public_wechat_modes(state),
         "pending_bindings": list(pending.values()),
     }
 
 
+@router.get("/api/settings/wechat-bridge")
+async def get_wechat_bridge_setting():
+    return _wechat_bridge_payload()
+
+
 @router.put("/api/settings/wechat-bridge")
 async def update_wechat_bridge_setting(body: WeChatBridgeSettingsUpdate):
-    if body.enabled is not None:
-        SETTINGS["wechat_bridge_enabled"] = bool(body.enabled)
+    from settings_serialization import mask_secret
+
+    section = config.get_integration("wechat")
+    updates: Dict[str, Any] = {}
+    clear_secrets: list[str] = []
+
     if body.transport is not None:
         transport = body.transport.strip().lower()
         if transport not in ("webhook", "openclaw"):
             raise HTTPException(status_code=400, detail="transport must be webhook or openclaw")
-        SETTINGS["wechat_bridge_transport"] = transport
+        updates["wechat_bridge_transport"] = transport
+
+    webhook_enabled = (
+        bool(body.webhook_enabled)
+        if body.webhook_enabled is not None
+        else bool(section.get("webhook_enabled"))
+    )
+    openclaw_enabled = (
+        bool(body.openclaw_enabled)
+        if body.openclaw_enabled is not None
+        else bool(section.get("openclaw_enabled"))
+    )
+    if body.enabled is not None:
+        # Legacy master switch: apply to the selected transport only.
+        transport = updates.get(
+            "wechat_bridge_transport", section.get("transport") or "webhook"
+        )
+        webhook_enabled = bool(body.enabled) and transport == "webhook"
+        openclaw_enabled = bool(body.enabled) and transport == "openclaw"
+    if (
+        body.enabled is not None
+        or body.webhook_enabled is not None
+        or body.openclaw_enabled is not None
+    ):
+        updates["wechat_bridge_webhook_enabled"] = webhook_enabled
+        updates["wechat_bridge_openclaw_enabled"] = openclaw_enabled
+        updates["wechat_bridge_enabled"] = bool(
+            webhook_enabled or openclaw_enabled
+        )
+
     if body.webhook_url is not None:
-        SETTINGS["wechat_bridge_webhook_url"] = body.webhook_url.strip()
-    if body.webhook_token is not None:
-        SETTINGS["wechat_bridge_webhook_token"] = body.webhook_token.strip()
-    if body.inbound_token is not None:
-        SETTINGS["wechat_bridge_inbound_token"] = body.inbound_token.strip()
+        updates["wechat_bridge_webhook_url"] = body.webhook_url.strip()
     if body.openclaw_home is not None:
-        SETTINGS["wechat_bridge_openclaw_home"] = body.openclaw_home.strip()
+        updates["wechat_bridge_openclaw_home"] = body.openclaw_home.strip()
     if body.context_stale_seconds is not None:
-        SETTINGS["wechat_bridge_context_stale_seconds"] = max(60, int(body.context_stale_seconds))
-    save_settings(SETTINGS)
-    return {
-        "ok": True,
-        "wechat_bridge_enabled": SETTINGS.get("wechat_bridge_enabled", False),
-        "wechat_bridge_transport": SETTINGS.get("wechat_bridge_transport", "webhook"),
-        "wechat_bridge_webhook_url": SETTINGS.get("wechat_bridge_webhook_url", ""),
-    }
+        updates["wechat_bridge_context_stale_seconds"] = max(
+            60, int(body.context_stale_seconds)
+        )
+
+    for field, name in (
+        ("webhook_token", "wechat_bridge_webhook_token"),
+        ("inbound_token", "wechat_bridge_inbound_token"),
+    ):
+        value = getattr(body, field)
+        if value is None:
+            continue
+        value = value.strip()
+        if not value:
+            clear_secrets.append(name)
+            continue
+        # A masked value echoing back from the settings UI is never persisted.
+        if "*" in value and value == mask_secret(config.get_secret(name)):
+            continue
+        updates[name] = value
+
+    try:
+        config.apply_settings(updates, clear_secrets=clear_secrets)
+    except config.ConfigValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except config.ConfigLockTimeout as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    payload = _wechat_bridge_payload()
+    payload["ok"] = True
+    return payload
 
 
 @router.post("/api/settings/wechat-bridge/bindings")
 async def create_wechat_bridge_binding(body: WeChatBridgeBindingCreate):
     from wechat_bridge import create_wechat_pending_binding, get_recorded_wechat_route
+    import wechat_runtime
 
     route = get_recorded_wechat_route()
     source_type = (body.source_type or route.get("source_type") or "").strip()
@@ -651,15 +742,21 @@ async def create_wechat_bridge_binding(body: WeChatBridgeBindingCreate):
     if not source_type or not source_id:
         raise HTTPException(status_code=400, detail="source_type and source_id are required when no recent WeChat route exists")
 
-    SETTINGS["wechat_bridge_enabled"] = True
-    SETTINGS["wechat_bridge_transport"] = "openclaw"
+    config.apply_settings(
+        {
+            "wechat_bridge_enabled": True,
+            "wechat_bridge_transport": "openclaw",
+            "wechat_bridge_openclaw_enabled": True,
+        }
+    )
+    state = wechat_runtime.state()
     pending = create_wechat_pending_binding(
         source_type=source_type,
         source_id=source_id,
         ttl_seconds=body.ttl_seconds or 10 * 60,
-        settings=SETTINGS,
+        settings=state,
     )
-    save_settings(SETTINGS)
+    wechat_runtime.save()
     return {
         "ok": True,
         "code": pending["code"],

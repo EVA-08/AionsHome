@@ -135,7 +135,7 @@ class WeChatBindingTests(unittest.TestCase):
 
     def test_dispatch_records_openclaw_send_attempt_without_message_content(self):
         from wechat_bridge import create_wechat_binding, dispatch_wechat_message
-        import config
+        import wechat_runtime
 
         settings = {"wechat_bridge_enabled": True, "wechat_bridge_transport": "openclaw"}
         create_wechat_binding(
@@ -149,8 +149,13 @@ class WeChatBindingTests(unittest.TestCase):
         )
 
         send_text = AsyncMock(return_value={"ok": True, "response": {"ret": 0}})
-        with patch.object(config, "SETTINGS", settings), \
-             patch.object(config, "save_settings"), \
+        with patch.object(wechat_runtime, "state", return_value=settings), \
+             patch.object(wechat_runtime, "save"), \
+             patch("config.get_integration", return_value={
+                 "openclaw_enabled": True,
+                 "enabled": True,
+                 "transport": "openclaw",
+             }), \
              patch("wechat_bridge.time.time", return_value=1310), \
              patch("openclaw_weixin.send_text_message", send_text):
             result = asyncio.run(dispatch_wechat_message(

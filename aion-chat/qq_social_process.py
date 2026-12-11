@@ -46,11 +46,21 @@ def ensure_started():
         return _ensure_started()
 
 
+def _has_credentials() -> bool:
+    from qq_social.credentials import has_credentials
+
+    try:
+        return has_credentials(DIRECTORY)
+    except Exception:
+        # A config read failure must not keep the supervisor from retrying.
+        return False
+
+
 def _ensure_started():
     global _last_start, _start_attempts
     if (DIRECTORY/'connection.paused').exists():
         return False
-    if not (DIRECTORY/'credentials.json').is_file() or not (DIRECTORY/'management.key').is_file():
+    if not _has_credentials() or not (DIRECTORY/'management.key').is_file():
         return False
     if reachable():
         _start_attempts = 0
@@ -80,7 +90,7 @@ async def supervise():
             await asyncio.to_thread(ensure_started)
         except Exception:
             pass  # QQ must never block or fail the home server
-        if (DIRECTORY/'connection.paused').exists() or not (DIRECTORY/'credentials.json').exists():
+        if (DIRECTORY/'connection.paused').exists() or not _has_credentials():
             await _wake.wait()  # No timers, socket probes, or process launches while stopped.
         else:
             try:
