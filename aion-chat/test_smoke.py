@@ -131,8 +131,9 @@ def test_main_path_smoke(smoke_app, smoke_settings, smoke_fake_providers):
     assert listing.status_code == 200
     assert [item["content"] for item in listing.json()["items"]] == [memory_token]
 
-    # 5. Settings endpoint stays usable. Ticket #20 will recurse over this
-    #    structure and assert the seeded secrets never appear in it.
+    # 5. Settings endpoint stays usable and every implanted secret is masked.
+    #    Scan the whole serialized response, not individual fields, so a new
+    #    leaking field cannot slip through.
     settings_response = client.get("/api/settings")
     assert settings_response.status_code == 200
     body = settings_response.json()
@@ -141,3 +142,36 @@ def test_main_path_smoke(smoke_app, smoke_settings, smoke_fake_providers):
     assert body["image_gen_active_preset_id"] == "smoke"
     assert [preset["id"] for preset in body["image_gen_api_presets"]] == ["smoke"]
     assert [route["id"] for route in body["custom_model_routes"]] == ["smoke_route"]
+
+    top_secret = smoke_settings["gemini_key"]
+    short_secret = smoke_settings["aipro_key"]
+    image_secret = smoke_settings["image_gen_api_presets"][0]["api_key"]
+    route_secret = smoke_settings["custom_model_routes"][0]["api_key"]
+
+    serialized = json.dumps(body, ensure_ascii=False)
+    for raw in (top_secret, short_secret, image_secret, route_secret):
+        assert raw not in serialized, raw
+
+    def _assert_mask_covers(masked: str, raw: str, label: str) -> None:
+        assert masked, label
+        assert masked != raw, label
+        assert raw not in masked, label
+        assert masked.startswith(raw[:4]) and masked.endswith(raw[-4:]), label
+        assert set(masked[4:-4]) == {"*"}, label
+
+    _assert_mask_covers(body["gemini_key_masked"], top_secret, "gemini_key_masked")
+    assert body["aipro_key_masked"] == "****"
+    _assert_mask_covers(
+        body["image_gen_api_key_masked"], image_secret, "image_gen_api_key_masked"
+    )
+
+    preset = body["image_gen_api_presets"][0]
+    assert "api_key" not in preset
+    _assert_mask_covers(
+        preset["api_key_masked"], image_secret, "image_gen_api_presets[0].api_key_masked"
+    )
+    route = body["custom_model_routes"][0]
+    assert "api_key" not in route
+    _assert_mask_covers(
+        route["api_key_masked"], route_secret, "custom_model_routes[0].api_key_masked"
+    )
