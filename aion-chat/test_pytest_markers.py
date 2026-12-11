@@ -61,7 +61,11 @@ def _collected_test_names(tmp_path, *extra_args):
     probe = tmp_path / "test_marker_probe.py"
     probe.write_text(PROBE_MODULE, encoding="utf-8")
     env = dict(os.environ)
-    env.pop("PYTEST_ADDOPTS", None)
+    # The probe must be hermetic: inherited pytest/session variables would make
+    # the child pytest load the project conftest or a stale data root.
+    for name in ("PYTEST_ADDOPTS", "PYTEST_CURRENT_TEST", "PYTEST_DEBUG_TEMPROOT",
+                 "AIONSHOME_DATA_DIR"):
+        env.pop(name, None)
     result = subprocess.run(
         [
             sys.executable,

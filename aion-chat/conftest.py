@@ -128,10 +128,33 @@ def _rebind_data_paths(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
                 except OSError:
                     pass
                 monkeypatch.setattr(module, attribute, target, raising=False)
-            elif value is old_settings:
+            elif isinstance(value, dict) and (
+                attribute == "SETTINGS" or value is old_settings
+            ):
+                # The shared settings view must stay one object even if a
+                # module was imported after an earlier rebind left it stale.
                 monkeypatch.setattr(module, attribute, new_settings, raising=False)
 
     _TRACKED_DATA_ROOTS.add(root)
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_teardown(item, nextitem):
+    """Re-point every module's ``SETTINGS`` view at the live config object.
+
+    A few suites swap ``config.SETTINGS`` directly for a temporary store. The
+    config module is the single write path in production, but test-local swaps
+    must not leave other modules holding a stale dict, or a store-backed write
+    would update one view while readers observe another.
+    """
+    yield
+    import config
+
+    current = config.SETTINGS
+    for module in _project_modules(Path(config.BASE_DIR)):
+        value = vars(module).get("SETTINGS")
+        if isinstance(value, dict) and value is not current:
+            setattr(module, "SETTINGS", current)
 
 
 @pytest.fixture(scope="session")

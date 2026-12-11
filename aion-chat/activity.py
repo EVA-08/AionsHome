@@ -981,9 +981,8 @@ def is_activity_tracking_enabled() -> bool:
 
 def set_activity_tracking_enabled(enabled: bool):
     """设置活动追踪总开关"""
-    from config import SETTINGS, save_settings
-    SETTINGS["activity_tracking_enabled"] = enabled
-    save_settings(SETTINGS)
+    from config import update_config
+    update_config({"activity_tracking_enabled": bool(enabled)})
 
 
 def get_activity_summary_for_prompt(n: int = 6) -> str:

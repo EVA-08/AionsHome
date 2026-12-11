@@ -51,6 +51,8 @@ _DATA_FILE_PATHS = {
     "DEFAULT_ROUTINE_PATH": "default_routine.json",
     "INDEX_PATH": "chats/_index.json",
     "ANTIGRAVITY_MODELS_PATH": "antigravity_models.json",
+    # Runtime scheduling state, deliberately outside config.json (#46).
+    "IDLE_AUTONOMY_STATE_PATH": "idle_autonomy_state.json",
 }
 
 DATA_PATH_NAMES = _DATA_DIR_NAMES + tuple(_DATA_FILE_PATHS)

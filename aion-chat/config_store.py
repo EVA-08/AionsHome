@@ -100,8 +100,6 @@ class IdleAutonomyConfig(_StrictModel):
     interval_minutes: int = 120
     interval_min_minutes: int = 120
     interval_max_minutes: int = 120
-    next_delay_minutes: int = 0
-    last_actor: str = ""
     actions: dict[str, bool] = Field(default_factory=dict)
 
 
@@ -528,12 +526,6 @@ _FLAT_CONFIG_PATHS: dict[str, tuple[str, ...]] = {
         "idle_autonomy",
         "interval_max_minutes",
     ),
-    "idle_autonomy_next_delay_minutes": (
-        "core",
-        "idle_autonomy",
-        "next_delay_minutes",
-    ),
-    "idle_autonomy_last_actor": ("core", "idle_autonomy", "last_actor"),
     "idle_autonomy_actions": ("core", "idle_autonomy", "actions"),
     "proactive_companionship_aion_enabled": (
         "core",
@@ -1666,7 +1658,7 @@ def update_config(
             environ=environ,
             legacy_settings_path=None,
             legacy_flat=None,
-            strict_cross_domain=True,
+            strict_cross_domain=_touches_cross_domain(updates, []),
             passthrough=_unknown_flat_keys(flat),
         )
 

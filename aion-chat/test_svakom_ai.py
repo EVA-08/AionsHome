@@ -7,12 +7,16 @@ from unittest.mock import AsyncMock
 
 
 @pytest.fixture
-def isolated(monkeypatch):
-    monkeypatch.setitem(capabilities.SETTINGS, 'toy_profile', 'svakom')
+def isolated(isolated_data_dir, monkeypatch):
+    import config
+
+    config.update_config({
+        'toy_profile': 'svakom',
+        capabilities.CAPABILITY_SETTINGS_KEY: {
+            item.key: False for item in capabilities.CAPABILITY_DEFS
+        },
+    })
     monkeypatch.setattr(svakom_ai, '_reports', {}, raising=False)
-    monkeypatch.setitem(capabilities.SETTINGS, capabilities.CAPABILITY_SETTINGS_KEY,
-                        {item.key: False for item in capabilities.CAPABILITY_DEFS})
-    monkeypatch.setattr(capabilities, 'save_settings', lambda settings: None)
     monkeypatch.setattr(context_builder, 'get_device_context_for_prompt', lambda: '')
     return monkeypatch
 

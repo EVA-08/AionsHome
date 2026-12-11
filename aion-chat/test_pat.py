@@ -298,7 +298,7 @@ class PatTests(unittest.TestCase):
         from routes.capabilities import router
 
         self.client.app.include_router(router)
-        with patch.dict(capabilities.SETTINGS, {capabilities.CAPABILITY_SETTINGS_KEY: {}}), patch.object(capabilities, 'save_settings'):
+        with patch.dict(capabilities.SETTINGS, {capabilities.CAPABILITY_SETTINGS_KEY: {}}):
             disabled = self.client.put('/api/capabilities/pat', json={'enabled': False})
             self.assertEqual(disabled.status_code, 200)
             self.assertFalse(disabled.json()['capability']['enabled'])

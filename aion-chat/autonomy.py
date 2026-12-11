@@ -11,7 +11,9 @@ import aiosqlite
 
 from ai_providers import CLI_STATUS_PREFIX, stream_ai
 from album import get_album_store
-from config import DEFAULT_MODEL, SETTINGS, load_worldbook, save_settings
+import config
+import idle_autonomy_runtime
+from config import DEFAULT_MODEL, load_worldbook, update_config
 from context_builder import fetch_merged_timeline, render_merged_timeline
 from database import get_db
 from active_window_state import last_user_private_conversation
@@ -33,6 +35,9 @@ from autonomy_state import (
     wake_summary_timeline_title,
 )
 from autonomy_niches import archive_album_event, create_niche_card, recent_niche_index
+
+# Compatibility view for expand-phase readers/tests.
+SETTINGS = config.SETTINGS
 
 _AUTONOMY_WAKE_INTERNAL = ContextVar("autonomy_wake_internal", default=False)
 _AUTONOMY_WAKE_MONITOR_CONTEXT = ContextVar("autonomy_wake_monitor_context", default=None)
@@ -130,19 +135,19 @@ SEEKY_EVENT_PHRASES = {
 
 
 def get_idle_config() -> dict[str, Any]:
-    actions = SETTINGS.get("idle_autonomy_actions")
+    actions = config.SETTINGS.get("idle_autonomy_actions")
     if not isinstance(actions, dict):
         actions = {key: key not in {"album_browse", "book_read"} for key in ACTION_DEFS}
-    old_interval = max(5, int(SETTINGS.get("idle_autonomy_interval_minutes", 120) or 120))
-    min_minutes = max(5, int(SETTINGS.get("idle_autonomy_interval_min_minutes", old_interval) or old_interval))
-    max_minutes = max(5, int(SETTINGS.get("idle_autonomy_interval_max_minutes", old_interval) or old_interval))
+    old_interval = max(5, int(config.SETTINGS.get("idle_autonomy_interval_minutes", 120) or 120))
+    min_minutes = max(5, int(config.SETTINGS.get("idle_autonomy_interval_min_minutes", old_interval) or old_interval))
+    max_minutes = max(5, int(config.SETTINGS.get("idle_autonomy_interval_max_minutes", old_interval) or old_interval))
     if max_minutes < min_minutes:
         min_minutes, max_minutes = max_minutes, min_minutes
-    next_delay = int(SETTINGS.get("idle_autonomy_next_delay_minutes", 0) or 0)
+    next_delay = idle_autonomy_runtime.get_next_delay_minutes()
     if next_delay < min_minutes or next_delay > max_minutes:
         next_delay = 0
     return {
-        "enabled": bool(SETTINGS.get("idle_autonomy_enabled", False)),
+        "enabled": bool(config.SETTINGS.get("idle_autonomy_enabled", False)),
         "interval_minutes": max_minutes,
         "interval_min_minutes": min_minutes,
         "interval_max_minutes": max_minutes,
@@ -159,31 +164,36 @@ def save_idle_config(
     interval_max_minutes: int | None = None,
     actions: dict | None = None,
 ) -> dict:
+    updates: dict[str, Any] = {}
+    reset_next_delay = False
     if enabled is not None:
-        SETTINGS["idle_autonomy_enabled"] = bool(enabled)
+        updates["idle_autonomy_enabled"] = bool(enabled)
     if interval_minutes is not None:
         minutes = max(5, int(interval_minutes or 120))
-        SETTINGS["idle_autonomy_interval_minutes"] = minutes
-        SETTINGS["idle_autonomy_interval_min_minutes"] = minutes
-        SETTINGS["idle_autonomy_interval_max_minutes"] = minutes
-        SETTINGS.pop("idle_autonomy_next_delay_minutes", None)
+        updates["idle_autonomy_interval_minutes"] = minutes
+        updates["idle_autonomy_interval_min_minutes"] = minutes
+        updates["idle_autonomy_interval_max_minutes"] = minutes
+        reset_next_delay = True
     if interval_min_minutes is not None or interval_max_minutes is not None:
         current = get_idle_config()
         min_minutes = current["interval_min_minutes"] if interval_min_minutes is None else max(5, int(interval_min_minutes or 5))
         max_minutes = current["interval_max_minutes"] if interval_max_minutes is None else max(5, int(interval_max_minutes or min_minutes))
         if max_minutes < min_minutes:
             min_minutes, max_minutes = max_minutes, min_minutes
-        SETTINGS["idle_autonomy_interval_minutes"] = max_minutes
-        SETTINGS["idle_autonomy_interval_min_minutes"] = min_minutes
-        SETTINGS["idle_autonomy_interval_max_minutes"] = max_minutes
-        SETTINGS.pop("idle_autonomy_next_delay_minutes", None)
+        updates["idle_autonomy_interval_minutes"] = max_minutes
+        updates["idle_autonomy_interval_min_minutes"] = min_minutes
+        updates["idle_autonomy_interval_max_minutes"] = max_minutes
+        reset_next_delay = True
     if actions is not None:
         current = get_idle_config()["actions"]
         for key in ACTION_DEFS:
             if key in actions:
                 current[key] = bool(actions[key])
-        SETTINGS["idle_autonomy_actions"] = current
-    save_settings(SETTINGS)
+        updates["idle_autonomy_actions"] = current
+    if updates:
+        update_config(updates)
+    if reset_next_delay:
+        idle_autonomy_runtime.set_next_delay_minutes(0)
     return get_idle_config()
 
 
@@ -194,8 +204,7 @@ def _schedule_next_idle_delay(cfg: dict[str, Any] | None = None) -> int:
     if max_minutes < min_minutes:
         min_minutes, max_minutes = max_minutes, min_minutes
     delay = random.randint(max(5, min_minutes), max(5, max_minutes))
-    SETTINGS["idle_autonomy_next_delay_minutes"] = delay
-    save_settings(SETTINGS)
+    idle_autonomy_runtime.set_next_delay_minutes(delay)
     return delay
 
 
@@ -209,7 +218,7 @@ def _current_idle_delay_minutes(cfg: dict[str, Any]) -> int:
 
 
 def _next_idle_actor() -> str:
-    last = str(SETTINGS.get("idle_autonomy_last_actor") or "").strip().lower()
+    last = idle_autonomy_runtime.get_last_actor()
     if last == "aion":
         return "connor"
     if last == "connor":
@@ -220,8 +229,7 @@ def _next_idle_actor() -> str:
 def _record_idle_actor(actor: str):
     if actor not in ("aion", "connor"):
         return
-    SETTINGS["idle_autonomy_last_actor"] = actor
-    save_settings(SETTINGS)
+    idle_autonomy_runtime.set_last_actor(actor)
 
 
 def _json_extract(text: str) -> dict:
@@ -1196,7 +1204,7 @@ async def _run_web_journey(actor: str, session_id: str):
     from image_anchors import family_image_prompt, resolve_chat_references
     from image_gen import generate_image
 
-    portrait_hint = await family_image_prompt(actor) if SETTINGS.get("image_gen_enabled", False) else ""
+    portrait_hint = await family_image_prompt(actor) if config.SETTINGS.get("image_gen_enabled", False) else ""
 
     async def ask_json(prompt: str) -> dict:
         return await _ask_actor_json(actor, prompt + portrait_hint)
@@ -1208,7 +1216,7 @@ async def _run_web_journey(actor: str, session_id: str):
         return await _save_private_message(actor, content, attachments or [])
 
     async def make_image(prompt: str) -> str | None:
-        if not SETTINGS.get("image_gen_enabled", False):
+        if not config.SETTINGS.get("image_gen_enabled", False):
             return None
         is_selfie = "自拍" in prompt
         scene, references = await resolve_chat_references(prompt, is_selfie, actor, family_only=True)
@@ -2420,12 +2428,12 @@ async def _run_wish_pool(actor: str) -> dict:
         metadata={"wish_id": wish["id"]},
     )
 
-    song_enabled = bool(SETTINGS.get("song_gen_enabled", False))
+    song_enabled = bool(config.SETTINGS.get("song_gen_enabled", False))
     song_ability = build_song_gen_ability_text(user_name) if song_enabled else "当前没有启用歌曲生成功能。"
     wallet_ability, _ = await _wish_wallet_ability(actor, user_name)
     image_ability = (
         f"[SELFIE: English prompt] / [DRAW: English prompt] — 当{user_name}的愿望是要你的自拍或生成图片时使用。"
-        if SETTINGS.get("image_gen_enabled", False)
+        if config.SETTINGS.get("image_gen_enabled", False)
         else "当前没有启用图片生成功能。"
     )
     try:
@@ -2547,7 +2555,7 @@ async def _run_wish_pool(actor: str) -> dict:
         from image_gen import generate_image
 
         filename = None
-        if SETTINGS.get("image_gen_enabled", False):
+        if config.SETTINGS.get("image_gen_enabled", False):
             try:
                 filename = await generate_image(image_prompt, is_selfie=image_is_selfie, source_identity=actor)
             except Exception:

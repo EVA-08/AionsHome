@@ -16,7 +16,8 @@ from uuid import uuid4
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
-from config import DATA_DIR, DEPRECATED_MODEL_PROVIDERS, MODELS, SETTINGS, UPLOADS_DIR, get_integration, get_secret, integration_enabled, save_settings
+import config
+from config import DATA_DIR, DEPRECATED_MODEL_PROVIDERS, MODELS, UPLOADS_DIR, get_integration, get_secret, integration_enabled, update_config
 from camera import CAM_CHECK_CMD
 from activity import is_activity_tracking_enabled
 from lounge_friends import redact_visitor_key
@@ -26,6 +27,9 @@ from proactive_companionship import proactive_ability_text
 from autonomy_state import autonomy_prompt_text
 from database import get_db
 from ws import manager
+
+# Compatibility view for expand-phase readers/tests.
+SETTINGS = config.SETTINGS
 
 
 CAPABILITY_SETTINGS_KEY = "ai_prompt_capabilities"
@@ -364,12 +368,11 @@ def set_capability_enabled(key: str, enabled: bool) -> dict:
     if not item:
         raise KeyError(key)
     if item.setting_key:
-        SETTINGS[item.setting_key] = bool(enabled)
+        update_config({item.setting_key: bool(enabled)})
     else:
         settings = dict(_prompt_settings())
         settings[key] = bool(enabled)
-        SETTINGS[CAPABILITY_SETTINGS_KEY] = settings
-    save_settings(SETTINGS)
+        update_config({CAPABILITY_SETTINGS_KEY: settings})
     if key == "ankni":
         from ankni_ai import invalidate_permission
         invalidate_permission()
