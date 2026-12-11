@@ -39,6 +39,12 @@ from message_reactions import (
 from database import get_db
 from ws import manager
 from system_logs import emit_chat_debug
+from message_validation import (
+    normalize_feedback,
+    require_actor,
+    require_message,
+    require_non_empty_content,
+)
 from reply_timing import model_started
 from generation_control import (cancellable, cancel_generation, generation_status, GenerationQueue, spawn_generation_task, current_generation, stream_generation_queue)
 from cancelled_reply import save_cancelled_replies
@@ -3294,16 +3300,13 @@ async def delete_message(msg_id: str):
 @router.put("/messages/{msg_id}")
 async def update_message(msg_id: str, body: MsgUpdate):
     """Save an AI text correction without invoking reply/command processing."""
-    if not body.content.strip():
-        raise HTTPException(status_code=400, detail="内容不能为空")
+    require_non_empty_content(body.content)
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
         cur = await db.execute("SELECT * FROM chatroom_messages WHERE id=?", (msg_id,))
         msg = await cur.fetchone()
-        if not msg:
-            raise HTTPException(status_code=404, detail="消息不存在")
-        if msg["sender"] not in ("aion", "connor"):
-            raise HTTPException(status_code=400, detail="这里只能编辑 AI 回复")
+        require_message(msg, detail="消息不存在")
+        require_actor(msg, field="sender", allowed=("aion", "connor"), detail="这里只能编辑 AI 回复")
         await db.execute("UPDATE chatroom_messages SET content=? WHERE id=?", (body.content, msg_id))
         await db.commit()
         data = _chatroom_message_dict(msg)
@@ -3314,12 +3317,7 @@ async def update_message(msg_id: str, body: MsgUpdate):
 
 @router.patch("/messages/{msg_id}/feedback")
 async def update_message_feedback(msg_id: str, body: MessageFeedbackUpdate):
-    rating = (body.rating or "").strip().lower()
-    reason = (body.reason or "").strip()
-    if rating not in ("like", "dislike"):
-        raise HTTPException(status_code=400, detail="rating must be like or dislike")
-    if not reason:
-        raise HTTPException(status_code=400, detail="reason is required")
+    rating, reason = normalize_feedback(body.rating, body.reason)
     now = time.time()
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
@@ -3329,15 +3327,12 @@ async def update_message_feedback(msg_id: str, body: MessageFeedbackUpdate):
             (msg_id,),
         )
         row = await cur.fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="message not found")
-        can_rate = (
-            row["room_type"] == "group" and row["sender"] in ("aion", "connor")
-        ) or (
-            row["room_type"] == "connor_1v1" and row["sender"] == "connor"
-        )
-        if not can_rate:
-            raise HTTPException(status_code=400, detail="only AI messages can be rated here")
+        require_message(row, detail="message not found")
+        allowed = {
+            "group": ("aion", "connor"),
+            "connor_1v1": ("connor",),
+        }.get(row["room_type"], ())
+        require_actor(row, field="sender", allowed=allowed, detail="only AI messages can be rated here")
         created_at = row["ai_feedback_created_at"] or now
         await db.execute(
             "UPDATE chatroom_messages SET ai_feedback_rating=?, ai_feedback_reason=?, "
@@ -5219,10 +5214,8 @@ async def set_chatroom_user_reaction(msg_id: str, body: ChatroomUserReactionRequ
             (msg_id,),
         )
         row = await cur.fetchone()
-    if not row:
-        raise HTTPException(status_code=404, detail="message not found")
-    if row["sender"] not in ("aion", "connor"):
-        raise HTTPException(status_code=400, detail="only AI messages can receive user reactions")
+    require_message(row, detail="message not found")
+    require_actor(row, field="sender", allowed=("aion", "connor"), detail="only AI messages can receive user reactions")
 
     raw_emoji = (body.emoji or "").strip()
     if not raw_emoji:
@@ -5246,10 +5239,8 @@ async def clear_chatroom_user_read_stamp(msg_id: str):
             (msg_id,),
         )
         row = await cur.fetchone()
-    if not row:
-        raise HTTPException(status_code=404, detail="message not found")
-    if row["sender"] not in ("aion", "connor"):
-        raise HTTPException(status_code=400, detail="only AI messages can be stamped")
+    require_message(row, detail="message not found")
+    require_actor(row, field="sender", allowed=("aion", "connor"), detail="only AI messages can be stamped")
 
     state = await remove_message_read("chatroom", msg_id, "user")
     await broadcast_reaction_update("chatroom", row["room_id"], msg_id, state)
@@ -5264,11 +5255,14 @@ async def stamp_chatroom_message_read(msg_id: str, body: ChatroomUserReadStampRe
         db.row_factory = aiosqlite.Row
         cur = await db.execute("SELECT * FROM chatroom_messages WHERE id=?", (msg_id,))
         target = await cur.fetchone()
-    if not target:
-        raise HTTPException(status_code=404, detail="message not found")
-    target_actor = str(target["sender"] or "").strip().lower()
-    if target_actor not in ("aion", "connor"):
-        raise HTTPException(status_code=400, detail="only AI messages can be stamped")
+    require_message(target, detail="message not found")
+    target_actor = require_actor(
+        target,
+        field="sender",
+        allowed=("aion", "connor"),
+        detail="only AI messages can be stamped",
+        normalize=lambda value: str(value or "").strip().lower(),
+    )
 
     room_id = target["room_id"]
     state = await record_message_read("chatroom", msg_id, "user", silent_skip=True)

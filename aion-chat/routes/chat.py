@@ -36,6 +36,12 @@ from database import get_db
 from ws import manager
 from chatroom import pick_random_model_from_pool
 from system_logs import emit_chat_debug
+from message_validation import (
+    normalize_feedback,
+    require_actor,
+    require_message,
+    require_non_empty_content,
+)
 
 
 def _resolve_private_chat_model(fixed_model: str | None, *, allow_random: bool = True) -> tuple[str, bool]:
@@ -1319,16 +1325,13 @@ async def delete_message(msg_id: str):
 
 @router.put("/api/messages/{msg_id}")
 async def update_message(msg_id: str, body: MsgUpdate):
-    if not body.content.strip():
-        raise HTTPException(status_code=400, detail="内容不能为空")
+    require_non_empty_content(body.content)
     async with get_db() as db:
         db.row_factory = __import__('aiosqlite').Row
         cur = await db.execute("SELECT * FROM messages WHERE id=?", (msg_id,))
         msg = await cur.fetchone()
-        if not msg:
-            raise HTTPException(status_code=404, detail="消息不存在")
-        if msg["role"] not in ("user", "assistant"):
-            raise HTTPException(status_code=400, detail="只能编辑聊天消息")
+        require_message(msg, detail="消息不存在")
+        require_actor(msg, field="role", allowed=("user", "assistant"), detail="只能编辑聊天消息")
         await db.execute("UPDATE messages SET content=? WHERE id=?", (body.content, msg_id))
         await db.commit()
         d = _message_dict_from_row(msg)
@@ -1360,21 +1363,14 @@ async def toggle_star_message(msg_id: str):
 
 @router.patch("/api/messages/{msg_id}/feedback")
 async def update_message_feedback(msg_id: str, body: MessageFeedbackUpdate):
-    rating = (body.rating or "").strip().lower()
-    reason = (body.reason or "").strip()
-    if rating not in ("like", "dislike"):
-        raise HTTPException(status_code=400, detail="rating must be like or dislike")
-    if not reason:
-        raise HTTPException(status_code=400, detail="reason is required")
+    rating, reason = normalize_feedback(body.rating, body.reason)
     now = time.time()
     async with get_db() as db:
         db.row_factory = __import__('aiosqlite').Row
         cur = await db.execute("SELECT * FROM messages WHERE id=?", (msg_id,))
         row = await cur.fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="message not found")
-        if row["role"] != "assistant":
-            raise HTTPException(status_code=400, detail="only assistant messages can be rated")
+        require_message(row, detail="message not found")
+        require_actor(row, field="role", allowed=("assistant",), detail="only assistant messages can be rated")
         created_at = row["ai_feedback_created_at"] or now
         await db.execute(
             "UPDATE messages SET ai_feedback_rating=?, ai_feedback_reason=?, "
@@ -4418,10 +4414,8 @@ async def set_private_user_reaction(msg_id: str, body: UserReactionRequest):
         db.row_factory = __import__('aiosqlite').Row
         cur = await db.execute("SELECT id, conv_id, role FROM messages WHERE id=?", (msg_id,))
         row = await cur.fetchone()
-    if not row:
-        raise HTTPException(status_code=404, detail="message not found")
-    if row["role"] != "assistant":
-        raise HTTPException(status_code=400, detail="only AI messages can receive user reactions")
+    require_message(row, detail="message not found")
+    require_actor(row, field="role", allowed=("assistant",), detail="only AI messages can receive user reactions")
 
     raw_emoji = (body.emoji or "").strip()
     if not raw_emoji:
@@ -4442,10 +4436,8 @@ async def clear_private_user_read_stamp(msg_id: str):
         db.row_factory = __import__('aiosqlite').Row
         cur = await db.execute("SELECT id, conv_id, role FROM messages WHERE id=?", (msg_id,))
         row = await cur.fetchone()
-    if not row:
-        raise HTTPException(status_code=404, detail="message not found")
-    if row["role"] != "assistant":
-        raise HTTPException(status_code=400, detail="only AI messages can be stamped")
+    require_message(row, detail="message not found")
+    require_actor(row, field="role", allowed=("assistant",), detail="only AI messages can be stamped")
 
     state = await remove_message_read("private", msg_id, "user")
     await broadcast_reaction_update("private", row["conv_id"], msg_id, state)
@@ -4463,10 +4455,8 @@ async def stamp_private_message_read(msg_id: str, body: UserReadStampRequest):
         db.row_factory = __import__('aiosqlite').Row
         cur = await db.execute("SELECT * FROM messages WHERE id=?", (msg_id,))
         target = await cur.fetchone()
-        if not target:
-            raise HTTPException(status_code=404, detail="message not found")
-        if target["role"] != "assistant":
-            raise HTTPException(status_code=400, detail="only AI messages can be stamped")
+        require_message(target, detail="message not found")
+        require_actor(target, field="role", allowed=("assistant",), detail="only AI messages can be stamped")
         conv_id = target["conv_id"]
         cur_c = await db.execute("SELECT model FROM conversations WHERE id=?", (conv_id,))
         conv = await cur_c.fetchone()
