@@ -80,10 +80,10 @@ async def settings(body: SettingsBody):
         raise HTTPException(409, "正在逛淘宝，请结束后再修改连接设置")
     try:
         values = normalize_connection_settings(body.model_dump())
-        config.apply_settings({
-            "taobao_transport": values["transport"],
-            "taobao_url": values["url"],
-            "taobao_enabled": values["autonomy_enabled"],
+        config.update_integration("taobao", {
+            "transport": values["transport"],
+            "url": values["url"],
+            "enabled": values["autonomy_enabled"],
         })
     except ValueError as exc:
         raise HTTPException(400, str(exc))

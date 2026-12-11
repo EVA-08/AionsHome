@@ -2,7 +2,7 @@
 全局配置：路径、常量、settings / worldbook / chat_status 读写
 """
 
-import atexit, json, os, re, shutil, sys, tempfile, time
+import atexit, copy, json, os, re, shutil, sys, tempfile, time
 from pathlib import Path
 
 import config_store
@@ -255,21 +255,39 @@ def config_snapshot_flat() -> dict:
     return config_store.effective_flat_config(config_snapshot())
 
 
-def integration_config(name: str) -> dict:
-    """Effective non-secret config for one optional integration.
+def get_integration(section: str) -> dict:
+    """Return the effective non-secret config for one integration (#43).
 
-    Defaults from the store schema are merged in, so callers can rely on
-    ``enabled`` and connection fields being present. Returns a fresh dict and
-    never exposes a secret.
+    The result is a deep copy, so callers cannot mutate the live snapshot.
+    Unknown sections raise :class:`ConfigValidationError`.
     """
-    integrations = config_snapshot().get("integrations", {})
-    value = integrations.get(name, {}) if isinstance(integrations, dict) else {}
-    return value if isinstance(value, dict) else {}
+    if section not in config_store.INTEGRATION_SECTIONS:
+        raise ConfigValidationError(f"integrations.{section}: 未知集成")
+    integrations = config_snapshot().get("integrations") or {}
+    value = integrations.get(section)
+    if not isinstance(value, dict):
+        return {}
+    return copy.deepcopy(value)
+
+
+def update_integration(section: str, updates: dict) -> dict:
+    """Validate and persist nested non-secret changes for one integration.
+
+    One atomic write of ``config.json`` + ``secrets.json``; secrets already on
+    disk are preserved. Returns the updated effective section. Business
+    modules must call this facade, never ``config_store`` directly.
+    """
+    global _STORE_STATE
+    _STORE_STATE = config_store.update_integration(
+        DATA_DIR, section, updates, environ=os.environ
+    )
+    SETTINGS.update(_STORE_STATE.to_flat_settings())
+    return get_integration(section)
 
 
 def integration_enabled(name: str, *, default: bool = False) -> bool:
     """Whether one integration switch is on (code default when absent)."""
-    return bool(integration_config(name).get("enabled", default))
+    return bool(get_integration(name).get("enabled", default))
 
 
 def secrets_configured() -> dict[str, bool]:

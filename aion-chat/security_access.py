@@ -49,7 +49,7 @@ def _ipwho_is_enabled() -> bool:
     """Read the ipwho.is integration switch (default: on)."""
     try:
         import config
-        return bool(config.integration_config("ipwho_is").get("enabled", True))
+        return bool(config.get_integration("ipwho_is").get("enabled", True))
     except Exception:
         return True
 

@@ -29,7 +29,7 @@ DEFAULT_CLI_SCRIPT = "H:/taobao/bin/cli-rpc.js"
 def configured_cli() -> dict:
     """Return the effective ``integrations.taobao.cli`` mapping, if any."""
     try:
-        value = config.integration_config("taobao").get("cli")
+        value = config.get_integration("taobao").get("cli")
     except Exception:
         return {}
     return value if isinstance(value, dict) else {}

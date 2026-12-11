@@ -149,11 +149,18 @@ class LocationConfig(_StrictModel):
     quiet_hours: dict[str, Any] = Field(default_factory=dict)
 
 
+class XhsTargetConfig(_StrictModel):
+    user_id: str = ""
+    resolved_user_id: str = ""
+    nickname: str = ""
+    profile_url: str = ""
+
+
 class XhsConfig(_StrictModel):
     enabled: bool = False
     auto_enabled: bool = False
     allow_write_comments: bool = False
-    targets: list[Any] = Field(default_factory=list)
+    targets: list[XhsTargetConfig] = Field(default_factory=list)
     free_roam_enabled: bool = True
     share_interesting_to_chat: bool = True
     parse_user_shared_links: bool = True
@@ -438,6 +445,7 @@ _TOP_LEVEL_SECRET_NAMES: tuple[str, ...] = (
 _EXTRA_EXACT_SECRET_NAMES: tuple[str, ...] = (
     "integrations.location.amap_key",
     "integrations.xhs.cookie",
+    "integrations.xhs.target_xsec_token",
     "integrations.home_assistant.token",
     "integrations.qq.app_secret",
     "integrations.wechat.webhook_token",
@@ -551,14 +559,79 @@ _FLAT_CONFIG_PATHS: dict[str, tuple[str, ...]] = {
     "luckin_default_longitude": ("integrations", "luckin", "longitude"),
     "luckin_default_latitude": ("integrations", "luckin", "latitude"),
     "luckin_default_shop_keyword": ("integrations", "luckin", "shop_keyword"),
-    "tavily_enabled": ("integrations", "tavily", "enabled"),
-    "netease_enabled": ("integrations", "netease", "enabled"),
-    "ipwho_is_enabled": ("integrations", "ipwho_is", "enabled"),
-    "fund_enabled": ("integrations", "fund", "enabled"),
-    "fund_tendency": ("integrations", "fund", "tendency"),
-    "taobao_enabled": ("integrations", "taobao", "enabled"),
-    "taobao_transport": ("integrations", "taobao", "transport"),
-    "taobao_url": ("integrations", "taobao", "url"),
+    # Location (#43). ``amap_key`` is a secret and has no flat config mapping.
+    "home_lng": ("integrations", "location", "home", "lng"),
+    "home_lat": ("integrations", "location", "home", "lat"),
+    "home_threshold": ("integrations", "location", "thresholds", "home_threshold"),
+    "movement_threshold": (
+        "integrations",
+        "location",
+        "thresholds",
+        "movement_threshold",
+    ),
+    "heartbeat_outdoor_min": (
+        "integrations",
+        "location",
+        "thresholds",
+        "heartbeat_outdoor_min",
+    ),
+    "heartbeat_home_min": (
+        "integrations",
+        "location",
+        "thresholds",
+        "heartbeat_home_min",
+    ),
+    "poi_types": ("integrations", "location", "poi", "types"),
+    "poi_radius": ("integrations", "location", "poi", "radius"),
+    "quiet_hours_enabled": (
+        "integrations",
+        "location",
+        "quiet_hours",
+        "enabled",
+    ),
+    "quiet_hours_start": ("integrations", "location", "quiet_hours", "start"),
+    "quiet_hours_end": ("integrations", "location", "quiet_hours", "end"),
+    # Xiaohongshu (#43). ``cookie`` / ``target_xsec_token`` are secrets, and
+    # ``enabled`` / target identity are handled through the nested integration
+    # facade to avoid a generic ``enabled`` flat key.
+    "auto_enabled": ("integrations", "xhs", "auto_enabled"),
+    "allow_write_comments": ("integrations", "xhs", "allow_write_comments"),
+    "free_roam_enabled": ("integrations", "xhs", "free_roam_enabled"),
+    "share_interesting_to_chat": (
+        "integrations",
+        "xhs",
+        "share_interesting_to_chat",
+    ),
+    "parse_user_shared_links": ("integrations", "xhs", "parse_user_shared_links"),
+    "min_auto_roam_interval_minutes": (
+        "integrations",
+        "xhs",
+        "min_auto_roam_interval_minutes",
+    ),
+    "max_auto_roams_per_day": ("integrations", "xhs", "max_auto_roams_per_day"),
+    "max_writes_per_day": ("integrations", "xhs", "max_writes_per_day"),
+    "risk_cooldown_minutes": ("integrations", "xhs", "risk_cooldown_minutes"),
+    "task_instruction": ("integrations", "xhs", "task_instruction"),
+    "use_following_list": ("integrations", "xhs", "use_following_list"),
+    "max_following_pages": ("integrations", "xhs", "max_following_pages"),
+    "no_proxy": ("integrations", "xhs", "no_proxy"),
+    "actors": ("integrations", "xhs", "actors"),
+    "read_delay_min_seconds": ("integrations", "xhs", "read_delay_min_seconds"),
+    "read_delay_max_seconds": ("integrations", "xhs", "read_delay_max_seconds"),
+    "write_delay_seconds": ("integrations", "xhs", "write_delay_seconds"),
+    "max_comments_for_prompt": ("integrations", "xhs", "max_comments_for_prompt"),
+    "max_images_for_prompt": ("integrations", "xhs", "max_images_for_prompt"),
+    "comment_signature_template": (
+        "integrations",
+        "xhs",
+        "comment_signature_template",
+    ),
+    "mention_include_comment_replies": (
+        "integrations",
+        "xhs",
+        "mention_include_comment_replies",
+    ),
+    "mention_in_auto_roam": ("integrations", "xhs", "mention_in_auto_roam"),
     "wechat_bridge_enabled": ("integrations", "wechat", "enabled"),
     "wechat_bridge_transport": ("integrations", "wechat", "transport"),
     "wechat_bridge_webhook_url": ("integrations", "wechat", "webhook_url"),
@@ -599,6 +672,9 @@ _NESTED_LIST_PATHS: dict[str, tuple[str, ...]] = {
 
 SUPPORTED_CONFIG_KEYS = frozenset(_FLAT_CONFIG_PATHS) | _NESTED_LIST_KEYS
 SUPPORTED_SECRET_NAMES = KNOWN_EXACT_SECRET_NAMES
+# Integration sections accepted by the nested facade (#43). Derived from the
+# model so T8/T9 cannot drift from the schema.
+INTEGRATION_SECTIONS = frozenset(IntegrationsConfig.model_fields)
 
 # Environment allowlist (spec §6). Secret variables win over secrets.json;
 # config variables overlay the effective configuration and are never written.
@@ -650,6 +726,16 @@ def _set_path(target: dict[str, Any], path: tuple[str, ...], value: Any) -> None
             cursor[key] = child
         cursor = child
     cursor[path[-1]] = value
+
+
+def _merge_mapping(target: dict[str, Any], updates: Mapping[str, Any]) -> None:
+    """Recursively merge ``updates`` into ``target`` (lists/scalars replace)."""
+    for key, value in updates.items():
+        existing = target.get(key)
+        if isinstance(value, Mapping) and isinstance(existing, dict):
+            _merge_mapping(existing, value)
+        else:
+            target[key] = copy.deepcopy(value)
 
 
 def _get_path(source: Mapping[str, Any], path: tuple[str, ...]) -> tuple[bool, Any]:
@@ -1520,6 +1606,52 @@ def update_config(
             legacy_flat=None,
             strict_cross_domain=True,
             passthrough=_unknown_flat_keys(flat),
+        )
+
+
+def update_integration(
+    data_root: str | Path,
+    section: str,
+    updates: Mapping[str, Any],
+    *,
+    environ: Mapping[str, str] | None = None,
+    timeout: float = DEFAULT_LOCK_TIMEOUT,
+) -> StoreState:
+    """Merge nested non-secret updates into one integration section (#43).
+
+    ``updates`` is a nested dict (for example
+    ``{"enabled": True, "home": {"lng": 120.1}}``). The merged state is
+    validated against the whole config schema before one atomic write of both
+    files. Secret-shaped fields are absent from the schemas, so passing e.g.
+    ``amap_key`` or ``cookie`` fails validation instead of leaking into
+    ``config.json``.
+    """
+    if not isinstance(section, str) or section not in INTEGRATION_SECTIONS:
+        raise ConfigValidationError(f"integrations.{section}: 未知集成")
+    if not isinstance(updates, Mapping):
+        raise ConfigValidationError(f"integrations.{section}: 顶层必须是字典")
+
+    root = Path(data_root)
+    with locked(root, timeout=timeout):
+        current = _load_state_unlocked(
+            root, environ=environ, legacy_settings_path=None
+        )
+        overrides = copy.deepcopy(current.config_overrides)
+        integrations = overrides.setdefault("integrations", {})
+        current_section = integrations.get(section)
+        if not isinstance(current_section, dict):
+            current_section = {}
+        _merge_mapping(current_section, updates)
+        integrations[section] = current_section
+        return _persist_state(
+            root,
+            overrides,
+            current.plain_secrets(),
+            environ=environ,
+            legacy_settings_path=None,
+            legacy_flat=None,
+            strict_cross_domain=False,
+            passthrough=current.passthrough,
         )
 
 

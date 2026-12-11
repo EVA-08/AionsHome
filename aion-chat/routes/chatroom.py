@@ -1630,12 +1630,12 @@ async def _chatroom_poi_check(room_id: str, sender: str, model_key: str, categor
     """聊天室版 POI 搜索：搜索周边 → AI 追加回复到聊天室"""
     from location import (
         load_location_config, load_location_status, save_location_status,
-        amap_poi_search, amap_regeo, format_location_for_prompt,
+        amap_poi_search, amap_regeo, format_location_for_prompt, get_amap_key,
     )
     from config import load_worldbook, SETTINGS
 
     cfg = load_location_config()
-    amap_key = cfg.get("amap_key", "")
+    amap_key = get_amap_key()
     if not amap_key:
         return
 

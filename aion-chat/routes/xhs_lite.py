@@ -29,6 +29,7 @@ class XhsConfigUpdate(BaseModel):
     target_user_id: Optional[str] = None
     target_resolved_user_id: Optional[str] = None
     target_xsec_token: Optional[str] = None
+    clear_target_xsec_token: Optional[bool] = None
     target_nickname: Optional[str] = None
     target_profile_url: Optional[str] = None
     task_instruction: Optional[str] = None
@@ -79,7 +80,6 @@ async def update_config(body: XhsConfigUpdate):
         "parse_user_shared_links",
         "target_user_id",
         "target_resolved_user_id",
-        "target_xsec_token",
         "target_nickname",
         "target_profile_url",
         "task_instruction",
@@ -120,6 +120,10 @@ async def update_config(body: XhsConfigUpdate):
         updates["cookie"] = ""
     elif body.cookie is not None and body.cookie.strip():
         updates["cookie"] = body.cookie.strip()
+    if body.clear_target_xsec_token:
+        updates["target_xsec_token"] = ""
+    elif body.target_xsec_token is not None and body.target_xsec_token.strip():
+        updates["target_xsec_token"] = body.target_xsec_token.strip()
     if body.actors is not None:
         updates["actors"] = {
             actor: actor_cfg.dict(exclude_none=True)

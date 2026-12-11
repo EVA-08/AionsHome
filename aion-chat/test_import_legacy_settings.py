@@ -230,10 +230,17 @@ def test_xhs_mapping_splits_cookie_and_cadence(tmp_path):
         }
     ]
     assert plan["secrets"]["integrations.xhs.cookie"] == "XHS-COOKIE-0123456789"
+    assert (
+        plan["secrets"]["integrations.xhs.target_xsec_token"]
+        == "XHS-XSEC-SECRET-0123456789"
+    )
     unmapped_keys = {item["key"] for item in plan["unmapped"]}
-    assert {"target_xsec_token", "logged_in_user_id"} <= unmapped_keys
+    # Only runtime account state remains outside config/secrets.
+    assert {"logged_in_user_id"} <= unmapped_keys
+    assert "target_xsec_token" not in unmapped_keys
     assert "XHS-XSEC-SECRET-0123456789" not in _plan_json(plan["unmapped"])
     assert "XHS-XSEC-SECRET-0123456789" not in _plan_json(plan["config"])
+    assert "XHS-XSEC-SECRET-0123456789" not in _plan_json(xhs)
 
 
 # ── home assistant ───────────────────────────────────────────────────────────

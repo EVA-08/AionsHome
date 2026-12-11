@@ -37,7 +37,7 @@ def load_fund_config() -> dict:
     The legacy ``fund_config.json`` is only read by the one-time import; the
     cache file remains a runtime artifact.
     """
-    cfg = config.integration_config("fund")
+    cfg = config.get_integration("fund")
     return {
         "enabled": bool(cfg.get("enabled", False)),
         "tendency": str(cfg.get("tendency") or ""),

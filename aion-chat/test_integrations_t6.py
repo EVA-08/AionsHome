@@ -52,7 +52,7 @@ def test_integration_defaults_match_ticket_42(isolated_data_dir):
         "taobao": False,
     }
     for name, enabled in expected.items():
-        assert config.integration_config(name)["enabled"] is enabled, name
+        assert config.get_integration(name)["enabled"] is enabled, name
 
 
 def test_configured_integrations_are_read_through_the_facade(
@@ -81,19 +81,19 @@ def test_configured_integrations_are_read_through_the_facade(
     )
     _reload(isolated_data_dir, monkeypatch)
 
-    assert config.integration_config("tavily") == {"enabled": False}
-    assert config.integration_config("fund") == {
+    assert config.get_integration("tavily") == {"enabled": False}
+    assert config.get_integration("fund") == {
         "enabled": True,
         "tendency": "稳健",
     }
-    assert config.integration_config("taobao")["cli"] == {
+    assert config.get_integration("taobao")["cli"] == {
         "node": "C:/custom/node.exe",
         "script": "C:/custom/cli.js",
     }
-    assert config.integration_config("luckin")["shop_keyword"] == "写字楼"
+    assert config.get_integration("luckin")["shop_keyword"] == "写字楼"
     # Unchanged integrations keep their code defaults.
-    assert config.integration_config("netease") == {"enabled": True}
-    assert config.integration_config("ipwho_is") == {"enabled": True}
+    assert config.get_integration("netease") == {"enabled": True}
+    assert config.get_integration("ipwho_is") == {"enabled": True}
 
 
 def test_tavily_uses_the_secret_accessor_and_respects_enabled(
@@ -113,7 +113,7 @@ def test_tavily_uses_the_secret_accessor_and_respects_enabled(
     assert web_search.tavily_api_key() == "ENV-TAVILY-0123456789"
     monkeypatch.delenv("TAVILY_API_KEY")
 
-    config.apply_settings({"tavily_enabled": False})
+    config.update_integration("tavily", {"enabled": False})
     assert web_search.is_web_search_available() is False
 
     from capabilities import capability_available
@@ -134,15 +134,14 @@ def test_netease_switch_controls_login_and_music_capability(isolated_data_dir):
     music._inited = False
     music._last_login_time = 0.0
 
-    config.apply_settings(
-        {"netease_enabled": False, "netease_music_u": "MUSIC-U-COOKIE"}
-    )
+    config.apply_settings({"netease_music_u": "MUSIC-U-COOKIE"})
+    config.update_integration("netease", {"enabled": False})
     try:
         assert music.is_music_available() is False
         assert music.search_songs("歌") == []
         assert calls == []
 
-        config.apply_settings({"netease_enabled": True})
+        config.update_integration("netease", {"enabled": True})
         assert music.is_music_available() is True
         assert music.search_songs("歌") == []
         # The configured cookie is read through get_secret and used once.
@@ -150,7 +149,7 @@ def test_netease_switch_controls_login_and_music_capability(isolated_data_dir):
 
         from capabilities import capability_available
 
-        config.apply_settings({"netease_enabled": False})
+        config.update_integration("netease", {"enabled": False})
         available, reason = capability_available("music")
         assert available is False
         assert reason
@@ -191,7 +190,7 @@ def test_fund_defaults_off_and_ignores_legacy_file(isolated_data_dir, monkeypatc
     _reload(isolated_data_dir, monkeypatch)
     assert fund.load_fund_config() == {"enabled": False, "tendency": ""}
 
-    config.apply_settings({"fund_enabled": True, "fund_tendency": "稳健"})
+    config.update_integration("fund", {"enabled": True, "tendency": "稳健"})
     assert fund.load_fund_config() == {"enabled": True, "tendency": "稳健"}
 
 
@@ -233,12 +232,13 @@ def test_taobao_settings_come_from_config_not_the_legacy_sqlite(
         "cli": {},
     }
 
-    config.apply_settings(
+    config.update_integration(
+        "taobao",
         {
-            "taobao_enabled": True,
-            "taobao_transport": "http",
-            "taobao_url": "http://127.0.0.1:3654/mcp",
-        }
+            "enabled": True,
+            "transport": "http",
+            "url": "http://127.0.0.1:3654/mcp",
+        },
     )
     settings = asyncio.run(store.settings())
     assert settings["autonomy_enabled"] is True

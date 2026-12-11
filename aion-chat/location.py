@@ -8,21 +8,41 @@ from pathlib import Path
 import httpx, aiosqlite
 
 from config import (
-    DATA_DIR, DEFAULT_MODEL, SETTINGS, get_key, get_sentinel_config,
-    load_worldbook, save_chat_status,
+    DATA_DIR, DEFAULT_MODEL, SETTINGS, clear_secret, get_integration,
+    get_key, get_secret, get_sentinel_config, load_worldbook, save_chat_status,
+    set_secret, update_integration,
 )
 from database import get_db
 from ws import manager
 
 # ── 文件路径 ──────────────────────────────────────
-LOCATION_CONFIG_PATH = DATA_DIR / "location_config.json"
+# Configuration lives in config.json / secrets.json (#43). Only runtime state
+# (status, API usage counters) stays in its own files.
 LOCATION_STATUS_PATH = DATA_DIR / "location_status.json"
 AMAP_USAGE_PATH = DATA_DIR / "amap_usage.json"
 WEATHER_CACHE_SECONDS = 60 * 60
 
+AMAP_KEY_SECRET = "integrations.location.amap_key"
+
+# Legacy flat keys exposed by load/save (callers keep working) mapped to the
+# nested integration section. ``amap_key`` is deliberately absent.
+_LOCATION_FLAT_PATHS: dict[str, tuple[str, ...]] = {
+    "enabled": ("enabled",),
+    "home_lng": ("home", "lng"),
+    "home_lat": ("home", "lat"),
+    "home_threshold": ("thresholds", "home_threshold"),
+    "movement_threshold": ("thresholds", "movement_threshold"),
+    "heartbeat_outdoor_min": ("thresholds", "heartbeat_outdoor_min"),
+    "heartbeat_home_min": ("thresholds", "heartbeat_home_min"),
+    "poi_types": ("poi", "types"),
+    "poi_radius": ("poi", "radius"),
+    "quiet_hours_enabled": ("quiet_hours", "enabled"),
+    "quiet_hours_start": ("quiet_hours", "start"),
+    "quiet_hours_end": ("quiet_hours", "end"),
+}
+
 # ── 默认配置 ──────────────────────────────────────
 DEFAULT_LOCATION_CONFIG = {
-    "amap_key": "",                   # 高德 Web 服务 API Key
     "home_lng": 0.0,                  # 家的经度 (GCJ-02)
     "home_lat": 0.0,                  # 家的纬度 (GCJ-02)
     "home_threshold": 500,            # 离家阈值（米）
@@ -43,22 +63,67 @@ DEFAULT_LOCATION_CONFIG = {
 }
 
 
+def _nested_get(source: dict, path: tuple[str, ...]) -> tuple[bool, object]:
+    cursor: object = source
+    for key in path:
+        if not isinstance(cursor, dict) or key not in cursor:
+            return False, None
+        cursor = cursor[key]
+    return True, cursor
+
+
+def _nested_set(target: dict, path: tuple[str, ...], value) -> None:
+    cursor = target
+    for key in path[:-1]:
+        child = cursor.get(key)
+        if not isinstance(child, dict):
+            child = {}
+            cursor[key] = child
+        cursor = child
+    cursor[path[-1]] = value
+
+
+def get_amap_key() -> str:
+    """Read the Amap Web-service key from secrets.json."""
+    return str(get_secret(AMAP_KEY_SECRET) or "").strip()
+
+
 def load_location_config() -> dict:
-    if LOCATION_CONFIG_PATH.exists():
-        try:
-            cfg = json.loads(LOCATION_CONFIG_PATH.read_text(encoding="utf-8"))
-            for k, v in DEFAULT_LOCATION_CONFIG.items():
-                cfg.setdefault(k, v)
-            return cfg
-        except Exception:
-            pass
-    return dict(DEFAULT_LOCATION_CONFIG)
+    """Return the legacy flat view, backed by ``integrations.location``.
+
+    The Amap key is a secret and is only available through
+    :func:`get_amap_key`; it never appears in this dict.
+    """
+    cfg = dict(DEFAULT_LOCATION_CONFIG)
+    integration = get_integration("location")
+    for flat_key, path in _LOCATION_FLAT_PATHS.items():
+        found, value = _nested_get(integration, path)
+        if found:
+            cfg[flat_key] = value
+    return cfg
 
 
 def save_location_config(cfg: dict):
-    LOCATION_CONFIG_PATH.write_text(
-        json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    """Persist the flat legacy view into the store.
+
+    Only known non-secret fields are written. A non-empty ``amap_key`` (kept
+    for backwards compatibility with older callers) goes to secrets; an empty
+    value clears it.
+    """
+    if not isinstance(cfg, dict):
+        raise TypeError("location config must be a dict")
+    nested: dict = {}
+    for flat_key, path in _LOCATION_FLAT_PATHS.items():
+        if flat_key in cfg:
+            _nested_set(nested, path, cfg[flat_key])
+    if nested:
+        update_integration("location", nested)
+    if "amap_key" in cfg:
+        key = str(cfg.get("amap_key") or "").strip()
+        if key:
+            set_secret(AMAP_KEY_SECRET, key)
+        else:
+            clear_secret(AMAP_KEY_SECRET)
 
 
 # ── 位置状态 ──────────────────────────────────────
@@ -375,7 +440,7 @@ async def process_heartbeat(lng: float, lat: float, accuracy: float = 0.0, is_gc
     返回处理结果摘要。
     """
     cfg = load_location_config()
-    amap_key = cfg.get("amap_key", "")
+    amap_key = get_amap_key()
 
     # 坐标转换（即使没有 API Key 也先做，以便保存坐标）
     if not is_gcj02:

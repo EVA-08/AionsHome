@@ -106,7 +106,7 @@ _XHS_RUNTIME_KEYS = frozenset(
         "last_login_check_at",
     }
 )
-_XHS_UNMAPPED_SECRET_KEYS = frozenset({"target_xsec_token"})
+_XHS_TARGET_SECRET_KEYS = {"target_xsec_token": "integrations.xhs.target_xsec_token"}
 
 _HOME_ASSISTANT_KEYS = frozenset({"ha_url", "ha_token", "dry_run", "allowed_domains"})
 
@@ -409,6 +409,10 @@ def _import_xhs(root: Path, plan: _Plan) -> None:
     if "cookie" in data:
         plan.set_secret("integrations.xhs.cookie", data["cookie"], XHS_FILENAME)
         known.add("cookie")
+    for old, secret_name in _XHS_TARGET_SECRET_KEYS.items():
+        if old in data:
+            plan.set_secret(secret_name, data[old], XHS_FILENAME)
+            known.add(old)
 
     for key in _XHS_DIRECT_KEYS:
         if key not in data:
@@ -435,7 +439,7 @@ def _import_xhs(root: Path, plan: _Plan) -> None:
         plan.set_config(("integrations", "xhs", "targets"), [target], XHS_FILENAME)
     known.update(_XHS_TARGET_KEYS)
     known.update(_XHS_RUNTIME_KEYS)
-    known.update(_XHS_UNMAPPED_SECRET_KEYS)
+    known.update(_XHS_TARGET_SECRET_KEYS)
 
     for key in data:
         if key in known:
@@ -444,9 +448,6 @@ def _import_xhs(root: Path, plan: _Plan) -> None:
     for key in _XHS_RUNTIME_KEYS:
         if key in data:
             plan.add_unmapped(XHS_FILENAME, key, reason="runtime_state")
-    for key in _XHS_UNMAPPED_SECRET_KEYS:
-        if key in data:
-            plan.add_unmapped(XHS_FILENAME, key, reason="secret_without_store_slot")
 
 
 # ── home_assistant_mcp.json (+ events enabled) ───────────────────────────────

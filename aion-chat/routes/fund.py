@@ -59,11 +59,11 @@ async def get_config():
 async def update_config(body: ConfigUpdate):
     updates = {}
     if body.enabled is not None:
-        updates["fund_enabled"] = body.enabled
+        updates["enabled"] = body.enabled
     if body.tendency is not None:
-        updates["fund_tendency"] = body.tendency
+        updates["tendency"] = body.tendency
     try:
-        config.apply_settings(updates)
+        config.update_integration("fund", updates)
     except config.ConfigValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except config.ConfigLockTimeout as exc:

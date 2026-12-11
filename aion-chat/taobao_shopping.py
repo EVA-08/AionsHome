@@ -120,7 +120,7 @@ class TaobaoStore:
 
     async def settings(self):
         """Connection settings live in ``config``; sqlite only keeps shop state."""
-        cfg = config.integration_config("taobao")
+        cfg = config.get_integration("taobao")
         enabled = bool(cfg.get("enabled", DEFAULT_SETTINGS["enabled"]))
         transport = str(cfg.get("transport") or DEFAULT_SETTINGS["transport"])
         if transport not in _TRANSPORTS:

@@ -82,7 +82,7 @@ _FILLER_TERMS = (
 
 
 def _luckin_config() -> dict:
-    return config.integration_config("luckin")
+    return config.get_integration("luckin")
 
 
 def is_luckin_enabled() -> bool:

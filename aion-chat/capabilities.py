@@ -16,7 +16,7 @@ from uuid import uuid4
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
-from config import DATA_DIR, DEPRECATED_MODEL_PROVIDERS, MODELS, SETTINGS, UPLOADS_DIR, get_secret, integration_config, integration_enabled, save_settings
+from config import DATA_DIR, DEPRECATED_MODEL_PROVIDERS, MODELS, SETTINGS, UPLOADS_DIR, get_integration, get_secret, integration_enabled, save_settings
 from camera import CAM_CHECK_CMD
 from activity import is_activity_tracking_enabled
 from lounge_friends import redact_visitor_key
@@ -429,7 +429,7 @@ def _unavailable_reason(key: str) -> str:
             return "联网搜索未开启"
         return "Tavily API Key 未配置"
     if key == "luckin":
-        if not integration_config("luckin").get("enabled", False):
+        if not get_integration("luckin").get("enabled", False):
             return "瑞幸 MCP 未开启"
         return "瑞幸 MCP Token 未配置"
     if key == "music":
