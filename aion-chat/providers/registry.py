@@ -12,6 +12,9 @@ import time
 from dataclasses import dataclass, replace
 from typing import Any, AsyncIterator, Callable, Mapping
 
+from .asr.types import AsrProvider, AsrRequest
+from .asr.dashscope import DashScopeAsrProvider
+from .asr.openai import OpenAIAsrProvider
 from .catalog import ModelCatalog
 from .chat.contracts import ChatChunk, ChatProvider, ChatRequest, UsageChunk
 from .chat.gemini import GeminiChatProvider
@@ -20,7 +23,12 @@ from .errors import ConfigError, ProviderError
 from .http import HttpJsonClient
 from .usage import NullUsageSink, UsageRecord, UsageSink
 
-__all__ = ["ProviderRegistry", "RegistryStatus", "build_registry"]
+__all__ = [
+    "BoundAsrProvider",
+    "ProviderRegistry",
+    "RegistryStatus",
+    "build_registry",
+]
 
 
 @dataclass(frozen=True)
@@ -118,6 +126,62 @@ class BoundChatProvider:
             )
 
 
+class BoundAsrProvider:
+    """One ASR adapter resolved for a request, with the usage boundary attached."""
+
+    capability = "asr"
+
+    def __init__(self, adapter: AsrProvider, *, sink: UsageSink) -> None:
+        self._adapter = adapter
+        self._sink = sink
+
+    @property
+    def provider_id(self) -> str:
+        return getattr(self._adapter, "provider_id", "")
+
+    async def transcribe(self, request: AsrRequest):
+        started_at = time.time()
+        outcome = "success"
+        error: BaseException | None = None
+        model = request.model
+        try:
+            return await self._adapter.transcribe(request)
+        except ProviderCancelledError as exc:
+            outcome, error = "cancelled", exc
+            raise
+        except (asyncio.CancelledError, GeneratorExit):
+            outcome = "cancelled"
+            raise
+        except ProviderError as exc:
+            outcome, error = "error", exc
+            raise
+        except Exception as exc:  # bubble programming errors, still record the call
+            outcome, error = "error", exc
+            raise
+        finally:
+            finished_at = time.time()
+            category = getattr(error, "category", None)
+            if category is None and outcome == "cancelled":
+                category = "cancelled"
+            elif category is None and error is not None:
+                category = type(error).__name__
+            self._sink.record(
+                UsageRecord(
+                    capability=self.capability,
+                    provider=self.provider_id,
+                    model=model,
+                    started_at=started_at,
+                    finished_at=finished_at,
+                    latency_ms=round(max(0.0, finished_at - started_at) * 1000, 3),
+                    outcome=outcome,
+                    error_category=category,
+                    error_message=str(error) if error is not None else None,
+                    trace_label=str(request.metadata.get("trace_label", "") or ""),
+                    metadata=dict(request.metadata),
+                )
+            )
+
+
 class ProviderRegistry:
     def __init__(
         self,
@@ -125,6 +189,7 @@ class ProviderRegistry:
         catalog: ModelCatalog,
         get_secret: Callable[[str], str],
         adapters: Mapping[str, ChatProvider],
+        asr_adapters: Mapping[str, AsrProvider] | None = None,
         config_snapshot: Mapping[str, Any] | None = None,
         probes: Mapping[str, Any] | None = None,
         generation: str = "0",
@@ -134,6 +199,7 @@ class ProviderRegistry:
         self.generation = generation
         self._get_secret = get_secret
         self._adapters = dict(adapters)
+        self._asr_adapters = dict(asr_adapters or {})
         self._config = dict(config_snapshot or {})
         self._probes = dict(probes or {})
         self._usage_sink = usage_sink or NullUsageSink()
@@ -172,6 +238,53 @@ class ProviderRegistry:
             model=model,
             model_key=model_key or provider_id,
             sink=self._usage_sink,
+        )
+
+    def asr(self, provider_id: str = "openai") -> BoundAsrProvider:
+        adapter = self._asr_adapters.get(provider_id)
+        if adapter is None:
+            raise ConfigError(
+                f"Provider 未就绪: {provider_id}",
+                provider=provider_id,
+                capability="asr",
+            )
+        return BoundAsrProvider(adapter, sink=self._usage_sink)
+
+    def asr_status(self, provider_id: str = "dashscope") -> RegistryStatus:
+        """Readiness mirroring ``integration_registry`` semantics.
+
+        DashScope is gated by ``integrations.dashscope_asr.enabled`` and needs
+        ``asr_api_key``; the disabled reason and missing-secret reason match
+        the integration registry exactly.
+        """
+        integrations = self._config.get("integrations") or {}
+        if provider_id == "dashscope":
+            enabled = bool((integrations.get("dashscope_asr") or {}).get("enabled"))
+            if not enabled:
+                return RegistryStatus(
+                    provider=provider_id,
+                    capability="asr",
+                    enabled=False,
+                    ready=False,
+                    reason="未开启",
+                )
+            ready = bool(self._get_secret("asr_api_key"))
+            return RegistryStatus(
+                provider=provider_id,
+                capability="asr",
+                enabled=True,
+                ready=ready,
+                reason="" if ready else "缺少语音转文字 API Key",
+            )
+        ready = bool(
+            self._get_secret("asr_api_key") or self._get_secret("siliconflow_key")
+        )
+        return RegistryStatus(
+            provider=provider_id,
+            capability="asr",
+            enabled=True,
+            ready=ready,
+            reason="" if ready else "缺少语音转文字 API Key",
         )
 
     def statuses(self) -> tuple[RegistryStatus, ...]:
@@ -220,15 +333,21 @@ def build_registry(
     """
     if transports is not None and not isinstance(transports, Mapping):
         transports = {"http": transports}
-    http = _http_client(transports)
+    options = dict(transports or {})
+    http = _http_client(options)
     resolved_catalog = catalog or ModelCatalog(models)
     adapters: dict[str, ChatProvider] = {
         "gemini": GeminiChatProvider(get_secret, http=http),
+    }
+    asr_adapters: dict[str, AsrProvider] = {
+        "openai": OpenAIAsrProvider(http=http),
+        "dashscope": DashScopeAsrProvider(ws_factory=options.get("ws")),
     }
     return ProviderRegistry(
         catalog=resolved_catalog,
         get_secret=get_secret,
         adapters=adapters,
+        asr_adapters=asr_adapters,
         config_snapshot=config_snapshot,
         probes=probes,
         generation=str(generation),

@@ -7,6 +7,9 @@ modules, which pass a read-only snapshot and a ``get_secret`` callable into
 """
 
 from .catalog import BUILTIN_GEMINI_MODELS, ModelCatalog, ModelInfo
+from .asr.dashscope import DashScopeAsrProvider
+from .asr.openai import OpenAIAsrProvider
+from .asr.types import AsrProvider, AsrRequest, AsrResult
 from .chat.contracts import (
     ActivityChunk,
     ChatChunk,
@@ -37,13 +40,24 @@ from .errors import (
     redact,
 )
 from .http import HttpJsonClient, normalize_url, sse_data
-from .registry import BoundChatProvider, ProviderRegistry, RegistryStatus, build_registry
+from .registry import (
+    BoundAsrProvider,
+    BoundChatProvider,
+    ProviderRegistry,
+    RegistryStatus,
+    build_registry,
+)
 from .usage import CollectingUsageSink, NullUsageSink, UsageRecord, UsageSink
 
 __all__ = [
     "BUILTIN_GEMINI_MODELS",
     "ModelCatalog",
     "ModelInfo",
+    "AsrProvider",
+    "AsrRequest",
+    "AsrResult",
+    "DashScopeAsrProvider",
+    "OpenAIAsrProvider",
     "ActivityChunk",
     "ChatChunk",
     "ChatMessage",
@@ -74,6 +88,7 @@ __all__ = [
     "normalize_url",
     "sse_data",
     "BoundChatProvider",
+    "BoundAsrProvider",
     "ProviderRegistry",
     "RegistryStatus",
     "build_registry",
