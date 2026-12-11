@@ -142,10 +142,8 @@ def test_isolated_data_dir_fixture_rebinds_all_data_paths(isolated_data_dir):
     ("module_name", "attribute"),
     [
         ("antigravity_cli", "CHAT_WORKSPACE"),
-        ("home_assistant_events", "HA_CONFIG_PATH"),
         ("home_assistant_events", "EVENT_CONFIG_PATH"),
         ("home_assistant_events", "EVENT_LOG_PATH"),
-        ("mcp_servers.home_assistant_server", "CONFIG_PATH"),
         ("mcp_servers.home_assistant_server", "ALIASES_PATH"),
         ("routes.homecoming", "RETURN_QUARANTINE_ROOT"),
         ("qq_social.worker", "DIRECTORY"),

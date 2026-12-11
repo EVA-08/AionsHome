@@ -1,5 +1,6 @@
 import json
 import unittest
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from fastapi import FastAPI
@@ -192,6 +193,38 @@ class PlaygroundHttpTests(unittest.TestCase):
         self.assertFalse(payload["ok"])
         self.assertIn("OpenAI 兼容", payload["error"])
         self.assertEqual(factory.clients, [])
+
+
+def test_playground_server_crud_persists_in_config_not_the_legacy_file(
+    app_client, isolated_data_dir
+):
+    root = Path(isolated_data_dir)
+
+    added = app_client.post(
+        "/api/playground/servers/add",
+        json={"name": "Demo", "type": "http", "url": "https://demo.invalid/mcp"},
+    )
+    assert added.json()["ok"] is True
+
+    config_raw = json.loads((root / "config.json").read_text(encoding="utf-8"))
+    servers = config_raw["integrations"]["mcp"]["servers"]
+    assert [server["name"] for server in servers] == ["Demo"]
+    assert servers[0]["id"] == "Demo"
+    assert not (root / "mcp_servers.json").exists()
+
+    listed = app_client.get("/api/playground/servers").json()["servers"]
+    assert [server["name"] for server in listed] == ["Demo"]
+
+    removed = app_client.post(
+        "/api/playground/servers/remove", json={"server": "Demo"}
+    )
+    assert removed.json()["ok"] is True
+
+    config_raw = json.loads((root / "config.json").read_text(encoding="utf-8"))
+    remaining = (
+        config_raw.get("integrations", {}).get("mcp", {}).get("servers", [])
+    )
+    assert remaining == []
 
 
 if __name__ == "__main__":

@@ -285,6 +285,18 @@ def update_integration(section: str, updates: dict) -> dict:
     return get_integration(section)
 
 
+def secret_names(prefix: str = "") -> tuple[str, ...]:
+    """Names (never values) of secrets configured in ``secrets.json``.
+
+    MCP header hydration needs the header names because secret names are not
+    duplicated into ``config.json``. Values still come exclusively from
+    :func:`get_secret`.
+    """
+    if _STORE_STATE is None:
+        return ()
+    return _STORE_STATE.secret_names(prefix)
+
+
 def secrets_configured() -> dict[str, bool]:
     """Top-level secret names mapped to whether a value is effectively set."""
     return {

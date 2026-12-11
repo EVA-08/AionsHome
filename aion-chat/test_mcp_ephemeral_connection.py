@@ -29,8 +29,10 @@ except ValidationError as error:
     INSTALLED_PYDANTIC_VALIDATION_ERROR = error
 
 
-def test_ephemeral_connection_never_persists_bearer_key(tmp_path, monkeypatch):
-    monkeypatch.setattr(mcp_client, "MCP_SERVERS_PATH", tmp_path / "mcp_servers.json")
+def test_ephemeral_connection_never_persists_bearer_key(
+    isolated_data_dir, monkeypatch
+):
+    root = Path(isolated_data_dir)
     manager = MCPManager()
     monkeypatch.setattr(manager, "_connect_http", AsyncMock(return_value=[]))
 
@@ -42,7 +44,10 @@ def test_ephemeral_connection_never_persists_bearer_key(tmp_path, monkeypatch):
         )
     )
 
-    assert not (tmp_path / "mcp_servers.json").exists()
+    assert not (root / "mcp_servers.json").exists()
+    assert not (root / "config.json").exists()
+    assert not (root / "secrets.json").exists()
+    assert manager.list_servers() == []
 
 
 def test_ephemeral_connection_reuses_active_connection_id(monkeypatch):
