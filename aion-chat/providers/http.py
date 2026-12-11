@@ -184,28 +184,71 @@ class HttpJsonClient:
         self,
         url: str,
         *,
-        json: Any = None,
+        method: str = "POST",
         headers: Mapping[str, str] | None = None,
+        json: Any = None,
         timeout: float | None = None,
+        cancel_event: Any = None,
         provider: str = "",
         capability: str = "",
         model: str = "",
         retryable: bool = True,
         secret: str = "",
     ) -> Any:
-        """POST JSON and return the decoded response body.
+        """POST a JSON body and return the decoded JSON response.
 
-        Non-200 responses become normalized :class:`ProviderError` subclasses,
-        as do transport failures, timeouts and undecodable bodies.  Pass an
-        injected ``client`` to reuse one connection pool across calls; the
-        client is never closed here.
+        Errors are normalized exactly like :meth:`iter_sse`; retries only
+        happen before a response has been accepted, so a non-idempotent
+        request is never replayed after it succeeded once.  An injected
+        ``client`` is reused across calls and never closed here.
         """
         attempt = 0
         while True:
+            self._guard_cancel(
+                cancel_event, provider=provider, capability=capability, model=model
+            )
             try:
                 response = await self._send(
-                    "POST", url, headers=headers, json=json, timeout=timeout
+                    method, url, headers=headers, json=json, timeout=timeout
                 )
+                self._guard_cancel(
+                    cancel_event, provider=provider, capability=capability, model=model
+                )
+                if response.status_code != 200:
+                    detail = _detail_from_body(response.content, secret)
+                    retry_after = _retry_after_seconds(response.headers.get("retry-after"))
+                    if (
+                        retryable
+                        and attempt < self._max_retries
+                        and response.status_code in self._retry_statuses
+                    ):
+                        log.info(
+                            "provider retry provider=%s capability=%s status=%s attempt=%s",
+                            provider, capability, response.status_code, attempt + 1,
+                        )
+                        await self._sleep(self._delay(attempt, retry_after))
+                        attempt += 1
+                        continue
+                    raise error_for_status(
+                        response.status_code,
+                        detail=detail,
+                        retry_after=retry_after,
+                        provider=provider,
+                        capability=capability,
+                        model=model,
+                    )
+                try:
+                    return response.json()
+                except ValueError:
+                    raise UpstreamError(
+                        "Provider 返回了非 JSON 响应",
+                        provider=provider,
+                        capability=capability,
+                        model=model,
+                        detail=redact(response.text[:200], secret),
+                        code="invalid_json",
+                        retryable=False,
+                    ) from None
             except ProviderError:
                 raise
             except asyncio.TimeoutError:
@@ -222,6 +265,10 @@ class HttpJsonClient:
                 ) from None
             except httpx.TimeoutException as exc:
                 if retryable and attempt < self._max_retries:
+                    log.info(
+                        "provider timeout retry provider=%s capability=%s attempt=%s",
+                        provider, capability, attempt + 1,
+                    )
                     await self._sleep(self._delay(attempt, None))
                     attempt += 1
                     continue
@@ -234,6 +281,10 @@ class HttpJsonClient:
                 ) from None
             except httpx.HTTPError as exc:
                 if retryable and attempt < self._max_retries:
+                    log.info(
+                        "provider transport retry provider=%s capability=%s attempt=%s",
+                        provider, capability, attempt + 1,
+                    )
                     await self._sleep(self._delay(attempt, None))
                     attempt += 1
                     continue
@@ -252,43 +303,6 @@ class HttpJsonClient:
                     capability=capability,
                     model=model,
                     detail=redact(type(exc).__name__, secret),
-                ) from None
-
-            if response.status_code != 200:
-                detail = _detail_from_body(response.content, secret)
-                retry_after = _retry_after_seconds(response.headers.get("retry-after"))
-                if (
-                    retryable
-                    and attempt < self._max_retries
-                    and response.status_code in self._retry_statuses
-                ):
-                    log.info(
-                        "provider retry provider=%s capability=%s status=%s attempt=%s",
-                        provider, capability, response.status_code, attempt + 1,
-                    )
-                    await self._sleep(self._delay(attempt, retry_after))
-                    attempt += 1
-                    continue
-                raise error_for_status(
-                    response.status_code,
-                    detail=detail,
-                    retry_after=retry_after,
-                    provider=provider,
-                    capability=capability,
-                    model=model,
-                )
-
-            try:
-                return response.json()
-            except ValueError as exc:
-                raise UpstreamError(
-                    "Provider 响应解析失败",
-                    provider=provider,
-                    capability=capability,
-                    model=model,
-                    detail=redact(type(exc).__name__, secret),
-                    code="invalid_json",
-                    retryable=False,
                 ) from None
 
     async def iter_sse(

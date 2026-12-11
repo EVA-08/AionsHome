@@ -43,9 +43,19 @@ from .http import HttpJsonClient, normalize_url, sse_data
 from .registry import (
     BoundChatProvider,
     BoundEmbeddingProvider,
+    BoundSearchProvider,
     ProviderRegistry,
     RegistryStatus,
     build_registry,
+)
+from .search import (
+    ExtractResult,
+    SearchItem,
+    SearchProvider,
+    SearchResult,
+    TAVILY_EXTRACT_URL,
+    TAVILY_SEARCH_URL,
+    TavilySearchProvider,
 )
 from .usage import CollectingUsageSink, NullUsageSink, UsageRecord, UsageSink
 
@@ -89,9 +99,17 @@ __all__ = [
     "sse_data",
     "BoundChatProvider",
     "BoundEmbeddingProvider",
+    "BoundSearchProvider",
     "ProviderRegistry",
     "RegistryStatus",
     "build_registry",
+    "SearchProvider",
+    "SearchItem",
+    "SearchResult",
+    "ExtractResult",
+    "TavilySearchProvider",
+    "TAVILY_SEARCH_URL",
+    "TAVILY_EXTRACT_URL",
     "CollectingUsageSink",
     "NullUsageSink",
     "UsageRecord",
