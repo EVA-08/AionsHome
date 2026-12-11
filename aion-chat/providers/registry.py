@@ -21,10 +21,14 @@ from .chat.gemini import GeminiChatProvider
 from .errors import CancelledError as ProviderCancelledError
 from .errors import ConfigError, ProviderError
 from .http import HttpJsonClient
+from .search.base import SearchProvider
+from .search.tavily import TavilySearchProvider
+from .search.types import ExtractResult, SearchResult
 from .usage import NullUsageSink, UsageRecord, UsageSink
 
 __all__ = [
     "BoundAsrProvider",
+    "BoundSearchProvider",
     "ProviderRegistry",
     "RegistryStatus",
     "build_registry",
@@ -182,6 +186,104 @@ class BoundAsrProvider:
             )
 
 
+class BoundSearchProvider:
+    """One search adapter with the usage boundary attached.
+
+    ``search`` and ``extract`` record exactly one ``UsageRecord`` each,
+    including failures and cancellation.
+    """
+
+    capability = "search"
+
+    def __init__(self, adapter: SearchProvider, *, sink: UsageSink) -> None:
+        self._adapter = adapter
+        self._sink = sink
+
+    @property
+    def provider_id(self) -> str:
+        return getattr(self._adapter, "provider_id", "")
+
+    def readiness(self) -> tuple[bool, str]:
+        return self._adapter.readiness()
+
+    async def search(
+        self,
+        query: str,
+        *,
+        max_results: int = 5,
+        timeout: float = 30.0,
+        cancel_event: Any = None,
+    ) -> SearchResult:
+        return await self._call(
+            "search",
+            lambda: self._adapter.search(
+                query,
+                max_results=max_results,
+                timeout=timeout,
+                cancel_event=cancel_event,
+            ),
+        )
+
+    async def extract(
+        self,
+        url: str,
+        *,
+        query: str = "",
+        timeout: float = 30.0,
+        cancel_event: Any = None,
+    ) -> ExtractResult:
+        return await self._call(
+            "extract",
+            lambda: self._adapter.extract(
+                url,
+                query=query,
+                timeout=timeout,
+                cancel_event=cancel_event,
+            ),
+        )
+
+    async def _call(self, operation: str, call):
+        started_at = time.time()
+        outcome = "success"
+        error: BaseException | None = None
+        try:
+            return await call()
+        except ProviderCancelledError as exc:
+            outcome, error = "cancelled", exc
+            raise
+        except asyncio.CancelledError:
+            outcome = "cancelled"
+            raise
+        except ProviderError as exc:
+            outcome, error = "error", exc
+            raise
+        except Exception as exc:
+            outcome, error = "error", exc
+            raise
+        finally:
+            finished_at = time.time()
+            category = getattr(error, "category", None)
+            if category is None and outcome == "cancelled":
+                category = "cancelled"
+            elif category is None and error is not None:
+                category = type(error).__name__
+            self._sink.record(
+                UsageRecord(
+                    capability=self.capability,
+                    provider=self.provider_id,
+                    model="",
+                    started_at=started_at,
+                    finished_at=finished_at,
+                    latency_ms=round(max(0.0, finished_at - started_at) * 1000, 3),
+                    outcome=outcome,
+                    error_category=category,
+                    error_message=str(error) if error is not None else None,
+                    trace_label=operation,
+                    metadata={"operation": operation},
+                )
+            )
+
+
 class ProviderRegistry:
     def __init__(
         self,
@@ -194,6 +296,7 @@ class ProviderRegistry:
         probes: Mapping[str, Any] | None = None,
         generation: str = "0",
         usage_sink: UsageSink | None = None,
+        search_adapter: SearchProvider | None = None,
     ) -> None:
         self.catalog = catalog
         self.generation = generation
@@ -203,6 +306,7 @@ class ProviderRegistry:
         self._config = dict(config_snapshot or {})
         self._probes = dict(probes or {})
         self._usage_sink = usage_sink or NullUsageSink()
+        self._search_adapter = search_adapter
 
     def chat(self, model_key: str) -> BoundChatProvider:
         info = self.catalog.resolve(model_key)
@@ -287,17 +391,49 @@ class ProviderRegistry:
             reason="" if ready else "缺少语音转文字 API Key",
         )
 
+    def search(self) -> BoundSearchProvider:
+        adapter = self._search_adapter
+        if adapter is None:
+            raise ConfigError(
+                "联网搜索 Provider 未配置",
+                provider="tavily",
+                capability="search",
+                code="not_configured",
+            )
+        ready, reason = adapter.readiness()
+        if not ready:
+            raise ConfigError(
+                f"联网搜索未就绪：{reason}",
+                provider=getattr(adapter, "provider_id", "tavily"),
+                capability="search",
+                code="not_ready",
+            )
+        return BoundSearchProvider(adapter, sink=self._usage_sink)
+
     def statuses(self) -> tuple[RegistryStatus, ...]:
+        statuses = []
         gemini_ready = bool(self._get_secret("gemini_key"))
-        return (
+        statuses.append(
             RegistryStatus(
                 provider="gemini",
                 capability="chat",
                 enabled=True,
                 ready=gemini_ready,
                 reason="" if gemini_ready else "缺少 Gemini 密钥",
-            ),
+            )
         )
+        if self._search_adapter is not None:
+            ready, reason = self._search_adapter.readiness()
+            statuses.append(
+                RegistryStatus(
+                    provider=getattr(self._search_adapter, "provider_id", "tavily"),
+                    capability="search",
+                    enabled=bool(getattr(self._search_adapter, "enabled", True)),
+                    ready=ready,
+                    reason=reason,
+                )
+            )
+        return tuple(statuses)
 
 
 def _http_client(transports: Mapping[str, Any] | None) -> HttpJsonClient:
@@ -343,6 +479,17 @@ def build_registry(
         "openai": OpenAIAsrProvider(http=http),
         "dashscope": DashScopeAsrProvider(ws_factory=options.get("ws")),
     }
+    integrations = config_snapshot.get("integrations") if isinstance(config_snapshot, Mapping) else None
+    tavily_config = integrations.get("tavily") if isinstance(integrations, Mapping) else None
+    # The legacy code default for this integration is on (``default=True``).
+    tavily_enabled = (
+        bool(tavily_config.get("enabled", True))
+        if isinstance(tavily_config, Mapping)
+        else True
+    )
+    search_adapter = TavilySearchProvider(
+        get_secret, enabled=tavily_enabled, http=http
+    )
     return ProviderRegistry(
         catalog=resolved_catalog,
         get_secret=get_secret,
@@ -352,4 +499,5 @@ def build_registry(
         probes=probes,
         generation=str(generation),
         usage_sink=usage_sink,
+        search_adapter=search_adapter,
     )
