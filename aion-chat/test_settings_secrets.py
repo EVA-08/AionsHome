@@ -91,9 +91,8 @@ def store_settings(isolated_data_dir):
     import config
 
     values = seed_values()
-    config.save_settings(values)
-    config.SETTINGS.clear()
-    config.SETTINGS.update(config.load_settings())
+    config.apply_settings(values)
+    config.reload_settings()
     return values
 
 
@@ -283,11 +282,15 @@ def test_legacy_import_detected_only_when_config_json_is_missing(
 ):
     import config
 
-    # The isolation fixture leaves a legacy settings.json but no config.json.
+    # Detection is existence-only: the runtime never reads these values.
+    (Path(isolated_data_dir) / "settings.json").write_text(
+        json.dumps({"gemini_key": "DETECTION-ONLY-0123456789"}),
+        encoding="utf-8",
+    )
     body = app_client.get("/api/settings").json()
     assert body["legacy_import_detected"] is True
 
-    config.save_settings({})
+    config.apply_settings({})
     body = app_client.get("/api/settings").json()
     assert body["legacy_import_detected"] is False
 
@@ -653,17 +656,8 @@ def test_info_integration_settings_persist_through_the_store(
     assert secrets_raw["netease_music_u"] == netease_cookie
 
 
-def test_core_endpoints_persist_through_the_store(
-    store_settings, app_client, monkeypatch
-):
+def test_core_endpoints_persist_through_the_store(store_settings, app_client):
     import config
-    from routes import settings as settings_routes
-
-    # Any remaining SETTINGS[...] = ... + save_settings path would explode.
-    def fail_save(_settings):
-        raise AssertionError("core endpoints must use the store update API")
-
-    monkeypatch.setattr(settings_routes, "save_settings", fail_save)
 
     response = app_client.put(
         "/api/settings/temperature", json={"temperature": 0.55}
@@ -747,6 +741,27 @@ def test_capability_and_background_writes_land_in_config_json(
     assert disk["core"]["image_gen_enabled"] is True
     assert disk["core"]["activity_tracking_enabled"] is True
     assert disk["core"]["proactive_companionship"]["aion_enabled"] is True
+
+
+def test_taobao_settings_omitting_autonomy_preserves_the_switch(
+    app_client, isolated_data_dir
+):
+    import config
+
+    config.update_integration("taobao", {"enabled": True})
+    response = app_client.put(
+        "/api/taobao/settings",
+        json={"transport": "native_bridge", "url": ""},
+    )
+    assert response.status_code == 200
+    assert config.get_integration("taobao")["enabled"] is True
+
+    disabled = app_client.put(
+        "/api/taobao/settings",
+        json={"transport": "native_bridge", "url": "", "autonomy_enabled": False},
+    )
+    assert disabled.status_code == 200
+    assert config.get_integration("taobao")["enabled"] is False
 
 
 def test_put_settings_temperature_and_worldbook_responses_hide_secrets(

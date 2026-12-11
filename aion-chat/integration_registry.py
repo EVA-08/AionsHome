@@ -269,10 +269,9 @@ _SPECS: tuple[IntegrationSpec, ...] = (
         "netease",
         "网易云音乐",
         ("integrations", "netease", "enabled"),
-        (
-            _require_secret("netease_music_u", label="网易云 MUSIC_U"),
-            _require_module("pyncm"),
-        ),
+        # NetEase works anonymously; MUSIC_U only unlocks account features and
+        # must not gate readiness (#47).
+        (_require_module("pyncm"),),
     ),
     IntegrationSpec(
         "xhs",

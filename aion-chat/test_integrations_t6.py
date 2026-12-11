@@ -36,8 +36,7 @@ def _reload(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # ``load_settings`` replaces the store snapshot; record the previous one so
     # this test cannot leak a disabled integration into later tests.
     monkeypatch.setattr(config, "_STORE_STATE", config._STORE_STATE)
-    config.SETTINGS.clear()
-    config.SETTINGS.update(config.load_settings())
+    config.reload_settings()
 
 
 def test_integration_defaults_match_ticket_42(isolated_data_dir):
@@ -121,6 +120,19 @@ def test_tavily_uses_the_secret_accessor_and_respects_enabled(
     available, reason = capability_available("web_search")
     assert available is False
     assert reason
+
+
+def test_netease_readiness_does_not_require_an_account_cookie(isolated_data_dir):
+    import importlib.util
+
+    import integration_registry
+
+    status = integration_registry.integration_statuses()["netease"]
+    assert status["enabled"] is True
+    assert "MUSIC_U" not in status["reason"]
+    if importlib.util.find_spec("pyncm") is not None:
+        assert status["ready"] is True
+        assert status["reason"] == ""
 
 
 def test_netease_switch_controls_login_and_music_capability(isolated_data_dir):

@@ -281,7 +281,7 @@ class OpenClawRuntimeTests(unittest.IsolatedAsyncioTestCase):
         inbound = AsyncMock()
         sent = AsyncMock()
         runtime = OpenClawWeixinBridgeRuntime(
-            settings=settings, save_settings=lambda value: None,
+            settings=settings, save_runtime=lambda value: None,
             inbound_handler=inbound, send_text=sent,
         )
         updates = [{"msgs": [{
@@ -305,7 +305,7 @@ class OpenClawRuntimeTests(unittest.IsolatedAsyncioTestCase):
             inbound.assert_not_awaited()
             self.assertTrue(settings.get("wechat_bridge_pending_images"))
             runtime = OpenClawWeixinBridgeRuntime(
-                settings=settings, save_settings=lambda value: None,
+                settings=settings, save_runtime=lambda value: None,
                 inbound_handler=inbound, send_text=sent,
             )
             await runtime.poll_once()
@@ -340,7 +340,7 @@ class OpenClawRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 )
                 save = AsyncMock()
                 runtime = OpenClawWeixinBridgeRuntime(
-                    settings=settings, save_settings=save, now=lambda: 300,
+                    settings=settings, save_runtime=save, now=lambda: 300,
                 )
                 # Exercise startup reconciliation without starting network polling.
                 runtime._stopping.set()
@@ -394,7 +394,7 @@ class OpenClawRuntimeTests(unittest.IsolatedAsyncioTestCase):
         sent = []
         runtime = OpenClawWeixinBridgeRuntime(
             settings=settings,
-            save_settings=lambda data: None,
+            save_runtime=lambda data: None,
             inbound_handler=AsyncMock(),
             send_text=lambda **kwargs: sent.append(kwargs),
             now=lambda: 1010,
@@ -422,7 +422,7 @@ class OpenClawRuntimeTests(unittest.IsolatedAsyncioTestCase):
         sent = []
         runtime = OpenClawWeixinBridgeRuntime(
             settings=settings,
-            save_settings=lambda data: None,
+            save_runtime=lambda data: None,
             inbound_handler=AsyncMock(),
             send_text=lambda **kwargs: sent.append(kwargs),
             default_route_resolver=AsyncMock(return_value={
@@ -464,7 +464,7 @@ class OpenClawRuntimeTests(unittest.IsolatedAsyncioTestCase):
         inbound = AsyncMock()
         runtime = OpenClawWeixinBridgeRuntime(
             settings=settings,
-            save_settings=lambda data: None,
+            save_runtime=lambda data: None,
             inbound_handler=inbound,
             send_text=AsyncMock(),
             now=lambda: 1010,
@@ -505,7 +505,7 @@ class OpenClawRuntimeTests(unittest.IsolatedAsyncioTestCase):
         sent = []
         runtime = OpenClawWeixinBridgeRuntime(
             settings=settings,
-            save_settings=lambda value: None,
+            save_runtime=lambda value: None,
             inbound_handler=inbound,
             send_text=lambda **kwargs: sent.append(kwargs),
             private_route_resolver=AsyncMock(return_value={
@@ -561,7 +561,7 @@ class OpenClawRuntimeTests(unittest.IsolatedAsyncioTestCase):
         inbound = AsyncMock()
         runtime = OpenClawWeixinBridgeRuntime(
             settings=settings,
-            save_settings=lambda value: None,
+            save_runtime=lambda value: None,
             inbound_handler=inbound,
             now=lambda: 110,
         )
@@ -608,7 +608,7 @@ class OpenClawRuntimeTests(unittest.IsolatedAsyncioTestCase):
         sent = []
         runtime = OpenClawWeixinBridgeRuntime(
             settings=settings,
-            save_settings=lambda value: None,
+            save_runtime=lambda value: None,
             inbound_handler=inbound,
             send_text=lambda **kwargs: sent.append(kwargs["content"]),
             now=lambda: 110,

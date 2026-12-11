@@ -57,8 +57,15 @@ def preset_env(presets, *, provider="existing", active_id="default", extra=None)
         f"image_gen_api_presets.{item['id']}.api_key": item.get("api_key", "")
         for item in presets
     }
-    with patch.dict(image_gen.SETTINGS, data, clear=True), patch(
+    with patch.object(image_gen, "SETTINGS", data), patch(
         "image_gen.get_secret", side_effect=lambda name: keys.get(name, "")
+    ), patch(
+        "image_gen.get_key",
+        side_effect=lambda provider: (
+            str(data.get("gemini_key", ""))
+            if provider in ("gemini", "gemini_free")
+            else ""
+        ),
     ):
         yield data
 
@@ -106,7 +113,7 @@ class FakeAsyncClient:
 
 class ImageGenerationModelTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.enterContext(patch.dict(image_gen.SETTINGS, {}, clear=True))
+        self.enterContext(patch.object(image_gen, "SETTINGS", {}))
 
     async def test_gif_chat_command_preserves_animation_and_reference_retry(self):
         frames = [Image.new('RGB', (16, 16), color) for color in ('red', 'blue')]
@@ -240,7 +247,7 @@ class ImageGenerationModelTests(unittest.IsolatedAsyncioTestCase):
                 path = root / f'{index}.png'
                 path.write_bytes(name.encode('utf-8'))
                 refs.append({'name': name, 'path': str(path)})
-            with patch.dict(image_gen.SETTINGS, image_gen_provider='codex'):
+            with patch.object(image_gen, "SETTINGS", {'image_gen_provider': 'codex'}):
                 payload = await retry.snapshot('两人在窗边喝茶', refs, False, 'connor')
             for ref in refs:
                 Path(ref['path']).unlink()
@@ -370,7 +377,7 @@ class ImageGenerationModelTests(unittest.IsolatedAsyncioTestCase):
 
 class ChatroomImageGenerationTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.enterContext(patch.dict(image_gen.SETTINGS, {}, clear=True))
+        self.enterContext(patch.object(image_gen, "SETTINGS", {}))
         self.delivery_events = await setup_drawing_history(self)
 
     async def retry_inputs(self, message):
@@ -445,7 +452,7 @@ class ChatroomImageGenerationTests(unittest.IsolatedAsyncioTestCase):
             })
             return None
 
-        with patch.dict(image_gen.SETTINGS, {'image_gen_provider': 'existing'}), \
+        with patch.object(image_gen, "SETTINGS", {'image_gen_provider': 'existing'}), \
                 patch("image_gen.generate_image", new=fake_generate_image):
             await chatroom_routes._chatroom_image_gen(
                 "room-1",
@@ -536,7 +543,7 @@ class ChatroomImageGenerationTests(unittest.IsolatedAsyncioTestCase):
                 gemini_clients.append(c)
                 return c
             with (
-                patch.dict(image_gen.SETTINGS, {}, clear=True),
+                patch.object(image_gen, "SETTINGS", {}),
                 patch('image_gen.get_key', return_value='test-key'),
                 patch('album.get_album_store', return_value=store),
                 patch('image_gen.SECONDARY_REFERENCE_IMAGE_PATH', selfie_ref),
@@ -643,12 +650,13 @@ class ChatroomImageGenerationTests(unittest.IsolatedAsyncioTestCase):
                 return c
 
             with (
-                patch.dict(image_gen.SETTINGS, {
+                patch.object(image_gen, "SETTINGS", {
                     'image_gen_provider': 'existing',
                     'image_gen_api_presets': [],
                     'image_gen_active_preset_id': '',
                     'gemini_key': 'gem-fallback-key',
-                }, clear=True),
+                }),
+                patch('image_gen.get_key', return_value='gem-fallback-key'),
                 patch('album.get_album_store', return_value=store),
                 patch('image_gen.httpx.AsyncClient', new=gemini_factory),
             ):
@@ -746,7 +754,7 @@ class ChatroomImageGenerationTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(config, 'SECRETS_PATH', root / 'secrets.json'),
                 patch.object(config, 'SETTINGS_PATH', root / 'settings.json'),
             ):
-                config.save_settings(seed)
+                config.apply_settings(seed)
                 client = TestClient(main.app)
                 got = client.get('/api/settings')
                 self.assertEqual(got.status_code, 200)
@@ -841,8 +849,7 @@ class ChatroomImageGenerationTests(unittest.IsolatedAsyncioTestCase):
                     self.assertNotIn(legacy_field, serialized)
                 self.assertNotIn('grok_models', data)
 
-        config.SETTINGS.clear()
-        config.SETTINGS.update(config.load_settings())
+        config.reload_settings()
 
     def test_grok_channel_removed_from_models_and_image_routes(self):
         import config

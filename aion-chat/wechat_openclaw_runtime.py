@@ -117,7 +117,7 @@ class OpenClawWeixinBridgeRuntime:
         self,
         *,
         settings: dict[str, Any] | None = None,
-        save_settings: Callable[[dict[str, Any]], Any] | None = None,
+        save_runtime: Callable[[dict[str, Any]], Any] | None = None,
         inbound_handler: BindingInboundHandler | None = None,
         send_text: SendTextHandler | None = None,
         default_route_resolver: DefaultRouteResolver | None = None,
@@ -130,12 +130,12 @@ class OpenClawWeixinBridgeRuntime:
             from wechat_runtime import state as runtime_state
 
             settings = runtime_state()
-        if save_settings is None:
-            from wechat_runtime import save as save_settings_func
+        if save_runtime is None:
+            from wechat_runtime import save as save_runtime_func
 
-            save_settings = save_settings_func
+            save_runtime = save_runtime_func
         self.settings = settings
-        self.save_settings = save_settings
+        self.save_runtime = save_runtime
         self.inbound_handler = inbound_handler or _default_inbound_handler
         self.send_text = send_text
         self.default_route_resolver = default_route_resolver or _default_binding_route
@@ -212,7 +212,7 @@ class OpenClawWeixinBridgeRuntime:
             if isinstance(binding, dict):
                 changed = sync_wechat_mode_binding(self.settings, binding, now=self.now()) or changed
         if changed:
-            await _maybe_await(self.save_settings(self.settings))
+            await _maybe_await(self.save_runtime(self.settings))
         while not self._stopping.is_set():
             try:
                 await self.poll_once()
@@ -303,7 +303,7 @@ class OpenClawWeixinBridgeRuntime:
             current = {"route": route, "images": []}
         current["images"].append(url)
         pending[key] = current
-        await _maybe_await(self.save_settings(self.settings))
+        await _maybe_await(self.save_runtime(self.settings))
         await self._send_text(
             account_id=account_id, wechat_user_id=wechat_user_id,
             context_token=context_token,
@@ -348,7 +348,7 @@ class OpenClawWeixinBridgeRuntime:
                 settings=self.settings,
             )
             if binding:
-                await _maybe_await(self.save_settings(self.settings))
+                await _maybe_await(self.save_runtime(self.settings))
                 await self._send_text(
                     account_id=account_id,
                     wechat_user_id=wechat_user_id,
@@ -370,7 +370,7 @@ class OpenClawWeixinBridgeRuntime:
                         now=self.now(),
                         settings=self.settings,
                     )
-                    await _maybe_await(self.save_settings(self.settings))
+                    await _maybe_await(self.save_runtime(self.settings))
                     await self._send_text(
                         account_id=account_id,
                         wechat_user_id=wechat_user_id,
@@ -428,7 +428,7 @@ class OpenClawWeixinBridgeRuntime:
                 enabled=mode_command == "enable",
                 now=self.now(),
             )
-            await _maybe_await(self.save_settings(self.settings))
+            await _maybe_await(self.save_runtime(self.settings))
             await self._send_text(
                 account_id=account_id,
                 wechat_user_id=wechat_user_id,
@@ -441,7 +441,7 @@ class OpenClawWeixinBridgeRuntime:
             )
             return True
 
-        await _maybe_await(self.save_settings(self.settings))
+        await _maybe_await(self.save_runtime(self.settings))
         mode = find_wechat_mode_for_sender(self.settings, account_id, wechat_user_id)
         key = f"{account_id}:{wechat_user_id}"
         pending = (self.settings.get("wechat_bridge_pending_images") or {}).get(key) or {}
@@ -459,7 +459,7 @@ class OpenClawWeixinBridgeRuntime:
         await self.inbound_handler(**inbound_kwargs)
         if pending:
             self.settings.get("wechat_bridge_pending_images", {}).pop(key, None)
-            await _maybe_await(self.save_settings(self.settings))
+            await _maybe_await(self.save_runtime(self.settings))
         return True
 
 

@@ -62,8 +62,14 @@ def test_ankni_validation_and_stop_priority(monkeypatch):
     for bad in ('LOOP:0,1', 'LOOP:200,11', 'LOOP:2000,5;0,6', 'LOOP:2000,5;199,6', 'LOOP:400000,1;400000,2', 'LOOP:600001,1', 'LOOP:200,5,0', 'LOOP:200,1;', 'SET:5,5'):
         with pytest.raises(ValueError):
             ankni_ai.validate_command(bad)
-    monkeypatch.setitem(capabilities.SETTINGS, 'toy_profile', 'ankni')
-    monkeypatch.setitem(capabilities.SETTINGS, capabilities.CAPABILITY_SETTINGS_KEY, {'ankni': True})
+    monkeypatch.setattr(
+        capabilities,
+        'SETTINGS',
+        {
+            'toy_profile': 'ankni',
+            capabilities.CAPABILITY_SETTINGS_KEY: {'ankni': True},
+        },
+    )
     sent = AsyncMock()
     monkeypatch.setattr(ankni_ai.manager, 'broadcast', sent)
     async def run():

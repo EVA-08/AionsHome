@@ -1,31 +1,26 @@
-"""QQ credentials resolved through the config facade (#45).
+"""QQ credentials resolved through the config facade (#45 / #47).
 
 App ids and per-actor secrets live in ``config.json`` / ``secrets.json``.
-``qq_social/credentials.json`` is only read as a legacy fallback during the
-expand phase; it is never the source of truth.
+The legacy ``qq_social/credentials.json`` is never read at runtime; the
+one-time import script is the only legacy entry point.
 """
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
 ACTORS = ("aion", "connor")
 
 
-def _credential_directory(directory: str | Path | None) -> Path:
-    if directory is not None:
-        return Path(directory)
-    from config import DATA_DIR
-
-    return Path(DATA_DIR) / "qq_social"
-
-
 def load_credentials(
     directory: str | Path | None = None, *, refresh: bool = False
 ) -> dict[str, Any]:
-    """Return ``{actor: {app_id, secret}}`` from the store, then legacy file."""
+    """Return ``{actor: {app_id, secret}}`` from the config store.
+
+    ``directory`` is retained for call-site compatibility but is not read;
+    credentials only come from the store facade.
+    """
     import config
 
     if refresh:
@@ -49,17 +44,7 @@ def load_credentials(
         ).strip()
         if app_id or secret:
             credentials[actor] = {"app_id": app_id, "secret": secret}
-    if credentials:
-        return credentials
-
-    path = _credential_directory(directory) / "credentials.json"
-    if not path.exists():
-        return {}
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return raw if isinstance(raw, dict) else {}
+    return credentials
 
 
 def has_credentials(directory: str | Path | None = None) -> bool:

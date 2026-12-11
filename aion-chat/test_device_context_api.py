@@ -62,6 +62,7 @@ class DeviceContextApiSmokeTest(unittest.TestCase):
         try:
             with (
                 patch.object(activity, "append_activity_log"),
+                patch.object(activity, "is_activity_tracking_enabled", return_value=True),
                 patch.object(activity_routes, "cleanup_old_activity_logs"),
                 patch.object(activity_routes.manager, "broadcast", new=AsyncMock()),
             ):

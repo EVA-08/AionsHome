@@ -825,10 +825,25 @@ class QQManagementTests(unittest.TestCase):
                 await asyncio.Future()
             async def close(self):
                 pass
+        import config
+        saved_files = {
+            path: path.read_bytes() if path.exists() else None
+            for path in (config.CONFIG_PATH, config.SECRETS_PATH)
+        }
+        def restore_store():
+            for path, payload in saved_files.items():
+                if payload is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    path.write_bytes(payload)
+            config.reload_settings()
+        self.addCleanup(restore_store)
+        config.update_integration('qq', {'app_ids': {'aion': '123'}})
+        config.set_secret('integrations.qq.app_ids.aion.app_secret', 'test')
+
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
             (directory/'management.key').write_text('test-management')
-            (directory/'credentials.json').write_text(json.dumps({'aion':{'app_id':'123','secret':'test'}}))
             (directory/'aion.paused').touch()
             headers = {'authorization':'Bearer test-management'}
             with patch('qq_social.worker.BotTransport', FakeBot), patch('qq_social.context.home_config', return_value=({}, {}, {}, {'aion':'甲','connor':'乙'})), TestClient(create_app(directory)) as client:
@@ -1002,13 +1017,14 @@ class QQCredentialSetupTests(unittest.TestCase):
             async def close(self):
                 self.closed = True
                 drained_at_close.append(all(task.done() for task in pending))
+        import config
         (self.directory/'management.key').write_text('test-management')
-        path = self.directory/'credentials.json'
-        path.write_text(json.dumps({'aion':{'app_id':'123','secret':'first'}}))
+        config.update_integration('qq', {'app_ids': {'aion': '123'}})
+        config.set_secret('integrations.qq.app_ids.aion.app_secret', 'first')
         with patch('qq_social.worker.BotTransport', FakeBot), patch('qq_social.worker.Service',capture_service), TestClient(create_app(self.directory)) as client:
             self.assertEqual(len(created),1)
             client.portal.call(queue_reply)
-            path.write_text(json.dumps({'aion':{'app_id':'123','secret':'changed'}}))
+            config.set_secret('integrations.qq.app_ids.aion.app_secret', 'changed')
             self.assertEqual(client.post('/reload-credentials').status_code,401)
             response = client.post('/reload-credentials', headers={'authorization':'Bearer test-management'})
             self.assertEqual(response.status_code,200)

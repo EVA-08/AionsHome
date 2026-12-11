@@ -29,15 +29,22 @@ def _config_overrides(command):
 
 class SentinelRouteConfigTests(unittest.TestCase):
     def setUp(self):
-        self.saved_settings = dict(config.SETTINGS)
+        # Snapshot both store files so every test starts and ends clean.
+        self.saved_files = {
+            path: path.read_bytes() if path.exists() else None
+            for path in (config.CONFIG_PATH, config.SECRETS_PATH)
+        }
 
     def tearDown(self):
-        config.SETTINGS.clear()
-        config.SETTINGS.update(self.saved_settings)
+        for path, payload in self.saved_files.items():
+            if payload is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_bytes(payload)
+        config.reload_settings()
 
     def test_existing_settings_keep_using_original_route(self):
-        config.SETTINGS.pop("sentinel_route", None)
-        config.SETTINGS.update({
+        config.apply_settings({
             "sentinel_base_url": "https://api.siliconflow.cn",
             "sentinel_api_key": "test-key",
             "sentinel_model": "Qwen/Qwen3.6-35B-A3B",
@@ -51,7 +58,7 @@ class SentinelRouteConfigTests(unittest.TestCase):
         self.assertEqual(sentinel["api_key"], "test-key")
 
     def test_luna_route_uses_codex_login_without_api_key(self):
-        config.SETTINGS["sentinel_route"] = "codex_luna"
+        config.apply_settings({"sentinel_route": "codex_luna"})
 
         sentinel = config.get_sentinel_config()
 
@@ -83,9 +90,6 @@ class SentinelRouteConfigTests(unittest.TestCase):
                 for preset in result["image_gen_api_presets"]:
                     self.assertNotIn("api_key", preset)
                     self.assertIn("api_key_masked", preset)
-
-        config.SETTINGS.clear()
-        config.SETTINGS.update(config.load_settings())
 
 
 class SentinelOpenAIUrlTests(unittest.TestCase):

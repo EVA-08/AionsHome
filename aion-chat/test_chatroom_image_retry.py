@@ -14,6 +14,7 @@ from fastapi import FastAPI
 
 class ChatroomImageRetryTests(unittest.IsolatedAsyncioTestCase):
     async def test_edit_replaces_prompt_and_resubmits_frozen_anchors_with_a_new_ticket(self):
+        import capabilities
         import chatroom_image_retry as retry
         import image_gen
         from routes import chatroom
@@ -25,7 +26,8 @@ class ChatroomImageRetryTests(unittest.IsolatedAsyncioTestCase):
             for path in paths:
                 path.write_bytes(path.name.encode())
             refs = [{'name': path.stem, 'path': str(path)} for path in paths]
-            with patch.dict(image_gen.SETTINGS, image_gen_provider='flowai', flowai_image_model='seedream_5_0_flash'):
+            with patch.object(image_gen, "SETTINGS", {'image_gen_provider': 'flowai', 'flowai_image_model': 'seedream_5_0_flash'}), \
+                    patch.object(retry, "SETTINGS", {'image_gen_provider': 'flowai'}):
                 snapshot = await retry.snapshot('old scene', refs, True, 'connor')
             original = io.BytesIO(snapshot)
             with zipfile.ZipFile(original, 'a') as archive:
@@ -58,8 +60,10 @@ class ChatroomImageRetryTests(unittest.IsolatedAsyncioTestCase):
             with patch.object(chatroom, 'get_db', db), \
                     patch.object(chatroom, 'broadcast_synced', new_callable=AsyncMock), \
                     patch.object(image_gen, 'generate_image', generate), \
-                    patch.dict(image_gen.SETTINGS, image_gen_enabled=True,
-                               image_gen_provider='flowai', flowai_image_model='seedream_5_0_flash'):
+                    patch.object(capabilities, 'SETTINGS', {'image_gen_enabled': True}), \
+                    patch.object(retry, "SETTINGS", {'image_gen_provider': 'flowai'}), \
+                    patch.object(image_gen, "SETTINGS", {'image_gen_enabled': True,
+                               'image_gen_provider': 'flowai', 'flowai_image_model': 'seedream_5_0_flash'}):
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
                     self.assertEqual((await client.get(route)).json(), {'prompt': 'old scene', 'attempt': 0})
                     unchanged = await client.put(route, json={'prompt': 'old scene', 'attempt': 0})
@@ -111,6 +115,7 @@ class ChatroomImageRetryTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(await (await conn.execute('SELECT snapshot FROM chatroom_image_retries')).fetchone())
 
     async def test_retry_keeps_original_inputs_and_replaces_only_the_failed_message(self):
+        import capabilities
         import chatroom_image_retry as retry
         import image_gen
         from routes import chatroom
@@ -149,7 +154,9 @@ class ChatroomImageRetryTests(unittest.IsolatedAsyncioTestCase):
                     patch('image_anchors.resolve_chat_references', new=AsyncMock(return_value=('exact scene',refs))) as resolve, \
                     patch.object(chatroom, 'with_band_vibration_attachment', side_effect=lambda _,a:a), \
                     patch.object(chatroom, 'connor_1v1_on_message'), patch.object(image_gen, 'generate_image', generate), \
-                    patch.dict(image_gen.SETTINGS, {'image_gen_enabled':True, 'image_gen_provider':'codex'}):
+                    patch.object(capabilities, 'SETTINGS', {'image_gen_enabled': True}), \
+                    patch.object(retry, "SETTINGS", {'image_gen_provider': 'flowai'}), \
+                    patch.object(image_gen, "SETTINGS", {'image_gen_enabled': True, 'image_gen_provider': 'codex'}):
                 await chatroom._chatroom_image_gen('room','connor','raw command',True)
                 async with db() as conn:
                     msg_id, attachments = await (await conn.execute('SELECT id,attachments FROM chatroom_messages')).fetchone()
@@ -195,7 +202,7 @@ class ChatroomImageRetryTests(unittest.IsolatedAsyncioTestCase):
             pose.write_bytes(b'user-pose-bytes')
             refs = [{'kind': 'user_ref', 'name': '', 'purpose': 'pose only', 'path': str(pose)}]
             with (
-                patch.dict(image_gen.SETTINGS, image_gen_provider='existing'),
+                patch.object(image_gen, "SETTINGS", {'image_gen_provider': 'existing'}),
                 patch.object(image_gen, '_selfie_reference_path', return_value=selfie),
             ):
                 payload = await retry.snapshot('kneeling scene', refs, True, 'connor')
@@ -216,7 +223,7 @@ class ChatroomImageRetryTests(unittest.IsolatedAsyncioTestCase):
                 return 'album/ok.png'
 
             with (
-                patch.dict(image_gen.SETTINGS, image_gen_provider='existing'),
+                patch.object(image_gen, "SETTINGS", {'image_gen_provider': 'existing'}),
                 patch.object(image_gen, 'generate_image', fake_generate),
             ):
                 result = await retry.generate(payload)

@@ -54,7 +54,7 @@ class ElevenLabsTests(unittest.IsolatedAsyncioTestCase):
     async def test_provider_sends_model_tags_and_never_retries_timeout(self):
         conn = AsyncMock()
         conn.post.return_value = httpx.Response(200, content=b'mp3', headers={'content-type':'audio/mpeg'})
-        with patch.object(provider, 'client') as factory, patch.object(provider, 'get_key', return_value='fixture'), patch.dict(provider.SETTINGS, {'elevenlabs_tts_model':'eleven_v4'}):
+        with patch.object(provider, 'client') as factory, patch.object(provider, 'get_key', return_value='fixture'), patch.object(provider, 'SETTINGS', {'elevenlabs_tts_model': 'eleven_v4'}):
             factory.return_value.__aenter__.return_value = conn
             self.assertEqual(await tts._request_tts_audio('[softly] 你好。', 'elevenlabs:fixture'), b'mp3')
             self.assertEqual(conn.post.call_args.kwargs['json'], {'text':'[softly] 你好。', 'model_id':'eleven_v4'})
@@ -84,9 +84,7 @@ class ElevenLabsTests(unittest.IsolatedAsyncioTestCase):
                     patch.object(config, 'CONFIG_PATH', root / 'config.json'), \
                     patch.object(config, 'SECRETS_PATH', root / 'secrets.json'), \
                     patch.object(config, 'SETTINGS_PATH', root / 'settings.json'):
-                config.save_settings({'siliconflow_key': 'keep-existing'})
-                config.SETTINGS.clear()
-                config.SETTINGS.update(config.load_settings())
+                config.apply_settings({'siliconflow_key': 'keep-existing'})
 
                 await settings.update_settings(settings.SettingsUpdate(
                     elevenlabs_tts_key='fixture',
@@ -102,8 +100,7 @@ class ElevenLabsTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(settings.HTTPException):
                     await settings.update_settings(settings.SettingsUpdate(elevenlabs_tts_model='unsupported'))
 
-        config.SETTINGS.clear()
-        config.SETTINGS.update(config.load_settings())
+        config.reload_settings()
 
     async def test_normal_picker_only_lists_selected_voices_but_settings_keeps_catalog(self):
         from routes import settings

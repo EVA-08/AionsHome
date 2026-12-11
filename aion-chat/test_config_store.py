@@ -97,6 +97,52 @@ def test_legacy_image_fields_are_dropped_from_stored_files(tmp_path):
     assert "image_gen_api_key" not in secrets_raw["secrets"]
 
 
+def test_old_config_scrubs_removed_runtime_and_image_fields(tmp_path):
+    """A pre-T10 file still loads; unknown fields elsewhere stay rejected."""
+    import config_store
+
+    _write_json(
+        tmp_path / "config.json",
+        {
+            "schema_version": 1,
+            "core": {
+                "temperature": 0.6,
+                "idle_autonomy": {
+                    "enabled": True,
+                    "next_delay_minutes": 12,
+                    "last_actor": "aion",
+                },
+            },
+            "models": {
+                "image_gen_base_url": "https://legacy.invalid/v1",
+                "image_gen_model": "legacy-model",
+                "image_gen_api_key": "legacy-secret",
+            },
+        },
+    )
+    _write_json(
+        tmp_path / "secrets.json",
+        {"schema_version": 1, "secrets": {"image_gen_api_key": "legacy-secret"}},
+    )
+
+    state = config_store.load_state(tmp_path, environ={})
+
+    assert state.config["core"]["temperature"] == 0.6
+    idle = state.config["core"]["idle_autonomy"]
+    assert "next_delay_minutes" not in idle
+    assert "last_actor" not in idle
+    assert state.get_secret("image_gen_api_key", environ={}) == ""
+    # The next write persists the cleaned shape without resurrecting them.
+    config_store.update_config(tmp_path, {"temperature": 0.7}, environ={})
+    raw = _read_json(tmp_path / "config.json")
+    assert "next_delay_minutes" not in raw["core"]["idle_autonomy"]
+    serialized = json.dumps(raw, ensure_ascii=False)
+    assert "next_delay_minutes" not in serialized
+    assert "last_actor" not in serialized
+    assert "image_gen_base_url" not in serialized
+    assert "image_gen_api_key" not in serialized
+
+
 def test_write_from_flat_never_persists_legacy_image_fields(tmp_path):
     import config_store
 
@@ -474,14 +520,24 @@ def test_clear_secret_removes_file_value_but_env_still_wins(tmp_path):
     assert "nope_not_a_secret" in str(excinfo.value)
 
 
-def test_legacy_settings_fallback_and_new_files_take_priority(tmp_path):
+def test_legacy_fallback_is_explicit_and_new_files_take_priority(tmp_path):
     import config_store
 
+    legacy_path = tmp_path / "settings.json"
     _write_json(
-        tmp_path / "settings.json",
+        legacy_path,
         {"gemini_key": "LEGACY-GEMINI-0123456789", "temperature": 0.3},
     )
-    state = config_store.load_state(tmp_path, environ={})
+    # Runtime loads pass no legacy path and must not read settings.json.
+    runtime_state = config_store.load_state(tmp_path, environ={})
+    assert runtime_state.legacy is False
+    assert runtime_state.to_flat_settings() == {}
+    assert runtime_state.get_secret("gemini_key", environ={}) == ""
+
+    # The one-time import/tests opt in explicitly.
+    state = config_store.load_state(
+        tmp_path, environ={}, legacy_settings_path=legacy_path
+    )
     assert state.legacy is True
     assert state.get_secret("gemini_key", environ={}) == "LEGACY-GEMINI-0123456789"
     assert state.to_flat_settings() == {

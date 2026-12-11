@@ -30,7 +30,7 @@ def transport_enabled(section: dict[str, Any], transport: str) -> bool:
     """Readiness/runtime switch for one transport.
 
     The independent switches win. The legacy ``enabled`` + ``transport`` pair
-    is still honoured for an un-imported settings.json during the expand phase.
+    stays readable in ``config.json`` but does not decide readiness.
     """
     transport = (transport or "").strip().lower()
     if transport == "openclaw" and bool(section.get("openclaw_enabled")):

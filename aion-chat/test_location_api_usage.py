@@ -20,12 +20,11 @@ def _use_temp_store(root: Path) -> dict:
     import config as app_config
 
     originals = {name: getattr(app_config, name) for name in _STORE_PATH_NAMES}
-    (root / "settings.json").write_text("{}", encoding="utf-8")
     app_config.DATA_DIR = root
     app_config.SETTINGS_PATH = root / "settings.json"
     app_config.CONFIG_PATH = root / "config.json"
     app_config.SECRETS_PATH = root / "secrets.json"
-    app_config.SETTINGS = app_config.load_settings()
+    app_config.reload_settings()
     return originals
 
 
@@ -34,7 +33,7 @@ def _restore_store(originals: dict) -> None:
 
     for name, value in originals.items():
         setattr(app_config, name, value)
-    app_config.SETTINGS = app_config.load_settings()
+    app_config.reload_settings()
 
 
 class _FakeResponse:

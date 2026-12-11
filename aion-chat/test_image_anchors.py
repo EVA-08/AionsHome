@@ -12,8 +12,23 @@ class ChatAnchorTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.assertTrue(callable(getattr(image_gen, 'generate_chat_image', None)),
                         'Chat generation needs shared character selection')
+        import config
         import image_anchors
         self.anchors_module = image_anchors
+        saved_files = {
+            path: path.read_bytes() if path.exists() else None
+            for path in (config.CONFIG_PATH, config.SECRETS_PATH)
+        }
+
+        def restore_store():
+            for path, payload in saved_files.items():
+                if payload is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    path.write_bytes(payload)
+            config.reload_settings()
+
+        self.addCleanup(restore_store)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
@@ -117,14 +132,15 @@ class ChatAnchorTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_journey_card_uses_only_the_people_in_the_picture(self):
         import autonomy
+        import config
 
+        config.update_config({'image_gen_enabled': True})
         self.cast.append(dict(id='anchor_other', name='剧中人物', aliases='', identity='', image='/uploads/a.png'))
         for cast, expected in [('月亮,云朵', ['u', 'c']), ('none', [])]:
             with self.subTest(cast=cast):
                 decisions = [{'decision': 'CONTINUE', 'query': 'museum'}, {
                     'decision': 'FINISH', 'image_prompt': f'characters={cast} | A museum at dusk'}]
-                with patch.dict(autonomy.SETTINGS, image_gen_enabled=True), \
-                        patch.object(autonomy, '_ask_actor_json', AsyncMock(side_effect=decisions)) as ask, \
+                with patch.object(autonomy, '_ask_actor_json', AsyncMock(side_effect=decisions)) as ask, \
                         patch.object(autonomy, 'run_web_commands', AsyncMock(return_value=['museum'])), \
                         patch.object(autonomy, 'create_niche_card', AsyncMock(side_effect=lambda **data: data)):
                     result = await autonomy._run_web_journey('connor', 'trip')
@@ -176,7 +192,7 @@ class ChatAnchorTests(unittest.IsolatedAsyncioTestCase):
         from test_album import sample_image
         client = FakeAsyncClient()
         # Exercise the real shared provider entry, outside the generation mock.
-        with patch.dict(image_gen.SETTINGS, {}, clear=True), \
+        with patch.object(image_gen, 'SETTINGS', {}), \
                 patch('image_gen.get_key', return_value='test-key'), \
                 patch('image_gen.httpx.AsyncClient', return_value=client), \
                 patch('image_gen.save_generated_image', AsyncMock(return_value='album/test.png')), \
