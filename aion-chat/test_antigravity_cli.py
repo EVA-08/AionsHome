@@ -7,6 +7,8 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
+
+import pytest
 from PIL import Image
 
 import antigravity_cli as agy
@@ -244,6 +246,7 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
         self.permission_patch.start()
         self.addCleanup(self.permission_patch.stop)
 
+    @pytest.mark.requires_cli  # needs AGY CLI / Gemini credentials
     async def test_acp_chat_uses_existing_reasoning_field_and_original_route(self):
         import ai_providers
         import config
@@ -299,6 +302,7 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
                 methods = [json.loads(c.args[0])['method'] for c in process.stdin.write.call_args_list]
                 self.assertEqual('session/prompt' in methods, allowed)
 
+    @pytest.mark.requires_cli  # needs AGY CLI / Gemini credentials
     async def test_acp_carbon_low_enabled_and_sets_low_thought_level(self):
         import config
         from antigravity_acp import _Session
@@ -518,6 +522,7 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rows, [{'model': 'gemini-3.8-flash-low', 'name': 'Gemini 3.8 Flash (Low)'}])
         self.assertEqual(spawn.call_args.args, ('agy.exe', 'models'))
 
+    @pytest.mark.requires_cli  # needs AGY CLI / Gemini credentials
     async def test_model_list_serves_saved_catalog_while_agy_refreshes(self):
         import config
         from routes import settings
@@ -581,6 +586,7 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(meta['completion_tokens'], 4)
         self.assertTrue(any(isinstance(chunk, StreamActivity) for chunk in chunks))
 
+    @pytest.mark.requires_cli  # needs AGY CLI / Gemini credentials
     async def test_model_selection_refreshes_runtime_catalog_and_stays_visible(self):
         import config
         from routes import settings
@@ -832,6 +838,7 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
                             history, 'audio-test', include_device_context=False)]
                         self.assertIn('收到', chunks)
 
+    @pytest.mark.requires_cli  # needs AGY CLI / Gemini credentials
     async def test_acp_route_passes_gemini_voice_and_labels_it(self):
         import ai_providers
         import config
