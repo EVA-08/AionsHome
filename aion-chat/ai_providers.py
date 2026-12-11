@@ -184,7 +184,7 @@ def model_chat_idle_timeout(model_key: str) -> float | None:
     if not model_key:
         return None
     cfg = MODELS.get(resolve_model_key(model_key), {})
-    return _ANTIGRAVITY_CHAT_IDLE_TIMEOUT if cfg.get('provider') in ('antigravity_cli', 'antigravity_acp') else None
+    return _ANTIGRAVITY_CHAT_IDLE_TIMEOUT if cfg.get('provider') == 'antigravity_acp' else None
 
 
 def _strip_gemini_cli_noise(text: str) -> str:

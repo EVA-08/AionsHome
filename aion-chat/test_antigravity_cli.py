@@ -332,7 +332,7 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
 
         policy = replace(chat.CHAT_STREAM_POLICY, idle_timeout=.03, total_timeout=.4)
         with patch.dict(ai_providers.MODELS, {
-            'test-agy': {'provider': 'antigravity_cli', 'model': 'fake'},
+            'test-agy': {'provider': 'antigravity_acp', 'model': 'fake'},
             'test-relay': {'provider': 'custom_openai', 'model': 'fake'},
         }), patch.object(ai_providers, '_ANTIGRAVITY_CHAT_IDLE_TIMEOUT', .15, create=True), patch.object(
             chat, 'CHAT_STREAM_POLICY', policy

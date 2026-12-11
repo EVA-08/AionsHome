@@ -153,6 +153,7 @@ class HomecomingCryptoTests(unittest.IsolatedAsyncioTestCase):
             },
             models={
                 "CLI": {"provider": "codex_cli", "model": "gpt-cli"},
+                "AGY": {"provider": "antigravity_cli", "model": "gemini-cli"},
                 "Gemini": {"provider": "gemini", "model": "gemini-cloud"},
             },
             chatroom_config={"connor_model": "CLI", "aion_model": "Gemini"},
@@ -161,6 +162,7 @@ class HomecomingCryptoTests(unittest.IsolatedAsyncioTestCase):
 
         for forbidden in (
             "codex_cli",
+            "antigravity_cli",
             "loopback-secret",
             "lan-secret",
             "tailscale-secret",

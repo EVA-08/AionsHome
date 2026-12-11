@@ -208,6 +208,15 @@ async function sendInstruction() {
       return;
     }
 
+    // 配置类错误以普通 JSON 返回（HTTP 200），不是 SSE 流
+    const contentType = (resp.headers && resp.headers.get('content-type')) || '';
+    if (contentType.includes('application/json')) {
+      const data = await resp.json().catch(() => ({}));
+      addLog('error', data.error || '请求失败');
+      finishRun();
+      return;
+    }
+
     // 读取 SSE 流
     const reader = resp.body.getReader();
     const decoder = new TextDecoder();

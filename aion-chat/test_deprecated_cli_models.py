@@ -63,7 +63,7 @@ class DeprecatedCliModelTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict(
             date_theater_routes.MODELS,
             {
-                "Visible": {"provider": "siliconflow", "model": "safe", "vision": False},
+                "Visible": {"provider": "custom_openai", "model": "safe", "vision": False},
                 "CLI-3.1pro": {"provider": "gemini_cli", "model": "old", "vision": True},
             },
             clear=True,

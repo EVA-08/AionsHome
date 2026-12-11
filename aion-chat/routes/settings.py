@@ -31,7 +31,7 @@ from settings_serialization import serialize_settings_response
 
 router = APIRouter()
 
-RELAY_MODEL_PROVIDERS = {"aipro", "custom_openai"}
+RELAY_MODEL_PROVIDERS = {"custom_openai"}
 
 # ── 模型列表 ──────────────────────────────────────
 _agy_catalog_refresh = None
