@@ -182,3 +182,50 @@ def test_wechat_bridge_tokens_land_in_secrets(app_client, isolated_data_dir):
     assert secrets_raw["secrets"]["wechat_bridge_inbound_token"] == (
         "INBOUND-TOKEN-0123456789"
     )
+
+
+def test_config_snapshot_exposes_effective_non_secret_config(isolated_data_dir, monkeypatch):
+    import config
+
+    config.save_settings(
+        {"gemini_key": "SNAPSHOT-SECRET-0123456789", "temperature": 0.42}
+    )
+    monkeypatch.setenv("HA_URL", "http://homeassistant.local:8123/")
+
+    snapshot = config.config_snapshot()
+
+    assert snapshot["core"]["temperature"] == 0.42
+    assert snapshot["integrations"]["home_assistant"]["url"] == (
+        "http://homeassistant.local:8123"
+    )
+    serialized = json.dumps(snapshot, ensure_ascii=False)
+    assert "gemini_key" not in serialized
+    assert "SNAPSHOT-SECRET-0123456789" not in serialized
+
+    # A caller mutating the returned dict cannot mutate the live snapshot.
+    snapshot["core"]["temperature"] = 9.9
+    assert config.config_snapshot()["core"]["temperature"] == 0.42
+
+
+def test_secrets_configured_and_secret_sources(isolated_data_dir, monkeypatch):
+    import config
+
+    config.save_settings(
+        {
+            "gemini_key": "CONFIGURED-GEMINI-0123456789",
+            "tavily_api_key": "FILE-TAVILY-0123456789",
+        }
+    )
+    monkeypatch.setenv("TAVILY_API_KEY", "ENV-TAVILY-0123456789")
+
+    configured = config.secrets_configured()
+    assert configured["gemini_key"] is True
+    assert configured["tavily_api_key"] is True
+    assert configured["asr_api_key"] is False
+    assert all(isinstance(value, bool) for value in configured.values())
+
+    sources = config.secret_sources()
+    assert sources["gemini_key"] == "file"
+    assert sources["tavily_api_key"] == "env"
+    assert sources["asr_api_key"] == "none"
+    assert all(source in {"env", "file", "none"} for source in sources.values())
