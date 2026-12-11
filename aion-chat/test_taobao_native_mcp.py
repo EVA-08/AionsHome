@@ -2,12 +2,50 @@
 import json
 import subprocess
 import unittest
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
 
 import taobao_native_mcp as bridge
+
+
+def _touch(path: Path) -> Path:
+    path.write_text("", encoding="utf-8")
+    return path
+
+
+def test_native_command_accepts_configured_paths(tmp_path):
+    node = _touch(tmp_path / "node.exe")
+    script = _touch(tmp_path / "cli-rpc.js")
+
+    assert bridge.native_command({"node": str(node), "script": str(script)}) == [
+        str(node),
+        str(script),
+        "--stdin",
+    ]
+
+
+def test_native_command_reads_integrations_taobao_cli(isolated_data_dir):
+    import config
+
+    node = _touch(Path(isolated_data_dir) / "node.exe")
+    script = _touch(Path(isolated_data_dir) / "cli-rpc.js")
+    (Path(isolated_data_dir) / "config.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "integrations": {
+                    "taobao": {"cli": {"node": str(node), "script": str(script)}}
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    config.load_settings()
+
+    assert bridge.native_command() == [str(node), str(script), "--stdin"]
 
 
 class NativeSearchTests(unittest.IsolatedAsyncioTestCase):

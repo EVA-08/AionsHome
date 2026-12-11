@@ -11,7 +11,7 @@ import json
 import re
 from typing import Any
 
-from config import SETTINGS
+import config
 from mcp_client import mcp_manager
 
 
@@ -81,8 +81,12 @@ _FILLER_TERMS = (
 )
 
 
+def _luckin_config() -> dict:
+    return config.get_integration("luckin")
+
+
 def is_luckin_enabled() -> bool:
-    return bool(SETTINGS.get("luckin_mcp_enabled") and _luckin_token())
+    return bool(_luckin_config().get("enabled", False) and _luckin_token())
 
 
 def luckin_ability_text() -> str | None:
@@ -90,7 +94,7 @@ def luckin_ability_text() -> str | None:
 
 
 def _luckin_token() -> str:
-    return str(SETTINGS.get("luckin_mcp_token") or "").strip()
+    return config.get_secret("luckin_mcp_token").strip()
 
 
 def _auth_headers() -> dict[str, str]:
@@ -226,8 +230,9 @@ async def _call_luckin_tool(tool_name: str, arguments: dict[str, Any]) -> Any:
 
 
 def _resolve_coordinates() -> tuple[float, float]:
-    lon = _as_float(SETTINGS.get("luckin_default_longitude"))
-    lat = _as_float(SETTINGS.get("luckin_default_latitude"))
+    cfg = _luckin_config()
+    lon = _as_float(cfg.get("longitude"))
+    lat = _as_float(cfg.get("latitude"))
     if lon and lat:
         return lon, lat
 
@@ -606,14 +611,14 @@ def _format_money(value: Any) -> str:
 
 
 async def place_luckin_order(order_text: str) -> dict[str, Any]:
-    if not SETTINGS.get("luckin_mcp_enabled"):
+    if not _luckin_config().get("enabled", False):
         raise LuckinOrderError("瑞幸 MCP 还没有启用。")
     if not _luckin_token():
         raise LuckinOrderError("瑞幸 MCP Token 为空。")
 
     longitude, latitude = _resolve_coordinates()
     amount = _parse_amount(order_text)
-    shop_keyword = str(SETTINGS.get("luckin_default_shop_keyword") or "").strip()
+    shop_keyword = str(_luckin_config().get("shop_keyword") or "").strip()
     await _ensure_luckin_server(reset=True)
 
     shop_args: dict[str, Any] = {"longitude": longitude, "latitude": latitude}
@@ -666,7 +671,7 @@ async def place_luckin_order(order_text: str) -> dict[str, Any]:
 
 
 async def query_luckin_order_detail(order_id: str) -> dict[str, Any]:
-    if not SETTINGS.get("luckin_mcp_enabled"):
+    if not _luckin_config().get("enabled", False):
         raise LuckinOrderError("瑞幸 MCP 还没有启用。")
     if not _luckin_token():
         raise LuckinOrderError("瑞幸 MCP Token 为空。")

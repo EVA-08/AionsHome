@@ -134,7 +134,7 @@ class WeChatBridgeTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_active_mode_turns_explicit_payload_into_visible_text_without_direct_send(self):
-        import config
+        import wechat_runtime
         from wechat_mode import set_wechat_mode
 
         settings = {}
@@ -151,7 +151,7 @@ class WeChatBridgeTests(unittest.IsolatedAsyncioTestCase):
         record_route = AsyncMock()
         send_wechat_message = AsyncMock()
 
-        with patch.object(config, "SETTINGS", settings):
+        with patch.object(wechat_runtime, "state", return_value=settings):
             cleaned, messages = await process_wechat_outbound_commands(
                 "- 本地一句。\n\n正文。[微信消息：微信一句]",
                 source_type="aion_private",

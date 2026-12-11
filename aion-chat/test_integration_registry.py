@@ -169,8 +169,7 @@ def test_missing_binary_then_missing_file_reasons(tmp_path):
 def test_missing_directory_reason_for_openclaw_home(tmp_path):
     config = default_config()
     wechat = config["integrations"]["wechat"]
-    wechat["enabled"] = True
-    wechat["transport"] = "openclaw"
+    wechat["openclaw_enabled"] = True
     wechat["openclaw_home"] = str(tmp_path / "missing-openclaw")
 
     status = evaluate(tmp_path, config)["wechat_openclaw"]
@@ -184,8 +183,8 @@ def test_shared_integrations_split_into_independent_state_items(tmp_path):
     ha["control_enabled"] = True
     ha["events_enabled"] = False
     wechat = config["integrations"]["wechat"]
-    wechat["enabled"] = True
-    wechat["transport"] = "webhook"
+    wechat["webhook_enabled"] = True
+    wechat["openclaw_enabled"] = False
     eleven = config["integrations"]["elevenlabs"]
     eleven["enabled"] = True
     eleven["expressive_voice_enabled"] = False
@@ -200,11 +199,31 @@ def test_shared_integrations_split_into_independent_state_items(tmp_path):
     assert statuses["expressive_voice"]["enabled"] is False
 
 
+def test_wechat_webhook_and_openclaw_use_split_switches(tmp_path):
+    config = default_config()
+    wechat = config["integrations"]["wechat"]
+    wechat["webhook_enabled"] = True
+    wechat["openclaw_enabled"] = True
+
+    statuses = evaluate(tmp_path, config)
+    assert statuses["wechat_webhook"]["enabled"] is True
+    assert statuses["wechat_openclaw"]["enabled"] is True
+    assert statuses["wechat_webhook"]["reason"] == "缺少配置：微信 Webhook 地址"
+    assert statuses["wechat_openclaw"]["reason"] == "缺少配置：OpenClaw 目录"
+
+    # The legacy enabled/transport pair no longer decides readiness.
+    legacy = default_config()
+    legacy["integrations"]["wechat"]["enabled"] = True
+    legacy["integrations"]["wechat"]["transport"] = "webhook"
+    legacy_statuses = evaluate(tmp_path, legacy)
+    assert legacy_statuses["wechat_webhook"]["enabled"] is False
+    assert legacy_statuses["wechat_openclaw"]["enabled"] is False
+
+
 def test_wechat_webhook_needs_url_and_token(tmp_path):
     config = default_config()
     wechat = config["integrations"]["wechat"]
-    wechat["enabled"] = True
-    wechat["transport"] = "webhook"
+    wechat["webhook_enabled"] = True
 
     status = evaluate(tmp_path, config)["wechat_webhook"]
     assert status["reason"] == "缺少配置：微信 Webhook 地址"
@@ -285,16 +304,24 @@ def test_ready_requires_every_declared_requirement(tmp_path):
     status = evaluate(
         tmp_path,
         config,
-        secrets={"integrations.qq.app_secret": "QQ_SECRET"},
+        secrets={"integrations.qq.app_ids.aion.app_secret": "QQ_SECRET"},
     )["qq"]
-    assert status["reason"] == "未找到文件：QQ 凭据文件"
+    assert status["reason"] == "未找到文件：QQ 管理密钥文件"
 
     qq_dir = tmp_path / "data" / "qq_social"
     qq_dir.mkdir(parents=True)
-    (qq_dir / "credentials.json").write_text("{}", encoding="utf-8")
+    (qq_dir / "management.key").write_text("key", encoding="utf-8")
+    status = evaluate(
+        tmp_path,
+        config,
+        secrets={"integrations.qq.app_ids.aion.app_secret": "QQ_SECRET"},
+    )["qq"]
+    assert status == {"enabled": True, "ready": True, "reason": ""}
+
+    # The legacy shared name remains accepted for compat.
     status = evaluate(
         tmp_path,
         config,
         secrets={"integrations.qq.app_secret": "QQ_SECRET"},
     )["qq"]
-    assert status["reason"] == "未找到文件：QQ 管理密钥文件"
+    assert status == {"enabled": True, "ready": True, "reason": ""}

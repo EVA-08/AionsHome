@@ -19,6 +19,30 @@ WECHAT_BINDING_TTL_SECONDS = 10 * 60
 WECHAT_CONTEXT_STALE_SECONDS = 15 * 60
 
 
+def wechat_config_section() -> dict[str, Any]:
+    """Effective non-secret WeChat config from the store facade."""
+    from config import get_integration
+
+    return get_integration("wechat")
+
+
+def transport_enabled(section: dict[str, Any], transport: str) -> bool:
+    """Readiness/runtime switch for one transport.
+
+    The independent switches win. The legacy ``enabled`` + ``transport`` pair
+    is still honoured for an un-imported settings.json during the expand phase.
+    """
+    transport = (transport or "").strip().lower()
+    if transport == "openclaw" and bool(section.get("openclaw_enabled")):
+        return True
+    if transport == "webhook" and bool(section.get("webhook_enabled")):
+        return True
+    return (
+        bool(section.get("enabled"))
+        and str(section.get("transport") or "webhook").strip().lower() == transport
+    )
+
+
 def extract_wechat_messages(text: str) -> tuple[str, list[str]]:
     text = text or ""
     payloads = [match.group(1).strip() for match in WECHAT_MESSAGE_PATTERN.finditer(text)]
@@ -110,11 +134,11 @@ async def process_wechat_outbound_commands(
         sender=sender,
         source_msg_id=source_msg_id,
     )
-    from config import SETTINGS
     from wechat_mode import active_wechat_modes_for_route
+    from wechat_runtime import state as runtime_state
 
     if active_wechat_modes_for_route(
-        SETTINGS,
+        runtime_state(),
         route["source_type"],
         route["source_id"],
     ):
@@ -145,33 +169,35 @@ async def process_wechat_outbound_commands(
 
 
 def record_wechat_route(route: dict[str, str]) -> None:
-    from config import SETTINGS, save_settings
+    from wechat_runtime import save as save_runtime
+    from wechat_runtime import state as runtime_state
 
-    SETTINGS[WECHAT_LAST_ROUTE_SETTINGS_KEY] = dict(route or {})
-    save_settings(SETTINGS)
+    state = runtime_state()
+    state[WECHAT_LAST_ROUTE_SETTINGS_KEY] = dict(route or {})
+    save_runtime()
 
 
 def get_recorded_wechat_route() -> dict[str, str]:
-    from config import SETTINGS
+    from wechat_runtime import state as runtime_state
 
-    route = SETTINGS.get(WECHAT_LAST_ROUTE_SETTINGS_KEY)
+    route = runtime_state().get(WECHAT_LAST_ROUTE_SETTINGS_KEY)
     return dict(route) if isinstance(route, dict) else {}
 
 
 def _settings(settings: dict[str, Any] | None = None) -> dict[str, Any]:
     if settings is not None:
         return settings
-    from config import SETTINGS
+    from wechat_runtime import state as runtime_state
 
-    return SETTINGS
+    return runtime_state()
 
 
 def _save_if_global(settings: dict[str, Any] | None = None) -> None:
     if settings is not None:
         return
-    from config import SETTINGS, save_settings
+    from wechat_runtime import save as save_runtime
 
-    save_settings(SETTINGS)
+    save_runtime()
 
 
 def _now(now: float | None = None) -> float:
@@ -470,7 +496,7 @@ async def dispatch_wechat_message(
     sender: str,
     source_msg_id: str,
 ) -> dict[str, Any]:
-    from config import SETTINGS
+    from wechat_runtime import state as runtime_state
 
     route = build_wechat_route(
         source_type=source_type,
@@ -478,10 +504,20 @@ async def dispatch_wechat_message(
         sender=sender,
         source_msg_id=source_msg_id,
     )
-    enabled = bool(SETTINGS.get("wechat_bridge_enabled", False))
-    transport = str(SETTINGS.get(WECHAT_TRANSPORT_SETTINGS_KEY) or "webhook").strip().lower()
-    if enabled and transport == "openclaw":
-        binding = find_wechat_binding_for_route(source_type, source_id, settings=SETTINGS)
+    section = wechat_config_section()
+    state = runtime_state()
+    transport = str(section.get("transport") or "webhook").strip().lower()
+    openclaw_enabled = transport_enabled(section, "openclaw")
+    webhook_enabled = transport_enabled(section, "webhook")
+
+    # Prefer the configured transport when both switches are on; otherwise use
+    # whichever independent switch is enabled.
+    use_openclaw = (
+        (transport == "openclaw" and openclaw_enabled)
+        or (openclaw_enabled and not webhook_enabled)
+    )
+    if use_openclaw:
+        binding = find_wechat_binding_for_route(source_type, source_id, settings=state)
         if not binding:
             print(f"[WECHAT_BRIDGE] OpenClaw transport is enabled, but no binding exists for {source_type}:{source_id}.")
             result = {"ok": False, "skipped": "not_bound"}
@@ -490,11 +526,12 @@ async def dispatch_wechat_message(
                 binding=None,
                 content=content,
                 result=result,
+                settings=state,
             )
             return result
         current = _now()
         context_age = _context_age_seconds(binding, now=current)
-        stale_after = int(SETTINGS.get("wechat_bridge_context_stale_seconds") or WECHAT_CONTEXT_STALE_SECONDS)
+        stale_after = int(section.get("context_stale_seconds") or WECHAT_CONTEXT_STALE_SECONDS)
         if _context_state(binding, now=current, stale_after_seconds=stale_after) == "stale":
             print(
                 f"[WECHAT_BRIDGE] OpenClaw context token may be stale for {source_type}:{source_id}; "
@@ -508,7 +545,7 @@ async def dispatch_wechat_message(
                 content=content,
                 account_id=binding.get("account_id") or None,
                 context_token=binding.get("context_token") or None,
-                openclaw_home=SETTINGS.get("wechat_bridge_openclaw_home") or None,
+                openclaw_home=section.get("openclaw_home") or None,
             )
             record_wechat_send_attempt(
                 route=route,
@@ -517,6 +554,7 @@ async def dispatch_wechat_message(
                 result=result,
                 context_age_seconds=context_age,
                 now=current,
+                settings=state,
             )
             return result
         except Exception as exc:
@@ -529,11 +567,12 @@ async def dispatch_wechat_message(
                 result=result,
                 context_age_seconds=context_age,
                 now=current,
+                settings=state,
             )
             return result
 
-    webhook_url = str(SETTINGS.get("wechat_bridge_webhook_url") or "").strip()
-    if not enabled or not webhook_url:
+    webhook_url = str(section.get("webhook_url") or "").strip()
+    if not webhook_enabled or not webhook_url:
         print("[WECHAT_BRIDGE] 已记录微信系统消息；未配置发送出口，跳过实际微信发送。")
         result = {"ok": False, "skipped": "not_configured"}
         record_wechat_send_attempt(
@@ -541,6 +580,7 @@ async def dispatch_wechat_message(
             binding=None,
             content=content,
             result=result,
+            settings=state,
         )
         return result
 
@@ -552,7 +592,9 @@ async def dispatch_wechat_message(
         "source_msg_id": source_msg_id,
     }
     headers = {"Content-Type": "application/json"}
-    token = str(SETTINGS.get("wechat_bridge_webhook_token") or "").strip()
+    from config import get_secret
+
+    token = str(get_secret("wechat_bridge_webhook_token") or "").strip()
     if token:
         headers["Authorization"] = f"Bearer {token}"
 
@@ -568,6 +610,7 @@ async def dispatch_wechat_message(
             binding=None,
             content=content,
             result=result,
+            settings=state,
         )
         return result
     except Exception as exc:
@@ -578,5 +621,6 @@ async def dispatch_wechat_message(
             binding=None,
             content=content,
             result=result,
+            settings=state,
         )
         return result

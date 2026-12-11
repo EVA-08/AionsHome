@@ -14,15 +14,32 @@ import uuid
 import httpx
 from mcp.server.fastmcp import FastMCP
 
+import config
+
 server = FastMCP("AionsHome Taobao native search bridge")
 A2A_SEARCH_URL = "https://pc-taoclaw.taobao.com/a2a/itemSearch"
 
+# Defaults from the verified local install. Both are configurable through
+# ``integrations.taobao.cli`` (``node`` / ``script``); the defaults remain the
+# fallback so an unconfigured machine keeps the previous behaviour.
+DEFAULT_NODE_PATH = "C:/Program Files/nodejs/node.exe"
+DEFAULT_CLI_SCRIPT = "H:/taobao/bin/cli-rpc.js"
 
-def native_command():
-    # Pin the exact local runtime/script used by the successful direct test.
-    # Do not silently fall back to launching the Taobao Electron executable.
-    node = "C:/Program Files/nodejs/node.exe"
-    script = "H:/taobao/bin/cli-rpc.js"
+
+def configured_cli() -> dict:
+    """Return the effective ``integrations.taobao.cli`` mapping, if any."""
+    try:
+        value = config.get_integration("taobao").get("cli")
+    except Exception:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def native_command(cli: dict | None = None):
+    # Never silently fall back to launching the Taobao Electron executable.
+    overrides = configured_cli() if cli is None else cli
+    node = str(overrides.get("node") or DEFAULT_NODE_PATH).strip()
+    script = str(overrides.get("script") or DEFAULT_CLI_SCRIPT).strip()
     if not Path(node).is_file() or not Path(script).is_file():
         raise RuntimeError("已验证的 Node 或淘宝脚本路径不存在，请检查本机安装路径")
     return [node, script, "--stdin"]

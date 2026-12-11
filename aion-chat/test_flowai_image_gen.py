@@ -25,7 +25,6 @@ class FlowImageTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(generate.await_args.kwargs['model'], model)
             await settings.update_settings(settings.SettingsUpdate(image_gen_provider='codex'))
             self.assertEqual(image_gen.SETTINGS['flowai_image_model'], 'future_image_v1')
-            self.assertEqual(image_gen.SETTINGS['image_gen_model'], 'my-api-model')
 
     async def test_group_retry_resumes_only_the_selected_models_job(self):
         snapshots = []

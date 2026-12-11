@@ -230,16 +230,46 @@ class CodexImageTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(settings.SETTINGS['image_gen_provider'], 'codex')
 
     async def test_switching_sources_preserves_existing_api_configuration(self):
+        import config
         from routes import settings
-        original = {'image_gen_base_url': 'https://example.invalid/v1',
-                    'image_gen_api_key': 'test-key', 'image_gen_model': 'test-model'}
-        with patch.dict(settings.SETTINGS, original, clear=True), \
-                patch.object(settings, 'save_settings'), \
-                patch.object(settings.manager, 'broadcast', new=AsyncMock()):
-            for provider in ('codex', 'existing', 'codex'):
-                await settings.update_settings(settings.SettingsUpdate(image_gen_provider=provider))
-                self.assertEqual(settings.SETTINGS['image_gen_provider'], provider)
-                self.assertEqual({key: settings.SETTINGS[key] for key in original}, original)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with patch.object(config, 'DATA_DIR', root), \
+                    patch.object(config, 'CONFIG_PATH', root / 'config.json'), \
+                    patch.object(config, 'SECRETS_PATH', root / 'secrets.json'), \
+                    patch.object(config, 'SETTINGS_PATH', root / 'settings.json'), \
+                    patch.object(settings.manager, 'broadcast', new=AsyncMock()):
+                config.save_settings({
+                    'image_gen_provider': 'existing',
+                    'image_gen_api_presets': [{
+                        'id': 'p1', 'name': 'Preset',
+                        'base_url': 'https://example.invalid/v1',
+                        'api_key': 'preset-key-0123456789',
+                        'model': 'test-model',
+                    }],
+                    'image_gen_active_preset_id': 'p1',
+                })
+                config.SETTINGS.clear()
+                config.SETTINGS.update(config.load_settings())
+
+                for provider in ('codex', 'existing', 'codex'):
+                    await settings.update_settings(
+                        settings.SettingsUpdate(image_gen_provider=provider)
+                    )
+                    snapshot = config.config_snapshot()['models']
+                    self.assertEqual(snapshot['image_provider'], provider)
+                    self.assertEqual(snapshot['image_presets'][0]['id'], 'p1')
+                    self.assertEqual(snapshot['image_active_preset_id'], 'p1')
+                    self.assertEqual(
+                        config.get_secret(
+                            'image_gen_api_presets.p1.api_key'
+                        ),
+                        'preset-key-0123456789',
+                    )
+
+        config.SETTINGS.clear()
+        config.SETTINGS.update(config.load_settings())
 
     async def test_protocol_returns_image_without_turning_it_into_chat_text(self):
         messages = _happy_messages()

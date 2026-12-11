@@ -193,13 +193,6 @@ def _taobao_cli_script(ctx: _Context) -> Path:
     return Path(script).expanduser()
 
 
-def _wechat_transport(config: Mapping[str, Any], expected: str) -> bool:
-    wechat = _get(config, ("integrations", "wechat"))
-    if not isinstance(wechat, Mapping) or not wechat.get("enabled"):
-        return False
-    return _text(wechat.get("transport")) == expected
-
-
 # ── Registry ─────────────────────────────────────────────────────────────────
 _SPECS: tuple[IntegrationSpec, ...] = (
     IntegrationSpec(
@@ -375,12 +368,13 @@ _SPECS: tuple[IntegrationSpec, ...] = (
         "QQ",
         ("integrations", "qq", "enabled"),
         (
-            _require_secret("integrations.qq.app_secret", label="QQ App Secret"),
-            _require_config(("integrations", "qq", "app_ids"), "QQ App ID"),
-            _require_path(
-                lambda ctx: ctx.data_root / "qq_social" / "credentials.json",
-                "QQ 凭据文件",
+            _require_secret(
+                "integrations.qq.app_ids.aion.app_secret",
+                "integrations.qq.app_ids.connor.app_secret",
+                "integrations.qq.app_secret",
+                label="QQ App Secret",
             ),
+            _require_config(("integrations", "qq", "app_ids"), "QQ App ID"),
             _require_path(
                 lambda ctx: ctx.data_root / "qq_social" / "management.key",
                 "QQ 管理密钥文件",
@@ -390,7 +384,7 @@ _SPECS: tuple[IntegrationSpec, ...] = (
     IntegrationSpec(
         "wechat_webhook",
         "微信 Webhook",
-        ("integrations", "wechat", "enabled"),
+        ("integrations", "wechat", "webhook_enabled"),
         (
             _require_config(
                 ("integrations", "wechat", "webhook_url"), "微信 Webhook 地址"
@@ -401,12 +395,11 @@ _SPECS: tuple[IntegrationSpec, ...] = (
                 label="微信 Webhook Token",
             ),
         ),
-        enabled_when=lambda config: _wechat_transport(config, "webhook"),
     ),
     IntegrationSpec(
         "wechat_openclaw",
         "微信 OpenClaw",
-        ("integrations", "wechat", "enabled"),
+        ("integrations", "wechat", "openclaw_enabled"),
         (
             _require_config(
                 ("integrations", "wechat", "openclaw_home"), "OpenClaw 目录"
@@ -415,7 +408,6 @@ _SPECS: tuple[IntegrationSpec, ...] = (
                 _openclaw_home, "OpenClaw 目录", directory=True
             ),
         ),
-        enabled_when=lambda config: _wechat_transport(config, "openclaw"),
     ),
     IntegrationSpec(
         "ipwho_is",

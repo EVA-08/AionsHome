@@ -193,6 +193,11 @@ class HomeAssistantConfig(_StrictModel):
 
 
 class WechatConfig(_StrictModel):
+    # Independent transport switches drive readiness (#45). The legacy
+    # ``enabled`` / ``transport`` pair stays readable for compatibility and is
+    # translated during import, but never decides readiness.
+    webhook_enabled: bool = False
+    openclaw_enabled: bool = False
     enabled: bool = False
     transport: str = "webhook"
     webhook_url: str = ""
@@ -201,11 +206,8 @@ class WechatConfig(_StrictModel):
     # external-owned and are never copied into secrets.json (#39).
     openclaw_account_ids: list[str] = Field(default_factory=list)
     context_stale_seconds: int = 15 * 60
-    last_route: dict[str, Any] = Field(default_factory=dict)
-    bindings: dict[str, Any] = Field(default_factory=dict)
-    pending_bindings: dict[str, Any] = Field(default_factory=dict)
-    pending_images: dict[str, Any] = Field(default_factory=dict)
-    last_send: Any = None
+    # Runtime state (routes, bindings, pending handshakes/images, last send,
+    # mode sessions) lives in ``wechat_runtime.json``, never here.
 
 
 class McpConfig(_StrictModel):
@@ -390,9 +392,6 @@ class ModelsConfig(_StrictModel):
     image_active_preset_id: str = ""
     image_provider: str = "existing"
     flowai_image_model: str = DEFAULT_FLOWAI_IMAGE_MODEL
-    # Legacy image fields stay until T5 deletes them.
-    image_base_url: str = ""
-    image_model: str = ""
     sentinel: SentinelConfig = Field(default_factory=SentinelConfig)
     embedding: EmbeddingConfig = Field(default_factory=EmbeddingConfig)
     vertex_credentials_path: str = Field(default_factory=_default_vertex_credentials_path)
@@ -434,7 +433,6 @@ _TOP_LEVEL_SECRET_NAMES: tuple[str, ...] = (
     "embedding_api_key",
     "asr_api_key",
     "luckin_mcp_token",
-    "image_gen_api_key",
     "openrouter_key",
     "wechat_bridge_webhook_token",
     "wechat_bridge_inbound_token",
@@ -456,6 +454,7 @@ _SECRET_NAME_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^custom_model_routes\.[A-Za-z0-9_.-]+\.api_key$"),
     re.compile(r"^image_gen_api_presets\.[A-Za-z0-9_-]+\.api_key$"),
     re.compile(r"^integrations\.mcp\.servers\.[^.]+\.headers\..+$"),
+    re.compile(r"^integrations\.qq\.app_ids\.[^.]+\.app_secret$"),
 )
 
 KNOWN_EXACT_SECRET_NAMES = frozenset(
@@ -634,6 +633,16 @@ _FLAT_CONFIG_PATHS: dict[str, tuple[str, ...]] = {
     "mention_in_auto_roam": ("integrations", "xhs", "mention_in_auto_roam"),
     "wechat_bridge_enabled": ("integrations", "wechat", "enabled"),
     "wechat_bridge_transport": ("integrations", "wechat", "transport"),
+    "wechat_bridge_webhook_enabled": (
+        "integrations",
+        "wechat",
+        "webhook_enabled",
+    ),
+    "wechat_bridge_openclaw_enabled": (
+        "integrations",
+        "wechat",
+        "openclaw_enabled",
+    ),
     "wechat_bridge_webhook_url": ("integrations", "wechat", "webhook_url"),
     "wechat_bridge_openclaw_home": ("integrations", "wechat", "openclaw_home"),
     "wechat_bridge_context_stale_seconds": (
@@ -641,19 +650,8 @@ _FLAT_CONFIG_PATHS: dict[str, tuple[str, ...]] = {
         "wechat",
         "context_stale_seconds",
     ),
-    "wechat_last_route": ("integrations", "wechat", "last_route"),
-    "wechat_bridge_bindings": ("integrations", "wechat", "bindings"),
-    "wechat_bridge_pending_bindings": (
-        "integrations",
-        "wechat",
-        "pending_bindings",
-    ),
-    "wechat_bridge_pending_images": ("integrations", "wechat", "pending_images"),
-    "wechat_bridge_last_send": ("integrations", "wechat", "last_send"),
     "image_gen_provider": ("models", "image_provider"),
     "flowai_image_model": ("models", "flowai_image_model"),
-    "image_gen_base_url": ("models", "image_base_url"),
-    "image_gen_model": ("models", "image_model"),
     "image_gen_active_preset_id": ("models", "image_active_preset_id"),
     "sentinel_route": ("models", "sentinel", "route"),
     "sentinel_base_url": ("models", "sentinel", "base_url"),
@@ -790,6 +788,29 @@ def _config_from_flat(flat: Mapping[str, Any]) -> dict[str, Any]:
             items.append({k: v for k, v in item.items() if k != "api_key"})
         overrides.setdefault(path[0], {})
         _set_path(overrides, path, items)
+
+    # Legacy WeChat master switch -> independent transport switches. Explicit
+    # split keys always win, so a new-style write is never overridden by the
+    # retained compatibility pair.
+    if (
+        "wechat_bridge_enabled" in flat
+        and "wechat_bridge_webhook_enabled" not in flat
+        and "wechat_bridge_openclaw_enabled" not in flat
+    ):
+        legacy_enabled = bool(flat.get("wechat_bridge_enabled"))
+        legacy_transport = (
+            str(flat.get("wechat_bridge_transport") or "webhook").strip().lower()
+        )
+        _set_path(
+            overrides,
+            ("integrations", "wechat", "webhook_enabled"),
+            legacy_enabled and legacy_transport != "openclaw",
+        )
+        _set_path(
+            overrides,
+            ("integrations", "wechat", "openclaw_enabled"),
+            legacy_enabled and legacy_transport == "openclaw",
+        )
     return overrides
 
 
@@ -873,6 +894,35 @@ def _read_json_file(path: Path) -> Any:
         raise ConfigValidationError(
             f"{path.name}: 无法读取或解析 JSON（{exc}）"
         ) from None
+
+
+_LEGACY_MODEL_FIELDS = ("image_base_url", "image_model")
+_LEGACY_IMAGE_SECRET_NAMES = ("image_gen_api_key",)
+
+
+def _scrub_legacy_image_fields(
+    raw_config: Mapping[str, Any] | None,
+    raw_secrets: Mapping[str, Any] | None,
+) -> None:
+    """Remove fields retired in #41 before validation (extra="forbid").
+
+    Stored files written by an older build (or a shadow write) may still carry
+    the legacy image triple. They are dropped on load so the next write stores
+    only the preset path, and the unknown-field contract stays strict for new
+    input.
+    """
+    if isinstance(raw_config, dict):
+        models = raw_config.get("models")
+        if isinstance(models, dict):
+            for key in _LEGACY_MODEL_FIELDS:
+                if models.pop(key, None) is not None:
+                    logger.warning("config.json: 已移除废弃字段 models.%s", key)
+    if isinstance(raw_secrets, dict):
+        secrets = raw_secrets.get("secrets")
+        if isinstance(secrets, dict):
+            for name in _LEGACY_IMAGE_SECRET_NAMES:
+                if secrets.pop(name, None) is not None:
+                    logger.warning("secrets.json: 已移除废弃密钥 %s", name)
 
 
 def _validate_config_file(raw: Mapping[str, Any]) -> ConfigFileModel:
@@ -1318,12 +1368,17 @@ def _load_state_unlocked(
             raw_config = loaded
         else:
             raw_config = {"schema_version": SCHEMA_VERSION}
-        config_model = _validate_config_file(raw_config)
 
+        loaded_secrets: Mapping[str, Any] | None = None
         if secrets_path.exists():
             loaded_secrets = _read_json_file(secrets_path)
             if not isinstance(loaded_secrets, dict):
                 raise ConfigValidationError("secrets.json: 顶层必须是 JSON 对象")
+
+        _scrub_legacy_image_fields(raw_config, loaded_secrets)
+        config_model = _validate_config_file(raw_config)
+
+        if loaded_secrets is not None:
             secret_model = _validate_secret_file(loaded_secrets)
         else:
             secret_model = _validate_secret_file(
@@ -1453,6 +1508,7 @@ def _existing_file_secrets(root: Path) -> dict[str, str]:
     raw = _read_json_file(path)
     if not isinstance(raw, dict):
         raise ConfigValidationError("secrets.json: 顶层必须是 JSON 对象")
+    _scrub_legacy_image_fields(None, raw)
     return _plain_secrets(_validate_secret_file(raw))
 
 
@@ -1694,7 +1750,9 @@ def _mutate_secret(
             environ=environ,
             legacy_settings_path=None,
             legacy_flat=None,
-            strict_cross_domain=True,
+            # Only validate the domain this secret belongs to; stale partial
+            # state elsewhere must not block an unrelated secret write.
+            strict_cross_domain=name in _CROSS_DOMAIN_SECRET_NAMES,
             passthrough=_unknown_flat_keys(flat),
         )
 

@@ -154,17 +154,23 @@ def test_get_settings_hides_every_secret_shape(store_settings, app_client):
         "asr_api_key",
         "elevenlabs_tts_key",
         "luckin_mcp_token",
-        "image_gen_api_key",
     ):
         assert field not in body
+
+    # The retired image triple is gone from the flat response entirely.
+    for legacy_field in (
+        "image_gen_base_url",
+        "image_gen_api_key",
+        "image_gen_model",
+        "image_gen_api_key_masked",
+    ):
+        assert legacy_field not in body
 
     assert body["gemini_key_masked"] == expected_mask(TOP_SECRET)
     assert body["siliconflow_key_masked"] == "****"
     assert body["asr_api_key_masked"] == expected_mask(ASR_SECRET)
     assert body["elevenlabs_tts_key_masked"] == expected_mask(ELEVEN_SECRET)
     assert body["luckin_mcp_token_masked"] == expected_mask(LUCKIN_SECRET)
-    # Active preset key is exposed only through the masked top-level field.
-    assert body["image_gen_api_key_masked"] == expected_mask(IMAGE_SECRET)
     # A secret of exactly 8 characters still gets a fixed mask, never itself.
     assert body["tavily_api_key_masked"] == "****"
     assert EIGHT_SECRET not in json.dumps(body, ensure_ascii=False)
@@ -396,7 +402,7 @@ def test_new_image_preset_without_key_is_rejected_without_writing(
     assert _read_bytes(root, "secrets.json") == secrets_before
 
 
-def test_clearing_existing_image_preset_key_is_rejected(store_settings, app_client):
+def test_clearing_existing_image_preset_key_is_allowed(store_settings, app_client):
     import config
 
     response = app_client.put(
@@ -415,8 +421,27 @@ def test_clearing_existing_image_preset_key_is_rejected(store_settings, app_clie
         },
     )
 
-    assert response.status_code == 400
-    assert config.get_secret("image_gen_api_presets.img1.api_key") == IMAGE_SECRET
+    assert response.status_code == 200
+    assert config.get_secret("image_gen_api_presets.img1.api_key") == ""
+
+
+def test_legacy_image_fields_are_rejected_by_put(store_settings, app_client):
+    import config
+
+    root = Path(config.DATA_DIR)
+    config_before = _read_bytes(root, "config.json")
+    secrets_before = _read_bytes(root, "secrets.json")
+
+    for field, value in (
+        ("image_gen_base_url", "https://legacy.invalid/v1"),
+        ("image_gen_api_key", "LEGACY-IMAGE-SECRET-0123456789"),
+        ("image_gen_model", "legacy-model"),
+    ):
+        response = app_client.put("/api/settings", json={field: value})
+        assert response.status_code == 400, field
+
+    assert _read_bytes(root, "config.json") == config_before
+    assert _read_bytes(root, "secrets.json") == secrets_before
 
 
 def test_custom_route_hydrates_absent_key_and_allows_empty_key(
@@ -489,6 +514,25 @@ def test_new_custom_route_without_key_is_rejected(store_settings, app_client):
 
     assert response.status_code == 400
     assert config.get_secret("custom_model_routes.brand-new-route.api_key") == ""
+
+
+def test_stored_files_never_contain_legacy_image_fields(store_settings, app_client):
+    import config
+
+    app_client.put("/api/settings", json={"image_gen_provider": "existing"})
+
+    root = Path(config.DATA_DIR)
+    serialized = (
+        _read_bytes(root, "config.json") + _read_bytes(root, "secrets.json")
+    ).decode("utf-8")
+    for legacy_field in (
+        "image_base_url",
+        "image_gen_base_url",
+        "image_gen_api_key",
+        "image_gen_model",
+    ):
+        assert legacy_field not in serialized
+    assert IMAGE_SECRET in serialized
 
 
 def test_clear_secrets_clears_values_and_rejects_unknown_names(
@@ -566,6 +610,47 @@ def test_validation_failure_leaves_disk_and_memory_unchanged(
 def test_unknown_config_field_is_rejected_with_400(store_settings, app_client):
     response = app_client.put("/api/settings", json={"no_such_field": 1})
     assert response.status_code == 400
+
+
+def test_info_integration_settings_persist_through_the_store(
+    store_settings, app_client
+):
+    import config
+
+    tavily_key = "NEW_TAVILY_SECRET_0123456789"
+    luckin_token = "NEW_LUCKIN_TOKEN_0123456789"
+    netease_cookie = "NEW_NETEASE_COOKIE_0123456789"
+
+    response = app_client.put(
+        "/api/settings",
+        json={
+            "luckin_mcp_enabled": True,
+            "luckin_mcp_token": luckin_token,
+            "luckin_default_longitude": "116.4",
+            "luckin_default_latitude": "39.9",
+            "tavily_api_key": tavily_key,
+            "netease_music_u": netease_cookie,
+        },
+    )
+
+    assert response.status_code == 200
+    _assert_no_plaintext(
+        response.json(), raws=(tavily_key, luckin_token, netease_cookie)
+    )
+
+    assert config.get_integration("luckin")["enabled"] is True
+    assert config.get_integration("luckin")["longitude"] == "116.4"
+    assert config.get_secret("luckin_mcp_token") == luckin_token
+    assert config.get_secret("tavily_api_key") == tavily_key
+    assert config.get_secret("netease_music_u") == netease_cookie
+
+    root = Path(config.DATA_DIR)
+    config_raw = json.loads(_read_bytes(root, "config.json"))
+    secrets_raw = json.loads(_read_bytes(root, "secrets.json"))["secrets"]
+    assert config_raw["integrations"]["luckin"]["enabled"] is True
+    assert secrets_raw["tavily_api_key"] == tavily_key
+    assert secrets_raw["luckin_mcp_token"] == luckin_token
+    assert secrets_raw["netease_music_u"] == netease_cookie
 
 
 def test_core_endpoints_persist_through_the_store(

@@ -75,20 +75,43 @@ class ElevenLabsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(conn.get.await_count, 2)
 
     async def test_settings_save_independent_provider_and_reject_bad_model(self):
+        import config
         from routes import settings
-        configured = {'siliconflow_key':'keep-existing'}
-        with patch.object(settings, 'SETTINGS', configured), patch.object(settings, 'save_settings'):
-            await settings.update_settings(settings.SettingsUpdate(elevenlabs_tts_key='fixture', elevenlabs_tts_model='eleven_v4', elevenlabs_aion_voice_id='voice_A'))
-            self.assertEqual(configured['siliconflow_key'], 'keep-existing')
-            self.assertEqual(configured['elevenlabs_aion_voice_id'], 'voice_A')
-            with self.assertRaises(settings.HTTPException):
-                await settings.update_settings(settings.SettingsUpdate(elevenlabs_tts_model='unsupported'))
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with patch.object(config, 'DATA_DIR', root), \
+                    patch.object(config, 'CONFIG_PATH', root / 'config.json'), \
+                    patch.object(config, 'SECRETS_PATH', root / 'secrets.json'), \
+                    patch.object(config, 'SETTINGS_PATH', root / 'settings.json'):
+                config.save_settings({'siliconflow_key': 'keep-existing'})
+                config.SETTINGS.clear()
+                config.SETTINGS.update(config.load_settings())
+
+                await settings.update_settings(settings.SettingsUpdate(
+                    elevenlabs_tts_key='fixture',
+                    elevenlabs_tts_model='eleven_v4',
+                    elevenlabs_aion_voice_id='voice_A',
+                ))
+                self.assertEqual(config.get_secret('siliconflow_key'), 'keep-existing')
+                self.assertEqual(
+                    config.config_snapshot_flat()['elevenlabs_aion_voice_id'],
+                    'voice_A',
+                )
+                self.assertEqual(config.get_secret('elevenlabs_tts_key'), 'fixture')
+                with self.assertRaises(settings.HTTPException):
+                    await settings.update_settings(settings.SettingsUpdate(elevenlabs_tts_model='unsupported'))
+
+        config.SETTINGS.clear()
+        config.SETTINGS.update(config.load_settings())
 
     async def test_normal_picker_only_lists_selected_voices_but_settings_keeps_catalog(self):
         from routes import settings
         configured = {'elevenlabs_tts_key': 'fixture', 'elevenlabs_aion_voice_id': 'b', 'elevenlabs_connor_voice_id': 'a'}
         catalog = [{'uri': 'elevenlabs:' + key, 'customName': key.upper(), 'provider': 'elevenlabs'} for key in ('a', 'b', 'unused')]
-        with patch.object(settings, 'SETTINGS', configured), patch.object(settings, 'get_key', return_value=''), patch.object(provider, 'list_voices', new_callable=AsyncMock, return_value=catalog) as fetch:
+        with patch.object(settings, 'SETTINGS', configured), \
+                patch.object(settings, 'get_key', side_effect=lambda name: 'fixture' if name == 'elevenlabs' else ''), \
+                patch.object(provider, 'list_voices', new_callable=AsyncMock, return_value=catalog) as fetch:
             result = await settings.tts_voice_list()
             self.assertEqual([v['uri'] for v in result['voices']], ['elevenlabs:b', 'elevenlabs:a'])
             self.assertEqual(result['voices'][0]['customName'], 'B')

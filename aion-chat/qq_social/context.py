@@ -77,10 +77,10 @@ def select_model(actor, chat_config, models, qq_model=''):
 
 
 def home_config():
-    from config import MODELS, SETTINGS, load_settings, refresh_custom_models, load_worldbook
+    from config import MODELS, load_worldbook, reload_settings
     from chatroom import load_chatroom_config, get_chatroom_names
-    SETTINGS.update(load_settings())
-    refresh_custom_models()
+    # Facade refresh: no consumer mutates SETTINGS directly across processes.
+    reload_settings()
     cfg = load_chatroom_config()
     names = get_chatroom_names()
     return cfg, MODELS, load_worldbook(), dict(zip(('user','aion','connor'), names))

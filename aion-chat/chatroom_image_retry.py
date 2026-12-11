@@ -35,8 +35,7 @@ def _provider():
         return image_model_label()
     from image_gen import resolve_openai_image_preset
     preset = resolve_openai_image_preset()
-    config = ([preset['base_url'], preset['model']] if preset
-              else [SETTINGS.get(k) or '' for k in ('image_gen_base_url', 'image_gen_model')])
+    config = [preset['base_url'], preset['model']] if preset else []
     return hashlib.sha256(json.dumps(config).encode()).hexdigest()
 
 
