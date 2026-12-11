@@ -2,7 +2,7 @@
 
 Ticket: #22（T9 全量验收）· Parent: #13
 基线：`docs/research/2026-12-10-test-baseline.md`（`task/test-baseline`），58 个不同测试函数
-验证分支：`task/p0-t9`（基于 `p0/safety-net` `f4ffa04`，包含 #14–#21）
+验证分支：`p0/safety-net` `ceb2cc5`（集成 #14–#22 与代码评审修复）
 
 本表记录基线中 58 个失败测试函数在当前合并树上的最终处置。每一行都已按当前代码复核；
 `Reason` 列写的是“当前为什么这样处理”，不是基线失败原文。
@@ -11,10 +11,10 @@ Ticket: #22（T9 全量验收）· Parent: #13
 
 | 项目 | 结果 |
 | --- | --- |
-| 默认套件（`pytest.ini` 默认表达式） | **2267 passed, 2 skipped, 25 deselected, 0 failed** |
+| 默认套件（`pytest.ini` 默认表达式） | **2275 passed, 2 skipped, 25 deselected, 0 failed**（Git Bash，`sh` 可用；PowerShell 下 3 个 shell 可用性用例 skip，为 2272 passed / 5 skipped） |
 | smoke（`pytest -m smoke`） | **1 passed** |
-| `--collect-only` | exit 0（2294 collected，25 deselected） |
-| 逆序文件顺序重跑 | **2267 passed, 2 skipped, 24 deselected, 0 failed** |
+| `--collect-only` | exit 0（2302 collected，25 deselected） |
+| 逆序文件顺序重跑（根目录 `test_*.py` 逆序） | **2238 passed, 2 skipped, 25 deselected, 0 failed** |
 | `scripts/check.ps1` / `scripts/check.sh` | 均 exit 0 |
 | 真实 `aion-chat/data/` | 套件前后文件哈希一致，`git status` 无新增变化 |
 
