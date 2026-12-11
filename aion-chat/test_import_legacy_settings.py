@@ -145,6 +145,19 @@ def test_existing_image_preset_is_not_replaced_by_legacy_triple(tmp_path):
     assert plan["secrets"]["image_gen_api_presets.p1.api_key"] == "PRESET-SECRET-0123456789"
     # No synthesized "default" preset.
     assert [p["id"] for p in plan["config"]["models"]["image_presets"]] == ["p1"]
+    # Leftover legacy fields are reported instead of written.
+    unmapped_keys = {
+        item["key"] for item in plan["unmapped"]
+        if item["source"] == "settings.json"
+    }
+    assert {
+        "image_gen_base_url",
+        "image_gen_model",
+        "image_gen_api_key",
+    } <= unmapped_keys
+    assert "LEGACY-SECRET-0123456789" not in _plan_json(plan["secrets"])
+    assert "image_base_url" not in plan["config"]["models"]
+    assert "image_model" not in plan["config"]["models"]
 
 
 # ── location ─────────────────────────────────────────────────────────────────

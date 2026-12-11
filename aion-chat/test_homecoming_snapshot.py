@@ -232,6 +232,43 @@ class HomecomingSnapshotTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotIn("idle_autonomy_enabled", sections["runtime_state"]["settings"])
 
+    async def test_snapshot_never_exports_secret_values_from_settings(self):
+        from homecoming.snapshot import build_snapshot_sections
+
+        async with aiosqlite.connect(self.db_path) as db:
+            sections = await build_snapshot_sections(
+                db,
+                now=self.now,
+                supervision_snapshot={},
+                worldbook=self.worldbook,
+                chatroom_config=self.chatroom_config,
+                settings={
+                    "gemini_key": "RAW-GEMINI-SECRET-0123456789",
+                    "siliconflow_key": "RAW-SILICON-SECRET-0123456789",
+                    "sentinel_api_key": "RAW-SENTINEL-SECRET-0123456789",
+                    "custom_model_routes": [{
+                        "id": "r1",
+                        "name": "Route",
+                        "base_url": "https://relay.example/v1",
+                        "api_key": "RAW-ROUTE-SECRET-0123456789",
+                        "models": [{"key": "M", "model": "m"}],
+                    }],
+                },
+                location_config={},
+                location_status={},
+                camera_config={},
+                digest_anchor={},
+            )
+
+        serialized = json.dumps(sections, ensure_ascii=False)
+        for raw in (
+            "RAW-GEMINI-SECRET",
+            "RAW-SILICON-SECRET",
+            "RAW-SENTINEL-SECRET",
+            "RAW-ROUTE-SECRET",
+        ):
+            self.assertNotIn(raw, serialized)
+
     async def test_builder_never_writes_main_database(self):
         async with aiosqlite.connect(self.db_path) as db:
             before = db.total_changes
