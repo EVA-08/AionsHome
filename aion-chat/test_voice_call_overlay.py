@@ -1,5 +1,6 @@
 import asyncio
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -19,18 +20,21 @@ class VoiceCallOverlayTests(unittest.TestCase):
             async def fake_request(text, voice, *, seq=None):
                 return b"mp3"
 
-            with patch.object(tts, "_request_tts_audio", fake_request):
-                streamer = tts.TTSStreamer(
-                    "vc_test",
-                    "voice://test",
-                    ws_manager=None,
-                    sse_queue=queue,
-                    min_chars=1,
-                    max_chars=20,
-                    cache_dir=ROOT / "data" / "test_tts_cache",
-                )
-                streamer.feed("First sentence. Second sentence.")
-                await streamer.flush()
+            # Never write into the checked-in data directory: this test used to
+            # create real files under aion-chat/data/test_tts_cache.
+            with tempfile.TemporaryDirectory() as cache_dir:
+                with patch.object(tts, "_request_tts_audio", fake_request):
+                    streamer = tts.TTSStreamer(
+                        "vc_test",
+                        "voice://test",
+                        ws_manager=None,
+                        sse_queue=queue,
+                        min_chars=1,
+                        max_chars=20,
+                        cache_dir=Path(cache_dir),
+                    )
+                    streamer.feed("First sentence. Second sentence.")
+                    await streamer.flush()
 
             chunks = []
             while not queue.empty():
