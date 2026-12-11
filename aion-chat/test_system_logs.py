@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 from fastapi import FastAPI
 import ai_providers
+import memory
 import system_logs
 
 
@@ -259,6 +260,33 @@ class SystemLogTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(entries), 1)
         self.assertEqual(entries[0]["model"], "sentinel-test")
         self.assertNotIn("secret-test-key", json.dumps(entries))
+
+    async def test_codex_sentinel_calls_are_logged_once(self):
+        from memory import _call_sentinel_text
+        from providers import build_registry
+        from providers.cli import CliEvent
+
+        def factory(_request):
+            async def stream():
+                yield CliEvent("text_delta", text="stay")
+                yield CliEvent("exit", exit_code=0)
+
+            return stream()
+
+        registry = build_registry(
+            {},
+            lambda _name: "",
+            models={},
+            transports={"cli": factory, "codex_sentinel": {"temp_workspace": True}},
+        )
+        with patch.object(memory, "_sentinel_registry", return_value=registry):
+            result = await _call_sentinel_text(
+                {"provider": "codex", "model": "gpt-6-luna"}, "Should I wake up?"
+            )
+        self.assertEqual(result, "stay")
+        entries = system_logs.list_logs()
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["model"], "gpt-6-luna")
 
 
 if __name__ == "__main__":

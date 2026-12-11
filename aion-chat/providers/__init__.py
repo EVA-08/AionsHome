@@ -79,6 +79,7 @@ from .registry import (
     BoundTtsProvider,
     ProviderRegistry,
     RegistryStatus,
+    SentinelRoute,
     build_registry,
 )
 from .search import (
@@ -180,6 +181,7 @@ __all__ = [
     "BoundTtsProvider",
     "ProviderRegistry",
     "RegistryStatus",
+    "SentinelRoute",
     "build_registry",
     "SILICONFLOW_PROVIDER",
     "TTS_PREFIXES",
