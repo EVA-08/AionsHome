@@ -550,18 +550,98 @@ async def _stream_gemini(messages, url, headers, meta, temperature, max_tokens, 
 
 
 # ── 自定义 OpenAI 兼容中转站 ─────────────────────────
-@logged_ai_call("custom_openai")
-async def call_custom_openai(messages: list, cfg: dict, meta: dict | None = None, temperature: float | None = None, max_tokens: int | None = None, request_timeout: float = 120):
-    normal_stop_seen = False
-    model = (cfg.get("model") or "").strip()
+def _custom_openai_request(cfg: dict) -> tuple[str, str, dict]:
+    """Build the shared URL, model name and auth headers for a relay route."""
     url = openai_compatible_url(cfg.get("base_url", ""))
-    if not url or not model:
-        yield "[自定义中转站错误] 缺少 API 地址或模型名称"
-        return
+    model = (cfg.get("model") or "").strip()
     headers = {"Content-Type": "application/json"}
     api_key = (cfg.get("api_key") or "").strip()
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
+    return url, model, headers
+
+
+def _apply_openai_usage(meta: dict | None, usage) -> None:
+    """Copy OpenAI-compatible usage counters into the shared ``meta`` dict."""
+    if meta is None or not isinstance(usage, dict) or not usage:
+        return
+    meta["prompt_tokens"] = usage.get("prompt_tokens", 0)
+    meta["completion_tokens"] = usage.get("completion_tokens", 0)
+    meta["total_tokens"] = usage.get("total_tokens", 0)
+    meta["raw"] = usage
+
+
+def _openai_payload_options(payload: dict, cfg: dict, url: str, max_tokens: int | None) -> None:
+    """Apply token-limit and reasoning options shared by both relay entries."""
+    if max_tokens is not None:
+        token_field = "max_completion_tokens" if httpx.URL(url).host == "api.openai.com" else "max_tokens"
+        payload[token_field] = max_tokens
+    if cfg.get("use_default_reasoning_effort") is False:
+        payload["reasoning_effort"] = cfg.get("reasoning_effort", "high")
+
+
+async def call_custom_openai_completion(
+    messages: list,
+    cfg: dict,
+    tools: list | None = None,
+    meta: dict | None = None,
+    temperature: float | None = None,
+    max_tokens: int | None = None,
+    request_timeout: float = 180,
+) -> dict:
+    """Non-streaming OpenAI-compatible completion for tool-calling loops.
+
+    Shares URL construction, auth headers, error-body decoding and usage
+    extraction with :func:`call_custom_openai`. Returns the first choice's
+    ``{"content": ..., "tool_calls": ...}``.
+    """
+    url, model, headers = _custom_openai_request(cfg)
+    if not url or not model:
+        raise RuntimeError("[自定义中转站错误] 缺少 API 地址或模型名称")
+    payload: dict = {"model": model, "messages": messages, "stream": False}
+    if tools:
+        payload["tools"] = tools
+    if temperature is not None:
+        payload["temperature"] = temperature
+    _openai_payload_options(payload, cfg, url, max_tokens)
+
+    async with httpx.AsyncClient(timeout=request_timeout) as client:
+        resp = await client.post(url, json=payload, headers=headers)
+        body = await resp.aread()
+        if resp.status_code != 200:
+            error_text = _decode_relay_body(body)
+            if meta is not None:
+                meta["provider_error"] = f"HTTP {resp.status_code}: {error_text}"
+            raise RuntimeError(f"AI 调用失败 [{resp.status_code}]: {error_text[:500]}")
+
+    try:
+        data = json.loads(body)
+    except ValueError:
+        raise RuntimeError(f"AI 调用失败: 无法解析响应 {_decode_relay_body(body)[:500]}")
+    if isinstance(data, dict) and data.get("error"):
+        error = data["error"]
+        error_text = error if isinstance(error, str) else json.dumps(error, ensure_ascii=False)
+        if meta is not None:
+            meta["provider_error"] = error_text
+        raise RuntimeError(f"AI 调用失败: {error_text[:500]}")
+    if isinstance(data, dict):
+        _apply_openai_usage(meta, data.get("usage"))
+        choice = (data.get("choices") or [{}])[0]
+        message = choice.get("message") or {}
+        return {
+            "content": message.get("content"),
+            "tool_calls": message.get("tool_calls"),
+        }
+    raise RuntimeError("AI 调用失败: 响应格式无效")
+
+
+@logged_ai_call("custom_openai")
+async def call_custom_openai(messages: list, cfg: dict, meta: dict | None = None, temperature: float | None = None, max_tokens: int | None = None, request_timeout: float = 120):
+    normal_stop_seen = False
+    url, model, headers = _custom_openai_request(cfg)
+    if not url or not model:
+        yield "[自定义中转站错误] 缺少 API 地址或模型名称"
+        return
     try:
         # Audio conversion must not block other chats on the event loop.
         api_messages = await asyncio.to_thread(
@@ -574,11 +654,7 @@ async def call_custom_openai(messages: list, cfg: dict, meta: dict | None = None
         return
     await record_sent_messages(api_messages)
     payload = {"model": model, "messages": api_messages, "stream": True}
-    if max_tokens is not None:
-        token_field = "max_completion_tokens" if httpx.URL(url).host == "api.openai.com" else "max_tokens"
-        payload[token_field] = max_tokens
-    if cfg.get("use_default_reasoning_effort") is False:
-        payload["reasoning_effort"] = cfg.get("reasoning_effort", "high")
+    _openai_payload_options(payload, cfg, url, max_tokens)
     reasoning_status_sent = False
     content_started = False
     try:
@@ -604,12 +680,7 @@ async def call_custom_openai(messages: list, cfg: dict, meta: dict | None = None
                                 meta["provider_error"] = data
                             yield data
                             return
-                        if meta is not None and chunk.get("usage"):
-                            u = chunk["usage"]
-                            meta["prompt_tokens"] = u.get("prompt_tokens", 0)
-                            meta["completion_tokens"] = u.get("completion_tokens", 0)
-                            meta["total_tokens"] = u.get("total_tokens", 0)
-                            meta["raw"] = u
+                        _apply_openai_usage(meta, chunk.get("usage"))
                         choice = chunk["choices"][0] if chunk.get("choices") else {}
                         normal_stop_seen = normal_stop_seen or choice.get("finish_reason") == "stop"
                         delta = choice.get("delta", {})

@@ -5,14 +5,15 @@
 
 import json, time, asyncio, logging
 
-import aiosqlite, httpx
+import aiosqlite
 
 from fastapi import APIRouter, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from typing import Optional
 
-from config import load_worldbook, SETTINGS, get_key, MODELS
+from config import load_worldbook, MODELS, CUSTOM_OPENAI_PROVIDER, iter_visible_models, resolve_model_key
+from ai_providers import call_custom_openai_completion
 from database import get_db
 from ws import manager
 from mcp_client import mcp_manager
@@ -158,100 +159,18 @@ def _trim_messages(messages: list, max_chars: int = 40000) -> list:
 
 # ── 独立 AI 调用（带 tools 的 OpenAI 兼容格式）──
 @logged_ai_call("playground_tools")
-async def _call_ai_with_tools(messages: list, tools: list, model_cfg: dict,
-                               cancel_event: asyncio.Event | None = None) -> dict:
+async def _call_ai_with_tools(messages: list, tools: list, model_cfg: dict) -> dict:
     """
     调用 AI 模型，支持 tool_calls 返回。
     返回 { "content": str|None, "tool_calls": list|None }
-    使用 OpenAI 兼容 API（硅基流动 / AiPro）进行非流式调用。
+    走共享的 OpenAI 兼容非流式客户端（请求发往所选 route 的 base_url / api_key）。
     """
-    provider = model_cfg["provider"]
-    model = model_cfg["model"]
-
-    if provider == "siliconflow":
-        url = "https://api.siliconflow.cn/v1/chat/completions"
-        headers = {"Authorization": f"Bearer {get_key('siliconflow')}", "Content-Type": "application/json"}
-    elif provider == "aipro":
-        url = "https://vip.aipro.love/v1/chat/completions"
-        headers = {"Authorization": f"Bearer {get_key('aipro')}", "Content-Type": "application/json"}
-    elif provider == "gemini":
-        # Gemini 原生 API 不直接支持 OpenAI tools 格式，用 aipro 中转
-        url = "https://vip.aipro.love/v1/chat/completions"
-        headers = {"Authorization": f"Bearer {get_key('aipro')}", "Content-Type": "application/json"}
-        model = model_cfg["model"]
-    else:
-        raise ValueError(f"不支持的 provider: {provider}")
-
-    # 裁剪 messages 防止上下文爆炸
-    trimmed = _trim_messages(messages)
-
-    payload = {
-        "model": model,
-        "messages": trimmed,
-        "tools": tools,
-    }
-
-    async with httpx.AsyncClient(timeout=180) as client:
-        resp = await client.post(url, json=payload, headers=headers)
-        if resp.status_code != 200:
-            err_text = resp.text[:500]
-            raise RuntimeError(f"AI 调用失败 [{resp.status_code}]: {err_text}")
-        data = resp.json()
-
-    choice = data.get("choices", [{}])[0]
-    msg = choice.get("message", {})
-    return {
-        "content": msg.get("content"),
-        "tool_calls": msg.get("tool_calls"),
-    }
-
-
-# ── 流式文本 AI 调用（最终回复用）──
-@logged_ai_call("playground_text")
-async def _stream_ai_text(messages: list, model_cfg: dict, cancel_event: asyncio.Event | None = None):
-    """
-    流式调用 AI（不带 tools），用于生成最终文字回复。
-    """
-    provider = model_cfg["provider"]
-    model = model_cfg["model"]
-
-    if provider == "siliconflow":
-        url = "https://api.siliconflow.cn/v1/chat/completions"
-        headers = {"Authorization": f"Bearer {get_key('siliconflow')}", "Content-Type": "application/json"}
-    elif provider == "aipro":
-        url = "https://vip.aipro.love/v1/chat/completions"
-        headers = {"Authorization": f"Bearer {get_key('aipro')}", "Content-Type": "application/json"}
-    elif provider == "gemini":
-        url = "https://vip.aipro.love/v1/chat/completions"
-        headers = {"Authorization": f"Bearer {get_key('aipro')}", "Content-Type": "application/json"}
-    else:
-        raise ValueError(f"不支持的 provider: {provider}")
-
-    payload = {
-        "model": model,
-        "messages": messages,
-        "stream": True,
-    }
-
-    async with httpx.AsyncClient(timeout=120) as client:
-        async with client.stream("POST", url, json=payload, headers=headers) as resp:
-            if resp.status_code != 200:
-                body = await resp.aread()
-                raise RuntimeError(f"AI 流式调用失败 [{resp.status_code}]: {body.decode()[:500]}")
-            async for line in resp.aiter_lines():
-                if cancel_event and cancel_event.is_set():
-                    return
-                if line.startswith("data: "):
-                    data = line[6:]
-                    if data.strip() == "[DONE]":
-                        return
-                    try:
-                        chunk = json.loads(data)
-                        delta = chunk["choices"][0].get("delta", {}) if chunk.get("choices") else {}
-                        if "content" in delta and delta["content"]:
-                            yield delta["content"]
-                    except Exception:
-                        pass
+    return await call_custom_openai_completion(
+        _trim_messages(messages),
+        model_cfg,
+        tools=tools,
+        request_timeout=180,
+    )
 
 
 # ── 获取最近对话上下文（出门行囊）──
@@ -308,17 +227,38 @@ async def _insert_system_message(conv_id: str, server_name: str, brief: str):
     await manager.broadcast({"type": "msg_created", "data": msg})
 
 
-# ── 获取模型配置 ──
+# ── 选择可用模型：只接受能走 OpenAI 兼容 tools 的 route ──
+class PlaygroundModelError(ValueError):
+    """没有可用于 Playground 的 OpenAI 兼容模型线路。"""
+
+
+def _is_openai_compatible_route(cfg: dict) -> bool:
+    return (
+        cfg.get("provider") == CUSTOM_OPENAI_PROVIDER
+        and bool(str(cfg.get("base_url") or "").strip())
+        and bool(str(cfg.get("model") or "").strip())
+    )
+
+
 def _get_model_cfg(model_key: str) -> dict:
-    if model_key and model_key in MODELS:
-        return MODELS[model_key]
-    # 默认使用一个支持 tool calling 的模型
-    for key in ["硅基GLM-5.1", "硅基GLM-5", "硅基Kimi2.6"]:
-        if key in MODELS:
-            return MODELS[key]
-    # fallback
-    first_key = next(iter(MODELS))
-    return MODELS[first_key]
+    """按 Model Catalog 解析模型，只接受 OpenAI 兼容 route。"""
+    requested = (model_key or "").strip()
+    if requested:
+        resolved = resolve_model_key(requested)
+        cfg = MODELS.get(resolved)
+        if not cfg or not _is_openai_compatible_route(cfg):
+            raise PlaygroundModelError(
+                f"模型「{requested}」不是 OpenAI 兼容线路，Playground 需要自定义 OpenAI 兼容模型"
+            )
+        return cfg
+
+    # 未指定模型：优先选择可见的 OpenAI 兼容 route。
+    for _key, cfg in iter_visible_models():
+        if _is_openai_compatible_route(cfg):
+            return cfg
+    raise PlaygroundModelError(
+        "未配置可用的 OpenAI 兼容模型线路，请先在设置中添加自定义 OpenAI 兼容线路"
+    )
 
 
 # ── SSE 核心：执行指令 ──
@@ -327,7 +267,10 @@ async def run_instruction(req: RunRequest):
     server = req.server
     instruction = req.instruction
     conv_id = req.conv_id
-    model_cfg = _get_model_cfg(req.model)
+    try:
+        model_cfg = _get_model_cfg(req.model)
+    except PlaygroundModelError as e:
+        return {"ok": False, "error": str(e)}
 
     if not mcp_manager.is_connected(server):
         return {"ok": False, "error": f"{server} 未连接"}
@@ -412,7 +355,7 @@ async def run_instruction(req: RunRequest):
                 yield _sse("thinking", f"第 {round_i + 1} 轮思考中...", log_events)
 
                 try:
-                    ai_result = await _call_ai_with_tools(messages, tools, model_cfg, cancel_event)
+                    ai_result = await _call_ai_with_tools(messages, tools, model_cfg)
                 except Exception as e:
                     yield _sse("error", f"AI 调用失败: {str(e)}", log_events)
                     return
