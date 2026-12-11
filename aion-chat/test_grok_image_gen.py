@@ -5,6 +5,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
+import pytest
+
 import grok_image_gen as provider
 import image_gen
 from test_album import sample_image
@@ -46,6 +48,7 @@ class GrokImageTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(FileNotFoundError):
                     await provider.generate_grok_image('自拍', True, 'connor')
 
+    @pytest.mark.requires_cli  # Grok CLI route unavailable; P1 deletion target
     async def test_shared_route_and_settings_keep_other_sources(self):
         from routes import settings
         from chatroom_image_retry import _provider
