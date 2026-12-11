@@ -23,7 +23,8 @@ const pageSource = source.slice(sliceStart, sliceEnd);
 
 function mask(value) {
   if (!value) return '';
-  if (value.length < 8) return '****';
+  // Backend rule after #20 follow-up: 8 characters or fewer -> fixed mask.
+  if (value.length <= 8) return '****';
   return value.slice(0, 4) + '*'.repeat(value.length - 8) + value.slice(-4);
 }
 
@@ -399,6 +400,26 @@ async function testCustomRouteKeyPayload() {
   console.log('custom route key payload: passed');
 }
 
+async function testShortSecretPreviewNeverLeaks() {
+  const ui = await loadUi();
+  assert.equal(ui.context.maskSecretPreview('12345678'), '****',
+    'an 8-character preview must collapse, not echo first4+last4');
+  assert.equal(ui.context.maskSecretPreview('short'), '****');
+  assert.equal(ui.context.maskSecretPreview('123456789'), '1234*6789');
+
+  // A touched 8-character route key must not become its own post-save mask.
+  ui.context.customModelRoutes[0].keyTouched = true;
+  ui.context.customModelRoutes[0].api_key = '8CHARSEC';
+  await ui.context.saveSettings();
+
+  const route = ui.context.customModelRoutes[0];
+  assert.equal(route.keyTouched, false);
+  assert.equal(route.api_key_masked, '****');
+  assert.notEqual(route.api_key_masked, '8CHARSEC');
+
+  console.log('short secret preview never leaks: passed');
+}
+
 (async () => {
   await testInitUsesMasksWithoutRawValues();
   await testLegacyImageKeyFallbackRemoved();
@@ -408,6 +429,7 @@ async function testCustomRouteKeyPayload() {
   await testImagePresetKeyPayload();
   await testSaveRejectsPresetKeyClear();
   await testCustomRouteKeyPayload();
+  await testShortSecretPreviewNeverLeaks();
 })().catch((error) => {
   console.error(error);
   process.exitCode = 1;
