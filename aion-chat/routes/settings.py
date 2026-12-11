@@ -3,16 +3,18 @@
 """
 
 import asyncio
+import copy
 import json
 import re
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response, FileResponse
-from pydantic import BaseModel, Field, AfterValidator
+from pydantic import BaseModel, ConfigDict, Field, AfterValidator
 from typing import Annotated, Any, Dict, Optional, Literal
 
 import httpx
 
+import config
 from config import SETTINGS, save_settings, get_key, get_sentinel_config, load_worldbook, save_worldbook, load_chat_status, TTS_CACHE_DIR, TTS_CACHE_MAX_BYTES, THEATER_TTS_CACHE_DIR, normalize_custom_model_routes, normalize_sentinel_route, refresh_custom_models, iter_visible_models, resolve_model_transport_mode, model_supports_safe_live
 from tts import cleanup_tts_cache_dir, _request_tts_audio, EDGE_VOICES, MINIMAX_TTS_MODELS, MINIMAX_VOICE_PREFIX
 from config import EXPRESSIVE_VOICE_DIR, validate_flowai_model
@@ -22,9 +24,7 @@ import antigravity_cli
 from config import ANTIGRAVITY_MODELS, replace_antigravity_models
 from asr import ASR_FIELDS, normalize_asr_settings
 from image_gen import (
-    get_image_gen_presets,
     normalize_image_gen_presets,
-    resolve_openai_image_preset,
     validate_image_gen_base_url,
 )
 from settings_serialization import serialize_settings_response
@@ -74,6 +74,11 @@ async def list_models():
 
 # ── 设置 ──────────────────────────────────────────
 class SettingsUpdate(BaseModel):
+    # Extra keys are collected so the handler can return a 400 with a field
+    # name instead of silently ignoring a typo (Pydantic's default) or
+    # returning FastAPI's 422.
+    model_config = ConfigDict(extra="allow")
+
     asr_provider: Optional[str] = None
     asr_base_url: Optional[str] = None
     asr_api_key: Optional[str] = None
@@ -111,6 +116,7 @@ class SettingsUpdate(BaseModel):
     luckin_default_latitude: Optional[str] = None
     luckin_default_shop_keyword: Optional[str] = None
     custom_model_routes: Optional[list[Dict[str, Any]]] = None
+    clear_secrets: Optional[list[str]] = None
 
 class HomeLayoutUpdate(BaseModel):
     version: Optional[int] = 2
@@ -139,8 +145,7 @@ async def get_home_layout():
 async def update_home_layout(body: HomeLayoutUpdate):
     payload = body.model_dump() if hasattr(body, "model_dump") else body.dict()
     layout = _normalize_home_layout(payload)
-    SETTINGS["home_layout"] = layout
-    save_settings(SETTINGS)
+    config.apply_settings({"home_layout": layout})
     return {"ok": True, "layout": layout}
 
 def _submitted(body: Any, field: str) -> bool:
@@ -186,14 +191,85 @@ def _hydrate_secret_items(submitted: Any, stored: Any) -> Any:
     return hydrated
 
 
+def _stored_image_presets() -> list[dict]:
+    """Presets from the store, with nested keys hydrated from the secret store.
+
+    A legacy image base URL/key/model (kept until T5) still synthesises the
+    implicit ``default`` preset, matching the pre-P2 settings page.
+    """
+    snapshot = config.config_snapshot()
+    presets: list[dict] = []
+    for item in snapshot.get("models", {}).get("image_presets") or []:
+        clone = copy.deepcopy(item)
+        clone["api_key"] = config.get_secret(
+            f"image_gen_api_presets.{clone.get('id', '')}.api_key"
+        )
+        presets.append(clone)
+    if presets:
+        return presets
+
+    flat = config.config_snapshot_flat()
+    base_url = str(flat.get("image_gen_base_url") or "").strip()
+    api_key = config.get_secret("image_gen_api_key").strip()
+    model = str(flat.get("image_gen_model") or "").strip()
+    if base_url and api_key and model:
+        try:
+            base_url = validate_image_gen_base_url(base_url)
+        except ValueError:
+            return []
+        return [{
+            "id": "default",
+            "name": model,
+            "base_url": base_url,
+            "api_key": api_key,
+            "model": model,
+        }]
+    return []
+
+
+def _stored_active_preset(presets: list[dict]) -> Optional[dict]:
+    active_id = str(
+        config.config_snapshot().get("models", {}).get("image_active_preset_id") or ""
+    ).strip()
+    if active_id:
+        for preset in presets:
+            if preset["id"] == active_id:
+                return preset
+    return presets[0] if presets else None
+
+
+def _stored_custom_routes() -> list[dict]:
+    routes: list[dict] = []
+    for item in config.config_snapshot().get("models", {}).get("custom_routes") or []:
+        clone = copy.deepcopy(item)
+        clone["api_key"] = config.get_secret(
+            f"custom_model_routes.{clone.get('id', '')}.api_key"
+        )
+        routes.append(clone)
+    return routes
+
+
 def _preset_response() -> dict:
     """The shared preset-bearing response shape for the three PUT endpoints."""
-    active_image_preset = resolve_openai_image_preset()
+    presets = _stored_image_presets()
+    active_image_preset = _stored_active_preset(presets)
     return serialize_settings_response({
         "ok": True,
-        "image_gen_api_presets": get_image_gen_presets(),
+        "image_gen_api_presets": presets,
         "image_gen_active_preset_id": active_image_preset["id"] if active_image_preset else "",
     })
+
+
+def _sync_legacy_image_fields(preset: Optional[Dict[str, Any]], updates: Dict[str, Any]) -> None:
+    if preset:
+        updates["image_gen_base_url"] = preset["base_url"]
+        updates["image_gen_api_key"] = preset["api_key"]
+        updates["image_gen_model"] = preset["model"]
+    else:
+        updates["image_gen_base_url"] = ""
+        updates["image_gen_api_key"] = ""
+        updates["image_gen_model"] = ""
+
 
 
 @router.get("/api/settings")
@@ -203,70 +279,104 @@ async def get_settings():
         _user_name, minimax_aion_name, minimax_connor_name = get_chatroom_names()
     except Exception:
         minimax_aion_name, minimax_connor_name = "AI", "第二AI"
-    image_presets = get_image_gen_presets()
-    active_image_preset = resolve_openai_image_preset()
-    payload = {
-        "gemini_key": SETTINGS.get("gemini_key", ""),
-        **{field: SETTINGS.get(field, "openai" if field == "asr_provider" else "") for field in ASR_FIELDS},
-        "siliconflow_key": SETTINGS.get("siliconflow_key", ""),
-        "minimax_tts_key": SETTINGS.get("minimax_tts_key", ""),
-        "elevenlabs_tts_key": SETTINGS.get("elevenlabs_tts_key", ""),
-        "elevenlabs_tts_model": SETTINGS.get("elevenlabs_tts_model", "eleven_v4"),
-        "elevenlabs_aion_voice_id": SETTINGS.get("elevenlabs_aion_voice_id", ""),
-        "elevenlabs_connor_voice_id": SETTINGS.get("elevenlabs_connor_voice_id", ""),
-        "minimax_tts_model": SETTINGS.get("minimax_tts_model", "speech-2.8-hd"),
-        "minimax_aion_voice_id": SETTINGS.get("minimax_aion_voice_id", ""),
-        "minimax_connor_voice_id": SETTINGS.get("minimax_connor_voice_id", ""),
+    image_presets = _stored_image_presets()
+    active_image_preset = _stored_active_preset(image_presets)
+    flat = config.config_snapshot_flat()
+
+    def cfg(name: str, default: Any = "") -> Any:
+        return flat.get(name, default)
+
+    def secret(name: str) -> str:
+        return config.get_secret(name)
+
+    payload = {name: secret(name) for name in config.TOP_LEVEL_SECRET_NAMES}
+    payload.update({
+        **{
+            field: cfg(field, "openai" if field == "asr_provider" else "")
+            for field in ASR_FIELDS
+        },
+        "asr_api_key": secret("asr_api_key"),
+        "elevenlabs_tts_model": cfg("elevenlabs_tts_model", "eleven_v4"),
+        "elevenlabs_aion_voice_id": cfg("elevenlabs_aion_voice_id", ""),
+        "elevenlabs_connor_voice_id": cfg("elevenlabs_connor_voice_id", ""),
+        "minimax_tts_model": cfg("minimax_tts_model", "speech-2.8-hd"),
+        "minimax_aion_voice_id": cfg("minimax_aion_voice_id", ""),
+        "minimax_connor_voice_id": cfg("minimax_connor_voice_id", ""),
         "minimax_aion_name": minimax_aion_name,
         "minimax_connor_name": minimax_connor_name,
-        "gemini_free_key": SETTINGS.get("gemini_free_key", ""),
-        "tavily_api_key": SETTINGS.get("tavily_api_key", ""),
-        "netease_music_u": SETTINGS.get("netease_music_u", ""),
-        "sentinel_route": normalize_sentinel_route(SETTINGS.get("sentinel_route")),
-        "sentinel_base_url": SETTINGS.get("sentinel_base_url", ""),
-        "sentinel_api_key": SETTINGS.get("sentinel_api_key", ""),
-        "sentinel_model": SETTINGS.get("sentinel_model", ""),
-        "embedding_base_url": SETTINGS.get("embedding_base_url", ""),
-        "embedding_api_key": SETTINGS.get("embedding_api_key", ""),
-        "embedding_model": SETTINGS.get("embedding_model", ""),
-        "image_gen_provider": SETTINGS.get("image_gen_provider", "existing"),
-        "flowai_image_model": SETTINGS.get("flowai_image_model", "gpt_image2_5_flare"),
-        "image_gen_base_url": active_image_preset["base_url"] if active_image_preset else SETTINGS.get("image_gen_base_url", ""),
-        "image_gen_api_key": active_image_preset["api_key"] if active_image_preset else SETTINGS.get("image_gen_api_key", ""),
-        "image_gen_model": active_image_preset["model"] if active_image_preset else SETTINGS.get("image_gen_model", ""),
+        "sentinel_route": normalize_sentinel_route(cfg("sentinel_route")),
+        "sentinel_base_url": cfg("sentinel_base_url", ""),
+        "sentinel_model": cfg("sentinel_model", ""),
+        "embedding_base_url": cfg("embedding_base_url", ""),
+        "embedding_model": cfg("embedding_model", ""),
+        "image_gen_provider": cfg("image_gen_provider", "existing"),
+        "flowai_image_model": cfg("flowai_image_model", "gpt_image2_5_flare"),
+        "image_gen_base_url": active_image_preset["base_url"] if active_image_preset else cfg("image_gen_base_url", ""),
+        "image_gen_api_key": active_image_preset["api_key"] if active_image_preset else secret("image_gen_api_key"),
+        "image_gen_model": active_image_preset["model"] if active_image_preset else cfg("image_gen_model", ""),
         "image_gen_api_presets": image_presets,
         "image_gen_active_preset_id": active_image_preset["id"] if active_image_preset else "",
-        "luckin_mcp_enabled": SETTINGS.get("luckin_mcp_enabled", False),
-        "luckin_mcp_token": SETTINGS.get("luckin_mcp_token", ""),
-        "luckin_default_longitude": SETTINGS.get("luckin_default_longitude", ""),
-        "luckin_default_latitude": SETTINGS.get("luckin_default_latitude", ""),
-        "luckin_default_shop_keyword": SETTINGS.get("luckin_default_shop_keyword", ""),
-        "custom_model_routes": normalize_custom_model_routes(SETTINGS.get("custom_model_routes")),
-    }
+        "luckin_mcp_enabled": cfg("luckin_mcp_enabled", False),
+        "luckin_default_longitude": cfg("luckin_default_longitude", ""),
+        "luckin_default_latitude": cfg("luckin_default_latitude", ""),
+        "luckin_default_shop_keyword": cfg("luckin_default_shop_keyword", ""),
+        "custom_model_routes": _stored_custom_routes(),
+        "secrets_configured": config.secrets_configured(),
+        "secret_sources": config.secret_sources(),
+        "config_schema_version": config.CONFIG_SCHEMA_VERSION,
+        "legacy_import_detected": config.legacy_import_detected(),
+    })
     return serialize_settings_response(payload)
-
-def _sync_legacy_image_fields(preset: Optional[Dict[str, Any]]):
-    if preset:
-        SETTINGS["image_gen_base_url"] = preset["base_url"]
-        SETTINGS["image_gen_api_key"] = preset["api_key"]
-        SETTINGS["image_gen_model"] = preset["model"]
-    else:
-        SETTINGS["image_gen_base_url"] = ""
-        SETTINGS["image_gen_api_key"] = ""
-        SETTINGS["image_gen_model"] = ""
 
 
 @router.put("/api/settings")
 async def update_settings(body: SettingsUpdate):
-    asr_config = {}
+    # Unknown top-level fields are typos, not silently ignored settings. Known
+    # secret names (for example a newly added integration key) still pass.
+    updates: Dict[str, Any] = {}
+    for key, value in dict(getattr(body, "model_extra", None) or {}).items():
+        if config.is_known_secret_name(key):
+            if value is not None:
+                updates[key] = value if isinstance(value, str) else str(value)
+            continue
+        raise HTTPException(status_code=400, detail=f"未知配置字段: {key}")
+
+    clear_secrets: list[str] = []
+    for name in body.clear_secrets or []:
+        if not isinstance(name, str) or not config.is_known_secret_name(name):
+            raise HTTPException(status_code=400, detail=f"未知密钥名: {name}")
+        if name not in clear_secrets:
+            clear_secrets.append(name)
+
+    flat = config.config_snapshot_flat()
+
+    def current(key: str, default: Any = "") -> Any:
+        return flat.get(key, default)
+
+    def current_secret(name: str) -> str:
+        if name in clear_secrets:
+            return ""
+        return config.get_secret(name)
+
+    # ── ASR ──────────────────────────────────────────────────────────────
     if any(_submitted(body, field) for field in ASR_FIELDS):
-        proposed = {field: getattr(body, field) if _submitted(body, field) else SETTINGS.get(field) for field in ASR_FIELDS}
+        proposed = {
+            field: (
+                getattr(body, field) if _submitted(body, field)
+                else current_secret(field) if field == "asr_api_key"
+                else current(field)
+            )
+            for field in ASR_FIELDS
+        }
         try:
-            asr_config = normalize_asr_settings(proposed)
+            updates.update(normalize_asr_settings(proposed))
         except (ValueError, httpx.InvalidURL) as error:
             raise HTTPException(status_code=400, detail=str(error))
+
+    # ── Image presets / legacy image fields ─────────────────────────────
     image_fields = ("image_gen_base_url", "image_gen_api_key", "image_gen_model")
-    image_config = {}
+    stored_presets = _stored_image_presets()
+    image_config: Dict[str, str] = {}
     pending_presets: Optional[list[Dict[str, Any]]] = None
     pending_active_preset: Optional[Dict[str, Any]] = None
     pending_active_id: Optional[str] = None
@@ -274,7 +384,7 @@ async def update_settings(body: SettingsUpdate):
 
     if body.image_gen_api_presets is not None:
         submitted_presets = _hydrate_secret_items(
-            body.image_gen_api_presets, get_image_gen_presets()
+            body.image_gen_api_presets, stored_presets
         )
         try:
             pending_presets = normalize_image_gen_presets(submitted_presets, strict=True)
@@ -290,21 +400,20 @@ async def update_settings(body: SettingsUpdate):
                 if pending_active_preset is None:
                     raise HTTPException(status_code=400, detail="所选自定义生图线路不存在")
             else:
-                current_id = str(SETTINGS.get("image_gen_active_preset_id") or "").strip()
+                current_id = str(current("image_gen_active_preset_id") or "").strip()
                 pending_active_preset = next((p for p in pending_presets if p["id"] == current_id), pending_presets[0])
             pending_active_id = pending_active_preset["id"]
         has_preset_update = True
     elif body.image_gen_active_preset_id is not None:
-        current_presets = get_image_gen_presets()
         target_id = body.image_gen_active_preset_id.strip()
         if target_id:
-            matched = next((p for p in current_presets if p["id"] == target_id), None)
+            matched = next((p for p in stored_presets if p["id"] == target_id), None)
             if matched is None:
                 raise HTTPException(status_code=400, detail="所选自定义生图线路不存在")
-            pending_presets = current_presets
+            pending_presets = stored_presets
             pending_active_preset = matched
             pending_active_id = matched["id"]
-        elif not current_presets:
+        elif not stored_presets:
             pending_presets = []
             pending_active_preset = None
             pending_active_id = ""
@@ -313,7 +422,11 @@ async def update_settings(body: SettingsUpdate):
         has_preset_update = True
     elif any(_submitted(body, key) for key in image_fields):
         image_config = {
-            key: (getattr(body, key) if _submitted(body, key) else SETTINGS.get(key) or "").strip()
+            key: (
+                getattr(body, key) if _submitted(body, key)
+                else current_secret(key) if key == "image_gen_api_key"
+                else current(key) or ""
+            ).strip()
             for key in image_fields
         }
         if any(image_config.values()) and not all(image_config.values()):
@@ -324,6 +437,8 @@ async def update_settings(body: SettingsUpdate):
                 validate_image_gen_base_url(base_url)
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # ── Voice models and ids ────────────────────────────────────────────
     if _submitted(body, "elevenlabs_tts_model") and body.elevenlabs_tts_model not in elevenlabs_tts.MODELS:
         raise HTTPException(400, "ElevenLabs 模型无效")
     for field in ("elevenlabs_aion_voice_id", "elevenlabs_connor_voice_id"):
@@ -331,52 +446,9 @@ async def update_settings(body: SettingsUpdate):
         if _submitted(body, field) and value.strip() and not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", value.strip()):
             raise HTTPException(400, "ElevenLabs 音色 ID 格式不正确")
     for field in ("elevenlabs_tts_key", "elevenlabs_tts_model", "elevenlabs_aion_voice_id", "elevenlabs_connor_voice_id"):
-        value = getattr(body, field)
         if _submitted(body, field):
-            SETTINGS[field] = value.strip()
-    if has_preset_update:
-        SETTINGS["image_gen_api_presets"] = pending_presets or []
-        SETTINGS["image_gen_active_preset_id"] = pending_active_id or ""
-        _sync_legacy_image_fields(pending_active_preset)
-    elif image_config:
-        SETTINGS.update(image_config)
-        if "image_gen_api_presets" in SETTINGS:
-            existing_presets = get_image_gen_presets()
-            if all(image_config.values()):
-                active = resolve_openai_image_preset()
-                if active:
-                    for item in existing_presets:
-                        if item["id"] == active["id"]:
-                            item.update({
-                                "base_url": image_config["image_gen_base_url"],
-                                "api_key": image_config["image_gen_api_key"],
-                                "model": image_config["image_gen_model"],
-                            })
-                            break
-                    SETTINGS["image_gen_active_preset_id"] = active["id"]
-                else:
-                    existing_presets.append({
-                        "id": "default",
-                        "name": image_config["image_gen_model"],
-                        "base_url": image_config["image_gen_base_url"],
-                        "api_key": image_config["image_gen_api_key"],
-                        "model": image_config["image_gen_model"],
-                    })
-                    SETTINGS["image_gen_active_preset_id"] = "default"
-                SETTINGS["image_gen_api_presets"] = existing_presets
-            else:
-                active = resolve_openai_image_preset()
-                if active:
-                    remaining = [p for p in existing_presets if p["id"] != active["id"]]
-                    SETTINGS["image_gen_api_presets"] = remaining
-                    SETTINGS["image_gen_active_preset_id"] = remaining[0]["id"] if remaining else ""
-                else:
-                    SETTINGS["image_gen_api_presets"] = []
-                    SETTINGS["image_gen_active_preset_id"] = ""
-    if _submitted(body, "image_gen_provider"):
-        SETTINGS['image_gen_provider'] = body.image_gen_provider
-    if _submitted(body, "flowai_image_model"):
-        SETTINGS['flowai_image_model'] = body.flowai_image_model
+            updates[field] = getattr(body, field).strip()
+
     if _submitted(body, "minimax_tts_model") and body.minimax_tts_model not in MINIMAX_TTS_MODELS:
         raise HTTPException(status_code=400, detail="MiniMax 语音模型无效")
     minimax_voice_pattern = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{7,255}$")
@@ -387,68 +459,130 @@ async def update_settings(body: SettingsUpdate):
         value = getattr(body, field)
         if _submitted(body, field) and value.strip() and not minimax_voice_pattern.fullmatch(value.strip()):
             raise HTTPException(status_code=400, detail=f"{label}格式不正确")
+
+    # ── Presets are persisted through the same store write ──────────────
+    if has_preset_update:
+        updates["image_gen_api_presets"] = pending_presets or []
+        updates["image_gen_active_preset_id"] = pending_active_id or ""
+        _sync_legacy_image_fields(pending_active_preset, updates)
+    elif image_config:
+        updates.update(image_config)
+        if all(image_config.values()):
+            active = pending_active_preset or _stored_active_preset(stored_presets)
+            if active:
+                for item in stored_presets:
+                    if item["id"] == active["id"]:
+                        item.update({
+                            "base_url": image_config["image_gen_base_url"],
+                            "api_key": image_config["image_gen_api_key"],
+                            "model": image_config["image_gen_model"],
+                        })
+                        break
+                updates["image_gen_active_preset_id"] = active["id"]
+            else:
+                stored_presets.append({
+                    "id": "default",
+                    "name": image_config["image_gen_model"],
+                    "base_url": image_config["image_gen_base_url"],
+                    "api_key": image_config["image_gen_api_key"],
+                    "model": image_config["image_gen_model"],
+                })
+                updates["image_gen_active_preset_id"] = "default"
+            updates["image_gen_api_presets"] = stored_presets
+        else:
+            active = _stored_active_preset(stored_presets)
+            remaining = [p for p in stored_presets if not active or p["id"] != active["id"]]
+            updates["image_gen_api_presets"] = remaining
+            updates["image_gen_active_preset_id"] = remaining[0]["id"] if remaining else ""
+
+    if _submitted(body, "image_gen_provider"):
+        updates["image_gen_provider"] = body.image_gen_provider
+    if _submitted(body, "flowai_image_model"):
+        updates["flowai_image_model"] = body.flowai_image_model
+
+    # ── Simple secrets and non-secret fields (3-state) ──────────────────
     luckin_changed = False
-    if _submitted(body, "gemini_key"):
-        SETTINGS["gemini_key"] = body.gemini_key
-    if _submitted(body, "siliconflow_key"):
-        SETTINGS["siliconflow_key"] = body.siliconflow_key
+    for field in (
+        "gemini_key",
+        "siliconflow_key",
+        "gemini_free_key",
+        "tavily_api_key",
+        "netease_music_u",
+        "sentinel_api_key",
+        "embedding_api_key",
+        "luckin_mcp_token",
+    ):
+        if _submitted(body, field):
+            updates[field] = getattr(body, field)
     if _submitted(body, "minimax_tts_key"):
-        SETTINGS["minimax_tts_key"] = body.minimax_tts_key.strip()
+        updates["minimax_tts_key"] = body.minimax_tts_key.strip()
     if _submitted(body, "minimax_tts_model"):
-        SETTINGS["minimax_tts_model"] = body.minimax_tts_model
+        updates["minimax_tts_model"] = body.minimax_tts_model
     if _submitted(body, "minimax_aion_voice_id"):
-        SETTINGS["minimax_aion_voice_id"] = body.minimax_aion_voice_id.strip()
+        updates["minimax_aion_voice_id"] = body.minimax_aion_voice_id.strip()
     if _submitted(body, "minimax_connor_voice_id"):
-        SETTINGS["minimax_connor_voice_id"] = body.minimax_connor_voice_id.strip()
-    if _submitted(body, "gemini_free_key"):
-        SETTINGS["gemini_free_key"] = body.gemini_free_key
-    if _submitted(body, "tavily_api_key"):
-        SETTINGS["tavily_api_key"] = body.tavily_api_key
+        updates["minimax_connor_voice_id"] = body.minimax_connor_voice_id.strip()
     if _submitted(body, "sentinel_route"):
-        SETTINGS["sentinel_route"] = normalize_sentinel_route(body.sentinel_route)
-    if _submitted(body, "sentinel_base_url"):
-        SETTINGS["sentinel_base_url"] = body.sentinel_base_url
-    if _submitted(body, "sentinel_api_key"):
-        SETTINGS["sentinel_api_key"] = body.sentinel_api_key
-    if _submitted(body, "sentinel_model"):
-        SETTINGS["sentinel_model"] = body.sentinel_model
-    if _submitted(body, "embedding_base_url"):
-        SETTINGS["embedding_base_url"] = body.embedding_base_url
-    if _submitted(body, "embedding_api_key"):
-        SETTINGS["embedding_api_key"] = body.embedding_api_key
-    if _submitted(body, "embedding_model"):
-        SETTINGS["embedding_model"] = body.embedding_model
+        updates["sentinel_route"] = normalize_sentinel_route(body.sentinel_route)
+    for field in ("sentinel_base_url", "sentinel_model", "embedding_base_url", "embedding_model"):
+        if _submitted(body, field):
+            updates[field] = getattr(body, field)
     if _submitted(body, "luckin_mcp_enabled"):
-        luckin_changed = luckin_changed or SETTINGS.get("luckin_mcp_enabled") != body.luckin_mcp_enabled
-        SETTINGS["luckin_mcp_enabled"] = body.luckin_mcp_enabled
+        luckin_changed = bool(current("luckin_mcp_enabled", False)) != body.luckin_mcp_enabled
+        updates["luckin_mcp_enabled"] = body.luckin_mcp_enabled
     if _submitted(body, "luckin_mcp_token"):
-        luckin_changed = luckin_changed or SETTINGS.get("luckin_mcp_token", "") != body.luckin_mcp_token
-        SETTINGS["luckin_mcp_token"] = body.luckin_mcp_token
-    if _submitted(body, "luckin_default_longitude"):
-        SETTINGS["luckin_default_longitude"] = body.luckin_default_longitude
-    if _submitted(body, "luckin_default_latitude"):
-        SETTINGS["luckin_default_latitude"] = body.luckin_default_latitude
-    if _submitted(body, "luckin_default_shop_keyword"):
-        SETTINGS["luckin_default_shop_keyword"] = body.luckin_default_shop_keyword
+        luckin_changed = luckin_changed or current_secret("luckin_mcp_token") != body.luckin_mcp_token
+        updates["luckin_mcp_token"] = body.luckin_mcp_token
+    for field in ("luckin_default_longitude", "luckin_default_latitude", "luckin_default_shop_keyword"):
+        if _submitted(body, field):
+            updates[field] = getattr(body, field)
+
+    # ── Custom routes (nested hydration by id) ──────────────────────────
+    routes_changed = False
     if body.custom_model_routes is not None:
+        stored_routes = _stored_custom_routes()
         submitted_routes = _hydrate_secret_items(
-            body.custom_model_routes,
-            normalize_custom_model_routes(SETTINGS.get("custom_model_routes")),
+            body.custom_model_routes, stored_routes
         )
-        SETTINGS["custom_model_routes"] = normalize_custom_model_routes(submitted_routes)
-        refresh_custom_models()
+        stored_route_ids = {str(item.get("id") or "").strip() for item in stored_routes}
+        for item in submitted_routes:
+            if not isinstance(item, dict):
+                continue
+            item_id = str(item.get("id") or "").strip()
+            if item_id in stored_route_ids:
+                continue
+            if not str(item.get("api_key") or "").strip():
+                raise HTTPException(status_code=400, detail="自定义线路需要填写 API Key")
+        updates["custom_model_routes"] = normalize_custom_model_routes(submitted_routes)
+        routes_changed = True
+
+    netease_changed = False
     if _submitted(body, "netease_music_u"):
-        old_mu = SETTINGS.get("netease_music_u", "")
-        SETTINGS["netease_music_u"] = body.netease_music_u
-        if body.netease_music_u != old_mu:
-            # MUSIC_U 变更，重新登录 pyncm
-            try:
-                from music import reload_login
-                reload_login()
-            except Exception:
-                pass
-    SETTINGS.update(asr_config)
-    save_settings(SETTINGS)
+        netease_changed = current_secret("netease_music_u") != body.netease_music_u
+
+    # ── Validate everything, then persist both files in one lock ────────
+    try:
+        config.apply_settings(updates, clear_secrets=clear_secrets)
+    except config.ConfigValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except config.ConfigLockTimeout as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    # Keep the module-level compatibility view in sync (tests and expand-phase
+    # readers may hold their own reference).
+    for key, value in updates.items():
+        SETTINGS[key] = value
+    for name in clear_secrets:
+        SETTINGS.pop(name, None)
+
+    if routes_changed:
+        refresh_custom_models()
+    if netease_changed:
+        try:
+            from music import reload_login
+            reload_login()
+        except Exception:
+            pass
     if luckin_changed:
         try:
             from luckin import LUCKIN_SERVER_NAME
@@ -464,8 +598,7 @@ class TempUpdate(BaseModel):
 
 @router.put("/api/settings/temperature")
 async def update_temperature(body: TempUpdate):
-    SETTINGS["temperature"] = body.temperature
-    save_settings(SETTINGS)
+    config.apply_settings({"temperature": body.temperature})
     return _preset_response()
 
 # ── 视频通话开关 ──────────────────────────────────
@@ -478,8 +611,7 @@ class VideoCallToggle(BaseModel):
 
 @router.put("/api/settings/video-call")
 async def update_video_call_setting(body: VideoCallToggle):
-    SETTINGS["video_call_enabled"] = body.enabled
-    save_settings(SETTINGS)
+    config.apply_settings({"video_call_enabled": body.enabled})
     return {"ok": True, "video_call_enabled": body.enabled}
 
 # ── AI 生图开关 ───────────────────────────────────
@@ -628,8 +760,7 @@ class PetToggle(BaseModel):
 
 @router.put("/api/settings/pet")
 async def update_pet_setting(body: PetToggle):
-    SETTINGS["pet_enabled"] = body.enabled
-    save_settings(SETTINGS)
+    config.apply_settings({"pet_enabled": body.enabled})
     return {"ok": True, "pet_enabled": body.enabled}
 
 # ── 健康数据分享开关 ──────────────────────────────
@@ -642,8 +773,7 @@ class HealthShareToggle(BaseModel):
 
 @router.put("/api/settings/health-share")
 async def update_health_share_setting(body: HealthShareToggle):
-    SETTINGS["health_share_enabled"] = body.enabled
-    save_settings(SETTINGS)
+    config.apply_settings({"health_share_enabled": body.enabled})
     await manager.broadcast({
         "type": "health_share_changed",
         "data": {"health_share_enabled": body.enabled},

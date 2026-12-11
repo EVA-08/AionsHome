@@ -718,6 +718,25 @@ def _nested_secrets_from_flat(flat: Mapping[str, Any]) -> dict[str, str]:
     return secrets
 
 
+def effective_flat_config(effective: Mapping[str, Any]) -> dict[str, Any]:
+    """Flatten a fully-defaulted config tree into the settings-page keys.
+
+    Only non-secret values are produced; nested presets/routes are returned
+    without their ``api_key`` members (the caller hydrates those through the
+    secret accessor).
+    """
+    flat: dict[str, Any] = {}
+    for key, path in _FLAT_CONFIG_PATHS.items():
+        found, value = _get_path(effective, path)
+        if found:
+            flat[key] = copy.deepcopy(value)
+    for key, path in _NESTED_LIST_PATHS.items():
+        found, items = _get_path(effective, path)
+        if found:
+            flat[key] = copy.deepcopy(items)
+    return flat
+
+
 def _overrides_to_flat(
     overrides: Mapping[str, Any], secrets: Mapping[str, str]
 ) -> dict[str, Any]:
@@ -905,7 +924,7 @@ class StoreState:
         for name in names:
             if _env_secret(name, environ) is not None:
                 sources[name] = "env"
-            elif name in self._secrets:
+            elif name in self._secrets and self._secrets[name].get_secret_value():
                 sources[name] = "file"
             else:
                 sources[name] = "none"
@@ -1372,6 +1391,89 @@ def write_from_flat(
             legacy_settings_path=legacy_settings_path,
             legacy_flat=dict(flat) if legacy_settings_path is not None else None,
             strict_cross_domain=False,
+            passthrough=_unknown_flat_keys(flat),
+        )
+
+
+_CROSS_DOMAIN_CONFIG_KEYS = frozenset({
+    "asr_provider",
+    "asr_base_url",
+    "asr_model",
+    "image_gen_api_presets",
+    "image_gen_active_preset_id",
+    "custom_model_routes",
+})
+_CROSS_DOMAIN_SECRET_NAMES = frozenset({"asr_api_key"})
+
+
+def _touches_cross_domain(
+    updates: Mapping[str, Any], clears: list[str]
+) -> bool:
+    """Only validate the domains this request actually changes.
+
+    The store is the source of truth, but during the expand phase another
+    endpoint may still have written a partial flat view. Rejecting an unrelated
+    request because of stale state elsewhere would make the settings page
+    permanently unsaveable; the request's own domains are still validated
+    against the merged state.
+    """
+    if any(key in _CROSS_DOMAIN_CONFIG_KEYS for key in updates):
+        return True
+    if any(key in _CROSS_DOMAIN_SECRET_NAMES for key in updates):
+        return True
+    return any(name in _CROSS_DOMAIN_SECRET_NAMES for name in clears)
+
+
+def apply_settings(
+    data_root: str | Path,
+    updates: Mapping[str, Any],
+    *,
+    clear_secrets: "list[str] | tuple[str, ...] | None" = None,
+    environ: Mapping[str, str] | None = None,
+    legacy_settings_path: str | Path | None = None,
+    timeout: float = DEFAULT_LOCK_TIMEOUT,
+) -> StoreState:
+    """Validate and persist a combined non-secret + secret update atomically.
+
+    The settings endpoint uses this instead of ``update_config`` followed by
+    ``write_secret``: both files are built and validated under one lock, then
+    written together, so a validation failure cannot half-apply a request.
+    ``updates`` uses flat settings names and may contain top-level secret
+    values and nested preset/route items; ``clear_secrets`` lists flat secret
+    names (top-level or dotted) to remove from ``secrets.json``.
+    """
+    if not isinstance(updates, Mapping):
+        raise ConfigValidationError("settings: 顶层必须是字典")
+    clears = list(clear_secrets or ())
+    for name in clears:
+        _validate_secret_name(name)
+    for key in updates:
+        if is_known_secret_name(key):
+            continue
+        if key not in SUPPORTED_CONFIG_KEYS:
+            raise ConfigValidationError(f"{key}: 未知配置字段")
+
+    root = Path(data_root)
+    with locked(root, timeout=timeout):
+        current = _load_state_unlocked(
+            root, environ=environ, legacy_settings_path=legacy_settings_path
+        )
+        flat = current.to_flat_settings()
+        for key, value in updates.items():
+            flat[key] = copy.deepcopy(value)
+        overrides = _config_from_flat(flat)
+        secrets = {**_existing_file_secrets(root), **_nested_secrets_from_flat(flat)}
+        for name in clears:
+            secrets.pop(name, None)
+            flat.pop(name, None)
+        return _persist_state(
+            root,
+            overrides,
+            secrets,
+            environ=environ,
+            legacy_settings_path=legacy_settings_path,
+            legacy_flat=dict(flat) if legacy_settings_path is not None else None,
+            strict_cross_domain=_touches_cross_domain(updates, clears),
             passthrough=_unknown_flat_keys(flat),
         )
 
