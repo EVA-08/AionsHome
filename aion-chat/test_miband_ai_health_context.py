@@ -115,10 +115,13 @@ class MiBandAiHealthContextTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("活动:3分钟", summary)
         self.assertIn("最近30分钟：活动2分钟，20步", summary)
         self.assertIn("最近60分钟：活动3分钟，22步", summary)
-        self.assertIn(
-            "睡眠:总计5m 小睡09:00-09:03(3m) 小睡10:00-10:02(2m) 深睡2m 浅睡2m REM1m",
-            summary,
-        )
+        for sleep_part in (
+            "睡眠:总计5m",
+            "小睡:09:00-09:03 | 3m",
+            "小睡:10:00-10:02 | 2m",
+            "深睡:2m | 浅睡:2m | REM:1m",
+        ):
+            self.assertIn(sleep_part, summary)
         self.assertIn("体重:64.4kg", summary)
         self.assertIn("上次例假:2026-06-24", summary)
         self.assertNotIn("血压", summary)
