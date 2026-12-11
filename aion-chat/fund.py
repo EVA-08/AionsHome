@@ -14,6 +14,7 @@ import aiosqlite
 import akshare as ak
 from chinese_calendar import is_workday
 
+import config
 from config import (
     DB_PATH, DATA_DIR, DEFAULT_MODEL, SETTINGS,
     load_worldbook,
@@ -26,24 +27,21 @@ from web_search import WebCommandStreamFilter
 
 log = logging.getLogger("fund")
 
-FUND_CONFIG_PATH = DATA_DIR / "fund_config.json"
 FUND_CACHE_PATH = DATA_DIR / "fund_cache.json"
 
 
 # ── 配置读写 ─────────────────────────────────────
 def load_fund_config() -> dict:
-    if FUND_CONFIG_PATH.exists():
-        try:
-            return json.loads(FUND_CONFIG_PATH.read_text(encoding="utf-8"))
-        except Exception:
-            pass
-    return {"enabled": True, "tendency": ""}
+    """Read the fund switch from the config store (default: off).
 
-
-def save_fund_config(data: dict):
-    FUND_CONFIG_PATH.write_text(
-        json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    The legacy ``fund_config.json`` is only read by the one-time import; the
+    cache file remains a runtime artifact.
+    """
+    cfg = config.integration_config("fund")
+    return {
+        "enabled": bool(cfg.get("enabled", False)),
+        "tendency": str(cfg.get("tendency") or ""),
+    }
 
 
 # ── 交易日判断 ────────────────────────────────────
@@ -290,7 +288,7 @@ async def get_holdings() -> list[dict]:
 async def run_fund_analysis(manual: bool = False):
     """执行一次完整的基金分析。manual=True 时跳过交易日检查。"""
     cfg = load_fund_config()
-    if not cfg.get("enabled", True) and not manual:
+    if not cfg.get("enabled", False) and not manual:
         log.info("基金监控功能已关闭，跳过")
         return {"ok": False, "reason": "功能已关闭"}
 
@@ -494,7 +492,7 @@ class FundScheduler:
                 # 每天 14:45 触发
                 if now.hour == 14 and now.minute == 45:
                     cfg = load_fund_config()
-                    if cfg.get("enabled", True) and is_trading_day():
+                    if cfg.get("enabled", False) and is_trading_day():
                         log.info("定时基金分析触发")
                         future = asyncio.run_coroutine_threadsafe(
                             run_fund_analysis(manual=False), self._loop

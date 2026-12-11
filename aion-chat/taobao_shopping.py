@@ -17,9 +17,17 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamablehttp_client
 
+import config
 from config import DB_PATH
 
-DEFAULT_SETTINGS = {"transport": "native_bridge", "url": "http://127.0.0.1:3654/mcp", "autonomy_enabled": True}
+DEFAULT_SETTINGS = {
+    "enabled": False,
+    "transport": "native_bridge",
+    "url": "",
+    "autonomy_enabled": False,
+}
+_TRANSPORTS = ("native_bridge", "http")
+_LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
 SHOPPING_LOCK = asyncio.Lock()  # Keep searches and independent shopping trips serialized.
 ACTIVE_TRIPS: dict[str, dict] = {}
 
@@ -32,6 +40,27 @@ def actor_id(actor: str) -> str:
 
 def _text(value, limit=2000):
     return str(value or "").strip()[:limit]
+
+
+def normalize_connection_settings(value: dict) -> dict:
+    """Validate one settings-page payload before it is persisted to config."""
+    transport = str(value.get("transport") or DEFAULT_SETTINGS["transport"])
+    if transport not in _TRANSPORTS:
+        raise ValueError("不支持的 MCP 连接类型")
+    url = str(value.get("url", "")).strip()
+    if url:
+        parsed = urlsplit(url)
+        if (parsed.scheme not in ("http", "https")
+                or parsed.hostname not in _LOCAL_HOSTS
+                or parsed.username or parsed.password or parsed.fragment):
+            raise ValueError("淘宝 MCP 地址必须是本机 localhost / 127.0.0.1 的 HTTP 地址")
+    elif transport == "http":
+        raise ValueError("淘宝 MCP 地址不能为空")
+    return {
+        "transport": transport,
+        "url": url,
+        "autonomy_enabled": bool(value.get("autonomy_enabled")),
+    }
 
 
 def normalize_product(raw: dict) -> dict:
@@ -90,24 +119,20 @@ class TaobaoStore:
             await db.commit()
 
     async def settings(self):
-        async with self.connect() as db:
-            row = await (await db.execute("SELECT value FROM settings WHERE id=1")).fetchone()
-        return {**DEFAULT_SETTINGS, **(json.loads(row[0]) if row else {})}
-
-    async def set_settings(self, value: dict):
-        mode = value.get("transport")
-        if mode not in ("native_bridge", "http"):
-            raise ValueError("不支持的 MCP 连接类型")
-        url = str(value.get("url", "")).strip()
-        parsed = urlsplit(url)
-        if (parsed.scheme not in ("http", "https") or parsed.hostname not in ("127.0.0.1", "localhost", "::1")
-                or parsed.username or parsed.password or parsed.fragment):
-            raise ValueError("淘宝 MCP 地址必须是本机 localhost / 127.0.0.1 的 HTTP 地址")
-        settings = {"transport": mode, "url": url, "autonomy_enabled": bool(value.get("autonomy_enabled"))}
-        async with self.connect() as db:
-            await db.execute("INSERT OR REPLACE INTO settings(id,value) VALUES(1,?)", (json.dumps(settings),))
-            await db.commit()
-        return settings
+        """Connection settings live in ``config``; sqlite only keeps shop state."""
+        cfg = config.integration_config("taobao")
+        enabled = bool(cfg.get("enabled", DEFAULT_SETTINGS["enabled"]))
+        transport = str(cfg.get("transport") or DEFAULT_SETTINGS["transport"])
+        if transport not in _TRANSPORTS:
+            transport = DEFAULT_SETTINGS["transport"]
+        cli = cfg.get("cli")
+        return {
+            "enabled": enabled,
+            "transport": transport,
+            "url": str(cfg.get("url") or ""),
+            "autonomy_enabled": enabled,
+            "cli": dict(cli) if isinstance(cli, dict) else {},
+        }
 
     async def record_search(self, keyword: str, products: list, transport="native_bridge"):
         search_id, now = uuid.uuid4().hex, time.time()

@@ -45,6 +45,15 @@ def _device_fingerprint(device_id: str) -> str:
     return hashlib.sha256(device_id.encode("utf-8")).hexdigest()[:12]
 
 
+def _ipwho_is_enabled() -> bool:
+    """Read the ipwho.is integration switch (default: on)."""
+    try:
+        import config
+        return bool(config.integration_config("ipwho_is").get("enabled", True))
+    except Exception:
+        return True
+
+
 class IpGeolocationResolver:
     """Resolve alert-only IP locations without touching the request hot path."""
 
@@ -58,10 +67,12 @@ class IpGeolocationResolver:
         *,
         clock: Callable[[], float] = time.time,
         fetcher: Callable[[str, float], Mapping] | None = None,
+        enabled: Callable[[], bool] | None = None,
     ):
         self.data_dir = Path(data_dir)
         self.clock = clock
         self.fetcher = fetcher or self._fetch
+        self._enabled = enabled or _ipwho_is_enabled
         self._cache_path = self.data_dir / "geo_cache.json"
         self._cache = self._read_cache()
 
@@ -168,6 +179,9 @@ class IpGeolocationResolver:
         local = self._local_result(ip, source)
         if local is not None:
             return local
+
+        if not self._enabled():
+            return {"location": "暂时无法确定", "location_kind": "unknown", "location_notice": ""}
 
         now = self.clock()
         cached = self._cache.get(ip)

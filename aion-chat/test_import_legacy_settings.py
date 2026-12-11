@@ -363,6 +363,45 @@ def test_openclaw_records_home_and_account_ids_but_never_tokens(tmp_path):
 
 
 # ── misc domain knobs ────────────────────────────────────────────────────────
+def test_explicit_info_integration_switches_are_preserved(tmp_path):
+    _write_json(
+        tmp_path / "settings.json",
+        {
+            "luckin_mcp_enabled": True,
+            "luckin_mcp_token": "LUCKIN-TOKEN-0123456789",
+            "luckin_default_longitude": "116.4",
+            "luckin_default_latitude": "39.9",
+        },
+    )
+    _write_json(
+        tmp_path / "fund_config.json",
+        {"enabled": True, "tendency": "稳健"},
+    )
+    conn = sqlite3.connect(tmp_path / "taobao.sqlite3")
+    try:
+        conn.execute(
+            "CREATE TABLE settings (id INTEGER PRIMARY KEY, value TEXT NOT NULL)"
+        )
+        conn.execute(
+            "INSERT INTO settings (id, value) VALUES (1, ?)",
+            (json.dumps({"transport": "http", "url": "http://127.0.0.1:3654/mcp",
+                         "autonomy_enabled": True}),),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    plan = legacy_settings_import.build_plan(tmp_path)
+
+    assert plan["config"]["integrations"]["luckin"]["enabled"] is True
+    assert plan["secrets"]["luckin_mcp_token"] == "LUCKIN-TOKEN-0123456789"
+    assert plan["config"]["integrations"]["fund"] == {
+        "enabled": True,
+        "tendency": "稳健",
+    }
+    assert plan["config"]["integrations"]["taobao"]["enabled"] is True
+
+
 def test_fund_and_taobao_connection_settings_are_migrated(tmp_path):
     _write_json(
         tmp_path / "fund_config.json",

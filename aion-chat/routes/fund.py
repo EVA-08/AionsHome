@@ -4,15 +4,16 @@
 """
 
 import time
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from typing import Optional
 
 import aiosqlite
+import config
 from database import get_db
 from ws import manager
 from fund import (
-    load_fund_config, save_fund_config,
+    load_fund_config,
     run_fund_analysis, fetch_only,
     is_trading_day, fetch_fund_history,
     load_fund_cache,
@@ -56,13 +57,18 @@ async def get_config():
 
 @router.post("/api/fund/config")
 async def update_config(body: ConfigUpdate):
-    cfg = load_fund_config()
+    updates = {}
     if body.enabled is not None:
-        cfg["enabled"] = body.enabled
+        updates["fund_enabled"] = body.enabled
     if body.tendency is not None:
-        cfg["tendency"] = body.tendency
-    save_fund_config(cfg)
-    return cfg
+        updates["fund_tendency"] = body.tendency
+    try:
+        config.apply_settings(updates)
+    except config.ConfigValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except config.ConfigLockTimeout as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return load_fund_config()
 
 
 # ── 持仓 CRUD ────────────────────────────────────

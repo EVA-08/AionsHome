@@ -255,6 +255,23 @@ def config_snapshot_flat() -> dict:
     return config_store.effective_flat_config(config_snapshot())
 
 
+def integration_config(name: str) -> dict:
+    """Effective non-secret config for one optional integration.
+
+    Defaults from the store schema are merged in, so callers can rely on
+    ``enabled`` and connection fields being present. Returns a fresh dict and
+    never exposes a secret.
+    """
+    integrations = config_snapshot().get("integrations", {})
+    value = integrations.get(name, {}) if isinstance(integrations, dict) else {}
+    return value if isinstance(value, dict) else {}
+
+
+def integration_enabled(name: str, *, default: bool = False) -> bool:
+    """Whether one integration switch is on (code default when absent)."""
+    return bool(integration_config(name).get("enabled", default))
+
+
 def secrets_configured() -> dict[str, bool]:
     """Top-level secret names mapped to whether a value is effectively set."""
     return {

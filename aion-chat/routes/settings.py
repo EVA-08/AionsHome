@@ -568,8 +568,9 @@ async def update_settings(body: SettingsUpdate):
     except config.ConfigLockTimeout as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
-    # Keep the module-level compatibility view in sync (tests and expand-phase
-    # readers may hold their own reference).
+    # Mirror the already-persisted values into the in-memory compatibility
+    # view. This is not a persistence path: ``config.apply_settings`` has
+    # already validated and written both files under the store lock.
     for key, value in updates.items():
         SETTINGS[key] = value
     for name in clear_secrets:
