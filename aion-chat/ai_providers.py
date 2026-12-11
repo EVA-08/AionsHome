@@ -8,7 +8,7 @@ from contextlib import aclosing, nullcontext
 from pathlib import Path
 from threading import Lock
 
-from generation_control import own_stream, own_process
+from generation_control import own_stream
 from system_logs import logged_ai_call, record_cli_prompt, record_sent_messages
 
 import httpx
@@ -201,145 +201,6 @@ def _strip_gemini_cli_noise(text: str) -> str:
     return cleaned.strip()
 
 
-def _extract_gemini_cli_report_error(stderr_text: str) -> tuple[str | None, str | None]:
-    """从 Gemini CLI 的临时错误报告里提炼核心错误，并保留报告路径。"""
-    if not stderr_text:
-        return None, None
-    if "UNSUPPORTED_CLIENT" in stderr_text or "IneligibleTierError" in stderr_text:
-        return (
-            "Gemini CLI 的个人免费/Pro/Ultra 通路已被 Google 停止服务，"
-            "当前账号需要改用项目里的 AGY-3.1pro（Antigravity CLI）线路。",
-            None,
-        )
-    match = re.search(r"Full report available at:\s*(.+?\.json)", stderr_text)
-    if not match:
-        return None, None
-    report_path = Path(match.group(1).strip())
-    try:
-        payload = json.loads(report_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None, str(report_path)
-    err_msg = payload.get("error", {}).get("message")
-    cleaned = err_msg.strip() if isinstance(err_msg, str) and err_msg.strip() else None
-    return cleaned, str(report_path)
-
-
-# 流式状态机：噪音块开始 → 闭合 token 列表
-# key 是开始触发器（不区分大小写），value 是对应的闭合 token
-_NOISE_BLOCK_TRIGGERS = [
-    ('<image_description>', '</image_description>'),
-    ('<thought>', '</thought>'),
-    ('Footnote{', '}'),
-    ('Footnote {', '}'),
-]
-# 行级噪音前缀：整行命中即丢弃
-_NOISE_LINE_PREFIXES = (
-    'CRITICAL INSTRUCTION',
-    'Currently no further tools',
-)
-# 用于检测 chunk 末尾"可能是噪音开头前缀"的最大窥探长度
-_MAX_TRIGGER_LEN = max(len(t[0]) for t in _NOISE_BLOCK_TRIGGERS)
-
-
-class GeminiCliNoiseFilter:
-    """跨 chunk 状态机：检测到噪音标签开始就进入屏蔽态，缓冲后续内容直到对应闭合 token 出现，
-    整段噪音直接丢弃。同时识别 'Footnote{' / '<image_description>' 等被切到 chunk 中间的情况。"""
-
-    def __init__(self):
-        self.pending = ""        # 暂存可能是触发器开头的尾部碎片
-        self.in_block = False    # 当前是否在噪音块内
-        self.close_token = ""    # 当前噪音块的闭合 token
-
-    def feed(self, chunk: str) -> str:
-        """喂入新 chunk，返回可安全 yield 的干净文本（可能为空）。"""
-        if not chunk:
-            return ""
-        buf = self.pending + chunk
-        self.pending = ""
-        out_parts: list[str] = []
-
-        i = 0
-        n = len(buf)
-        while i < n:
-            if self.in_block:
-                # 在噪音块内：找闭合 token
-                idx = buf.find(self.close_token, i)
-                if idx == -1:
-                    # 闭合还没到，整段丢弃，保留尾部 close_token-1 长度防截断
-                    keep = max(0, n - len(self.close_token) + 1)
-                    if keep > i:
-                        # 中间部分全丢，但保留尾部进 pending 等下次拼接
-                        self.pending = buf[keep:]
-                    else:
-                        self.pending = buf[i:]
-                    return "".join(out_parts)
-                # 跳过整个噪音块（包括闭合 token）
-                i = idx + len(self.close_token)
-                self.in_block = False
-                self.close_token = ""
-                continue
-
-            # 不在噪音块：找最近的触发器
-            best_pos = -1
-            best_trigger = None
-            best_close = None
-            lower_buf = buf.lower()
-            for trigger, close in _NOISE_BLOCK_TRIGGERS:
-                pos = lower_buf.find(trigger.lower(), i)
-                if pos != -1 and (best_pos == -1 or pos < best_pos):
-                    best_pos = pos
-                    best_trigger = trigger
-                    best_close = close
-
-            if best_pos == -1:
-                # 没有触发器，但末尾可能是触发器的前缀（被切断），保留进 pending
-                tail_start = max(i, n - _MAX_TRIGGER_LEN + 1)
-                # 检查 buf[tail_start:n] 是否是某个触发器的前缀
-                tail = buf[tail_start:].lower()
-                is_potential_prefix = False
-                for trigger, _ in _NOISE_BLOCK_TRIGGERS:
-                    tl = trigger.lower()
-                    for k in range(1, min(len(tl), len(tail)) + 1):
-                        if tl.startswith(tail[-k:]):
-                            is_potential_prefix = True
-                            break
-                    if is_potential_prefix:
-                        break
-                if is_potential_prefix and tail_start > i:
-                    out_parts.append(buf[i:tail_start])
-                    self.pending = buf[tail_start:]
-                else:
-                    out_parts.append(buf[i:])
-                break
-
-            # 输出触发器之前的干净部分
-            if best_pos > i:
-                out_parts.append(buf[i:best_pos])
-            # 进入噪音块
-            self.in_block = True
-            self.close_token = best_close
-            i = best_pos + len(best_trigger)
-
-        cleaned = "".join(out_parts)
-        # 行级噪音前缀过滤
-        if cleaned and any(p in cleaned for p in _NOISE_LINE_PREFIXES):
-            lines = cleaned.split('\n')
-            kept = [ln for ln in lines if not any(p in ln for p in _NOISE_LINE_PREFIXES)]
-            cleaned = '\n'.join(kept)
-        return cleaned
-
-    def flush(self) -> str:
-        """流结束时调用，返回 pending 中残留的安全内容。"""
-        if self.in_block:
-            # 噪音块未闭合，全部丢弃
-            self.pending = ""
-            self.in_block = False
-            return ""
-        out = self.pending
-        self.pending = ""
-        return out
-
-
 def _attachment_file_ref(att) -> str:
     if isinstance(att, str):
         return att.strip()
@@ -421,19 +282,6 @@ def prepare_image_context_attachment(attachment) -> str:
     except (OSError, ValueError, Image.DecompressionBombError) as exc:
         print(f'[image_context] 图片压缩失败（{type(exc).__name__}）')
         return original_url
-
-
-def _ensure_gemini_accessible(fpath: Path) -> Path:
-    """如果文件在 Connor-Codex/uploads/ 下（Gemini CLI 无权访问），
-    则复制一份到 data/uploads/ 并返回新路径；否则原样返回。"""
-    try:
-        fpath.resolve().relative_to(CODEX_UPLOADS_DIR.resolve())
-    except ValueError:
-        return fpath  # 不在 CR 目录下，无需处理
-    dest = UPLOADS_DIR / fpath.name
-    if not dest.exists():
-        shutil.copy2(fpath, dest)
-    return dest
 
 
 # ── 多模态消息构建 ────────────────────────────────
@@ -911,33 +759,6 @@ async def call_custom_openai(messages: list, cfg: dict, meta: dict | None = None
             meta["provider_timeout"] = request_timeout
         raise
 
-# ── Gemini CLI ────────────────────────────────────
-def _find_gemini_script() -> str | None:
-    """定位全局安装的 gemini CLI 脚本路径"""
-    # 方式1: npm root -g
-    try:
-        npm_root = subprocess.check_output(
-            ["npm", "root", "-g"], encoding="utf-8", stderr=subprocess.DEVNULL,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        ).strip()
-        script = Path(npm_root) / "@google" / "gemini-cli" / "bundle" / "gemini.js"
-        if script.exists():
-            return str(script)
-    except Exception:
-        pass
-    # 方式2: 从 gemini.cmd 位置推导
-    try:
-        gemini_cmd = shutil.which("gemini")
-        if gemini_cmd:
-            prefix = Path(gemini_cmd).parent
-            script = prefix / "node_modules" / "@google" / "gemini-cli" / "bundle" / "gemini.js"
-            if script.exists():
-                return str(script)
-    except Exception:
-        pass
-    return None
-
-_GEMINI_SCRIPT: str | None = _find_gemini_script()
 
 def _find_antigravity_binary() -> str | None:
     return antigravity_cli.find_binary()
@@ -957,7 +778,6 @@ def _strip_replacement_chars(text: str) -> str:
 def _build_cli_prompt(
     messages: list,
     *,
-    copy_cr_uploads: bool = False,
     include_image_refs: bool = True,
     include_audio_refs: bool = True,
 ) -> str:
@@ -1047,9 +867,7 @@ def _build_cli_prompt(
                 fpath = _resolve_attachment_path(att)
                 if not fpath:
                     continue
-                if copy_cr_uploads:
-                    fpath = _ensure_gemini_accessible(fpath)
-                if fpath and fpath.exists():
+                if fpath.exists():
                     mime = mimetypes.guess_type(str(fpath))[0] or ""
                     if mime.startswith("image/"):
                         att_image_paths.append(str(fpath.resolve()))
@@ -1134,194 +952,6 @@ def _collect_cli_media_paths(messages: list, mime_prefix: str) -> tuple[str, ...
             resolved = str(fpath.resolve())
             found[os.path.normcase(resolved)] = resolved
     return tuple(found.values())
-
-
-async def _spawn_cli_process(cmd: list[str], prompt: str, env: dict | None = None):
-    proc = await asyncio.create_subprocess_exec(
-        *cmd,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        stdin=asyncio.subprocess.PIPE,
-        env=env,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        limit=8 * 1024 * 1024,
-    )
-    own_process(proc)
-    proc.stdin.write(prompt.encode("utf-8"))
-    await proc.stdin.drain()
-    proc.stdin.close()
-    await proc.stdin.wait_closed()
-    return proc
-
-# Gemini CLI tool_name → 中文状态标签映射
-_CLI_TOOL_LABELS = {
-    "google_web_search": "🔍 联网搜索",
-    "web_search":        "🔍 联网搜索",
-    "web_fetch":         "🌐 抓取网页",
-    "read_file":         "📄 读取文件",
-    "read_many_files":   "📄 批量读取文件",
-    "write_file":        "📝 写入文件",
-    "edit_file":         "✏️ 编辑文件",
-    "list_directory":    "📂 列出目录",
-    "grep":              "🔎 搜索文本",
-    "glob":              "🔎 搜索文件",
-    "run_shell_command": "⚙️ 执行命令",
-    "shell":             "⚙️ 执行命令",
-}
-
-@logged_ai_call("gemini_cli")
-async def call_gemini_cli(messages: list, model: str, meta: dict | None = None,
-                          temperature: float | None = None, max_tokens: int | None = None):
-    """通过 gemini CLI 子进程流式获取响应（stream-json 模式，支持 token 统计）"""
-    prompt = _build_cli_prompt(messages, copy_cr_uploads=True)
-
-    # 构建命令
-    node = shutil.which("node") or "node"
-    if _GEMINI_SCRIPT:
-        cmd = [node, _GEMINI_SCRIPT]
-    else:
-        gemini_bin = shutil.which("gemini")
-        if not gemini_bin:
-            yield "[GeminiCLI错误] 未找到 gemini CLI，请先运行 npm install -g @google/gemini-cli"
-            return
-        cmd = [gemini_bin]
-
-    if model:
-        cmd.extend(["-m", model])
-    # --skip-trust 跳过目录信任检查；-p " " 触发非交互模式，实际 prompt 通过 stdin 传入
-    # -o stream-json 启用 JSONL 流模式，每行一个 JSON 事件：
-    #   init / message(user) / tool_use / tool_result / message(assistant,delta) / result(stats)
-    # 好处：结构化解析只提取 assistant 正文，tool_use/tool_result 转为状态事件，
-    # 不再需要 GeminiCliNoiseFilter 噪音过滤；result 事件自带 token 统计。
-    # --approval-mode yolo 允许 CLI 自动执行文件读写和工具调用（如下载图片存盘），
-    # plan 模式下非交互模式 write_file 等工具默认被拒绝。
-    # 通过前端「允许调用工具」开关控制。
-    approval = "yolo" if SETTINGS.get("gemini_cli_tools_enabled", False) else "plan"
-    cmd.extend(["--skip-trust", "--approval-mode", approval, "-o", "stream-json", "-p", " "])
-
-    try:
-        await record_cli_prompt(prompt)
-        proc = await _spawn_cli_process(cmd, prompt)
-
-        # 调试日志
-        debug_log = None
-        if os.environ.get("GEMINI_CLI_DEBUG") == "1":
-            from datetime import datetime
-            log_dir = DATA_DIR / "cli_debug"
-            log_dir.mkdir(parents=True, exist_ok=True)
-            ts = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-            debug_log = log_dir / f"gemini_{ts}.log"
-            with open(debug_log, "w", encoding="utf-8") as f:
-                f.write("=== PROMPT ===\n")
-                f.write(prompt)
-                f.write("\n\n=== RAW JSONL ===\n")
-
-        # stream-json 模式：按块读取后再切 JSONL。
-        # 不能直接 `async for line in proc.stdout`，否则超长 JSON 行会触发
-        # asyncio StreamReader 的行缓冲上限，报：
-        # `Separator is not found, and chunk exceed the limit`
-        line_buf = ""
-        while True:
-            chunk = await proc.stdout.read(64 * 1024)
-            if not chunk:
-                break
-            text = chunk.decode("utf-8", errors="replace")
-            if not text:
-                continue
-            if debug_log:
-                with open(debug_log, "a", encoding="utf-8") as f:
-                    f.write(text)
-            line_buf += text
-            while "\n" in line_buf:
-                line, line_buf = line_buf.split("\n", 1)
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    event = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-
-                etype = event.get("type", "")
-
-                if etype == "message":
-                    # 只提取 assistant 的增量文本 (delta=true)
-                    if event.get("role") == "assistant" and event.get("delta"):
-                        content = event.get("content", "")
-                        if content:
-                            yield content
-
-                elif etype == "tool_use":
-                    tool_name = event.get("tool_name", "")
-                    params = event.get("parameters", {})
-                    label = _CLI_TOOL_LABELS.get(tool_name, f"🔧 {tool_name}")
-                    # 构造简洁的状态描述
-                    detail = ""
-                    if "query" in params:
-                        detail = f"：{params['query'][:60]}"
-                    elif "command" in params:
-                        cmd_str = params["command"]
-                        detail = f"：{cmd_str[:60]}{'…' if len(cmd_str) > 60 else ''}"
-                    elif "path" in params:
-                        detail = f"：{params['path']}"
-                    elif "pattern" in params:
-                        detail = f"：{params['pattern']}"
-                    yield f"{CLI_STATUS_PREFIX}{label}{detail}…"
-
-                elif etype == "tool_result":
-                    status = event.get("status", "")
-                    tool_id = event.get("tool_id", "")
-                    # tool_id 格式如 "google_web_search_1234_0"，提取 tool_name
-                    parts = tool_id.rsplit("_", 2)
-                    tname = "_".join(parts[:-2]) if len(parts) >= 3 else tool_id
-                    label = _CLI_TOOL_LABELS.get(tname, f"🔧 {tname}")
-                    if status == "success":
-                        yield f"{CLI_STATUS_PREFIX}✅ {label} 完成"
-                    else:
-                        yield f"{CLI_STATUS_PREFIX}❌ {label} 失败"
-
-                elif etype == "result":
-                    # 提取 token 统计
-                    stats = event.get("stats", {})
-                    if meta is not None and stats:
-                        meta["prompt_tokens"] = stats.get("input_tokens", 0)
-                        meta["completion_tokens"] = stats.get("output_tokens", 0)
-                        meta["total_tokens"] = stats.get("total_tokens", 0)
-                        meta["raw"] = stats
-
-                elif etype == "error":
-                    err_msg = event.get("message", "") or event.get("error", "")
-                    if err_msg:
-                        yield f"\n[GeminiCLI错误] {err_msg[:500]}"
-        if line_buf.strip():
-            try:
-                event = json.loads(line_buf.strip())
-            except json.JSONDecodeError:
-                event = None
-            if event and event.get("type") == "error":
-                err_msg = event.get("message", "") or event.get("error", "")
-                if err_msg:
-                    yield f"\n[GeminiCLI错误] {err_msg[:500]}"
-
-        if debug_log:
-            with open(debug_log, "a", encoding="utf-8") as f:
-                f.write("\n\n=== END ===\n")
-
-        await proc.wait()
-        if proc.returncode and proc.returncode != 0:
-            stderr_out = await proc.stderr.read()
-            err = stderr_out.decode("utf-8", errors="replace").strip()
-            report_err, report_path = _extract_gemini_cli_report_error(err)
-            if report_err:
-                detail = f"\n完整报告：{report_path}" if report_path else ""
-                yield f"\n[GeminiCLI错误] {report_err[:500]}{detail}"
-            elif err:
-                yield f"\n[GeminiCLI错误 code={proc.returncode}] {err[:500]}"
-
-    except FileNotFoundError:
-        yield "[GeminiCLI错误] 无法启动 gemini CLI 进程"
-    except Exception as e:
-        yield f"[GeminiCLI错误] {e}"
 
 
 # ── Antigravity CLI ───────────────────────────────
@@ -2128,9 +1758,6 @@ async def stream_ai(messages: list, model_key: str, meta: dict | None = None, te
                 yield chunk
         elif cfg["provider"] == "custom_openai":
             async for chunk in call_custom_openai(normalized, cfg, meta, temperature, max_tokens, request_timeout=request_timeout):
-                yield chunk
-        elif cfg["provider"] == "gemini_cli":
-            async for chunk in call_gemini_cli(normalized, cfg["model"], meta, temperature, max_tokens):
                 yield chunk
         elif cfg["provider"] == "antigravity_cli":
             async for chunk in call_antigravity_cli(normalized, cfg["model"], meta, temperature, max_tokens):

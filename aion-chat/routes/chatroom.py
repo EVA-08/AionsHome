@@ -92,7 +92,6 @@ from stream_safety import (
     consume_safe_stream,
 )
 from safe_live_stream import consume_safe_live_stream, KnownCommandStreamFilter
-from expressive_voice_markup import VOICE_SPAN
 from realtime_stream_transport import consume_realtime_transport
 from band_commands import process_band_vibration, with_band_vibration_attachment
 from hug_pillow_commands import process_hug_pillow_commands
@@ -457,7 +456,6 @@ async def _with_link_previews(content: str, attachments: list | None, *, resolve
     return _dedupe_chatroom_attachments(att_list + previews)
 
 TRANSFER_CMD_PATTERN = re.compile(r'\[转账(?:给([^：:]+?))?[：:]\s*(-?\d+(?:\.\d+)?)\s*元\]')
-_STRUCTURED_LINE_RE = re.compile(r"^\s*(```|[-*+]\s+|\d+[.)]\s+|[>|#]|\|)")
 ORPHAN_HOME_ARGS_PATTERN = re.compile(
     r'(?im)^\s*[^\n\[]+\|(?:mode|hvac_mode|temperature|temp|fan_mode|fan|swing_mode|swing)\s*=[^\n\]]*\]?\s*$'
 )
@@ -465,25 +463,6 @@ _AMBIENT_LAST_TRIGGER_BY_ROOM: dict[str, float] = {}
 _AMBIENT_GENERATING_ROOMS: set[str] = set()
 _AMBIENT_LISTENER_TTL = 18.0
 _AMBIENT_ACTIVE_LISTENER: dict = {}
-
-
-def _normalize_cli_bubble_breaks(text: str, model_key: str | None) -> str:
-    """Gemini CLI often returns casual chat paragraphs separated by single LF only."""
-    resolved_model = resolve_model_key(model_key or DEFAULT_MODEL)
-    if (MODELS.get(resolved_model, {}).get("provider") != "gemini_cli"):
-        return text
-
-    normalized = (text or "").replace("\r\n", "\n").replace("\r", "\n")
-    if not normalized.strip() or VOICE_SPAN.search(normalized):
-        return text
-
-    lines = [line.strip() for line in normalized.split("\n") if line.strip()]
-    if len(lines) < 2:
-        return text
-    if any(_STRUCTURED_LINE_RE.match(line) for line in lines):
-        return text
-
-    return "\n\n".join(lines)
 
 
 def _visible_chatroom_text(text: str) -> str:
@@ -1564,7 +1543,7 @@ async def _chatroom_cam_check(
         sender=sender,
         ai_msg_id=reply_msg_id,
     )
-    full_text = _normalize_cli_bubble_breaks(_visible_chatroom_text(full_text), model_key)
+    full_text = _visible_chatroom_text(full_text)
     saved_model_key = _resolve_connor_model(model_key) if sender == "connor" else model_key
     await _save_msg(room_id, sender, full_text, msg_id=reply_msg_id, auto_tts=tts_from_model, model_key=saved_model_key)
     print(f"[CHATROOM_CAM_CHECK] {sender} 查看监控完成, room={room_id}")
@@ -1635,7 +1614,7 @@ async def _chatroom_activity_check(room_id: str, sender: str, model_key: str, n:
         sender=sender,
         ai_msg_id=reply_msg_id,
     )
-    full_text = _normalize_cli_bubble_breaks(_visible_chatroom_text(full_text), model_key)
+    full_text = _visible_chatroom_text(full_text)
     saved_model_key = _resolve_connor_model(model_key) if sender == "connor" else model_key
     await _save_msg(room_id, sender, full_text, msg_id=reply_msg_id, auto_tts=tts_from_model, model_key=saved_model_key)
     print(f"[CHATROOM_ACTIVITY] {sender} 查看动态完成, room={room_id}, n={n}")
@@ -1754,7 +1733,7 @@ async def _chatroom_poi_check(room_id: str, sender: str, model_key: str, categor
         sender=sender,
         ai_msg_id=reply_msg_id,
     )
-    full_text = _normalize_cli_bubble_breaks(_visible_chatroom_text(full_text), model_key)
+    full_text = _visible_chatroom_text(full_text)
     saved_model_key = _resolve_connor_model(model_key) if sender == "connor" else model_key
     await _save_msg(room_id, sender, full_text, msg_id=reply_msg_id, auto_tts=tts_from_model, model_key=saved_model_key)
     searched_cats = "、".join(c.strip() for c in categories)
@@ -1843,7 +1822,7 @@ async def _chatroom_web_search(room_id: str, sender: str, model_key: str, payloa
         sender=sender,
         ai_msg_id=reply_msg_id,
     )
-    full_text = _normalize_cli_bubble_breaks(_visible_chatroom_text(clean_web_command_text(full_text)), model_key)
+    full_text = _visible_chatroom_text(clean_web_command_text(full_text))
     if not full_text.strip():
         return
     saved_model_key = _resolve_connor_model(model_key) if sender == "connor" else model_key
@@ -1948,9 +1927,7 @@ async def _chatroom_memory_search(room_id: str, sender: str, model_key: str, pay
         sender=actor,
         ai_msg_id=reply_msg_id,
     )
-    full_text = _normalize_cli_bubble_breaks(
-        _visible_chatroom_text(full_text), model_key
-    )
+    full_text = _visible_chatroom_text(full_text)
     if actor == "connor":
         full_text = _rewrite_connor_paths(full_text)
     if not full_text.strip():
@@ -4261,7 +4238,6 @@ async def _generate_connor_reply(room_id, room, msgs, _q, context_limit, *, conn
         triggered = {}
 
     clean_text, kitchen_atts = await finish_kitchen_reply(clean_text, actor='connor', state=kitchen_state)
-    clean_text = _normalize_cli_bubble_breaks(clean_text, connor_model_key)
 
     if triggered.get("memory_search") and not clean_text:
         await _q.put({"type": "connor_done", "message": None})
@@ -4545,7 +4521,6 @@ async def _reply_aion(room_id, msgs, context_limit, query_text, model_key, _q, *
         triggered = {}
 
     clean_text, kitchen_atts = await finish_kitchen_reply(clean_text, actor='aion', state=kitchen_state)
-    clean_text = _normalize_cli_bubble_breaks(clean_text, model_key)
 
     if triggered.get("memory_search") and not clean_text:
         await _q.put({"type": "aion_done", "message": None})
@@ -4751,7 +4726,6 @@ async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_
         triggered = {}
 
     clean_text, kitchen_atts = await finish_kitchen_reply(clean_text, actor='connor', state=kitchen_state)
-    clean_text = _normalize_cli_bubble_breaks(clean_text, connor_model_key)
 
     if triggered.get("memory_search") and not clean_text:
         await _q.put({"type": "connor_done", "message": None})

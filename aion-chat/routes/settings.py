@@ -626,19 +626,6 @@ async def create_wechat_bridge_binding(body: WeChatBridgeBindingCreate):
         "instruction": f"Send this in WeChat: bind {pending['code']}",
     }
 
-@router.get("/api/settings/gemini-cli-tools")
-async def get_gemini_cli_tools_setting():
-    return {"gemini_cli_tools_enabled": SETTINGS.get("gemini_cli_tools_enabled", False)}
-
-class GeminiCliToolsToggle(BaseModel):
-    enabled: bool
-
-@router.put("/api/settings/gemini-cli-tools")
-async def update_gemini_cli_tools_setting(body: GeminiCliToolsToggle):
-    SETTINGS["gemini_cli_tools_enabled"] = body.enabled
-    save_settings(SETTINGS)
-    return {"ok": True, "gemini_cli_tools_enabled": body.enabled}
-
 # ── 桌宠开关 ──────────────────────────────────────
 @router.get("/api/settings/pet")
 async def get_pet_setting():

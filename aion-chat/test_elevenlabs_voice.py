@@ -121,9 +121,6 @@ class ElevenLabsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(clips[0]['synthesis_text'], script)
         self.assertEqual(clips[0]['text'], script.split(']\n')[1])
         self.assertEqual(clips[0]['source_command'], command)
-        from routes.chatroom import _normalize_cli_bubble_breaks
-        with patch('routes.chatroom.resolve_model_key', return_value='fixture'), patch.dict('routes.chatroom.MODELS', {'fixture': {'provider': 'gemini_cli'}}):
-            self.assertEqual(_normalize_cli_bubble_breaks(command, 'fixture'), command)
         for bad in (script + '呀', '[quiet', '[softly]'):
             clean, clips = voice.extract('前[语音]' + bad + '【/语音】后')
             self.assertEqual(clean, '前后')

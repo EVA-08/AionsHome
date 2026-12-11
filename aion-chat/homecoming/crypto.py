@@ -100,7 +100,6 @@ def build_portable_routes(
         provider = str(config.get("provider") or "").strip().lower()
         if not provider or provider.endswith("_cli") or provider in {
             "codex_cli",
-            "gemini_cli",
             "antigravity_cli",
             "local",
         }:

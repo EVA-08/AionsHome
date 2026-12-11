@@ -1,27 +1,16 @@
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
-
-import pytest
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import ai_providers
 import config
 from routes import date_theater as date_theater_routes
 from routes import settings
-
-
-async def fake_siliconflow(*args, **kwargs):
-    yield "safe-model"
-
-
-async def fake_gemini_cli(*args, **kwargs):
-    yield "deprecated-cli"
 
 
 class DeprecatedCliModelTests(unittest.IsolatedAsyncioTestCase):
@@ -82,22 +71,6 @@ class DeprecatedCliModelTests(unittest.IsolatedAsyncioTestCase):
             resolved = date_theater_routes._resolve_model("", {"model_locked": True, "model": "CLI-3.1pro"})
 
         self.assertEqual(resolved, "Visible")
-
-    @pytest.mark.requires_cli  # Gemini CLI route unavailable; P1 deletion target
-    async def test_stream_ai_falls_back_instead_of_calling_gemini_cli(self):
-        with (
-            patch("ai_providers.call_siliconflow", new=fake_siliconflow),
-            patch("ai_providers.call_gemini_cli", new=fake_gemini_cli),
-        ):
-            chunks = [
-                chunk
-                async for chunk in ai_providers.stream_ai(
-                    [{"role": "user", "content": "hello"}],
-                    "CLI-3.1pro",
-                )
-            ]
-
-        self.assertEqual(chunks, ["safe-model"])
 
 
 class ModelResolutionTests(unittest.TestCase):
