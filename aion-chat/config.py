@@ -2,7 +2,7 @@
 全局配置：路径、常量、settings / worldbook / chat_status 读写
 """
 
-import atexit, json, os, re, shutil, sys, tempfile, time
+import atexit, copy, json, os, re, shutil, sys, tempfile, time
 from pathlib import Path
 
 import config_store
@@ -253,6 +253,36 @@ def config_snapshot() -> dict:
 def config_snapshot_flat() -> dict:
     """Effective non-secret config expressed as flat settings-page keys."""
     return config_store.effective_flat_config(config_snapshot())
+
+
+def get_integration(section: str) -> dict:
+    """Return the effective non-secret config for one integration (#43).
+
+    The result is a deep copy, so callers cannot mutate the live snapshot.
+    Unknown sections raise :class:`ConfigValidationError`.
+    """
+    if section not in config_store.INTEGRATION_SECTIONS:
+        raise ConfigValidationError(f"integrations.{section}: 未知集成")
+    integrations = config_snapshot().get("integrations") or {}
+    value = integrations.get(section)
+    if not isinstance(value, dict):
+        return {}
+    return copy.deepcopy(value)
+
+
+def update_integration(section: str, updates: dict) -> dict:
+    """Validate and persist nested non-secret changes for one integration.
+
+    One atomic write of ``config.json`` + ``secrets.json``; secrets already on
+    disk are preserved. Returns the updated effective section. Business
+    modules must call this facade, never ``config_store`` directly.
+    """
+    global _STORE_STATE
+    _STORE_STATE = config_store.update_integration(
+        DATA_DIR, section, updates, environ=os.environ
+    )
+    SETTINGS.update(_STORE_STATE.to_flat_settings())
+    return get_integration(section)
 
 
 def secrets_configured() -> dict[str, bool]:
