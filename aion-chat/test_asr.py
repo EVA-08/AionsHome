@@ -87,14 +87,27 @@ class AsrTests(unittest.IsolatedAsyncioTestCase):
         from routes import voice as routes
         import numpy as np
         import voice
+        # (endpoint, default filename, default mime, endpoint timeout or None when the transcriber default applies)
+        cases = (
+            (routes.remote_asr, 'audio.wav', 'audio/wav', 15),
+            (routes.transcribe_voice_message, 'voice.webm', 'audio/webm', None),
+        )
         with patch.object(routes, 'transcribe_audio', new_callable=AsyncMock, return_value='你好') as recognize:
-            for endpoint in (routes.remote_asr, routes.transcribe_voice_message):
-                result = await endpoint(UploadFile(filename='fixture.wav', file=io.BytesIO(wav_audio())))
+            for endpoint, default_name, default_mime, timeout in cases:
+                result = await endpoint(UploadFile(filename=None, file=io.BytesIO(wav_audio())))
                 self.assertEqual(result, {'text': '你好'})
-                self.assertEqual(recognize.call_args.args[0], wav_audio())
+                self.assertEqual(recognize.call_args.args, (wav_audio(), default_name, default_mime))
+                if timeout is None:
+                    self.assertNotIn('timeout', recognize.call_args.kwargs)
+                else:
+                    self.assertEqual(recognize.call_args.kwargs, {'timeout': timeout})
+                upload = UploadFile(filename='fixture.wav', file=io.BytesIO(wav_audio()), headers={'content-type': 'audio/x-fixture'})
+                self.assertEqual(await endpoint(upload), {'text': '你好'})
+                self.assertEqual(recognize.call_args.args[1:], ('fixture.wav', 'audio/x-fixture'))
             recognize.side_effect = RuntimeError('fixture error')
-            result = await routes.remote_asr(UploadFile(filename='fixture.wav', file=io.BytesIO(wav_audio())))
-            self.assertEqual(result['error'], 'fixture error')
+            for endpoint, *_ in cases:
+                result = await endpoint(UploadFile(filename='fixture.wav', file=io.BytesIO(wav_audio())))
+                self.assertEqual(result, {'text': '', 'error': 'fixture error'})
         with patch.object(voice, 'transcribe_audio', new_callable=AsyncMock, return_value='你好') as recognize:
             result = await asyncio.to_thread(voice.voice._asr, np.zeros(1600, dtype=np.int16))
             self.assertEqual(result, '你好')
