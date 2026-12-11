@@ -156,3 +156,26 @@ def test_module_level_data_paths_follow_the_temp_root(module_name, attribute):
 
     assert path.is_relative_to(Path(config.DATA_DIR).resolve())
     assert not path.is_relative_to(LIVE_DATA_DIR)
+
+
+def test_seeded_settings_fixture_writes_into_the_isolated_root(
+    seeded_settings, isolated_data_dir
+):
+    written = json.loads(
+        (Path(isolated_data_dir) / "settings.json").read_text(encoding="utf-8")
+    )
+
+    assert written == seeded_settings
+    assert config.SETTINGS["gemini_key"] == seeded_settings["gemini_key"]
+    assert config.get_key("gemini") == seeded_settings["gemini_key"]
+
+
+def test_app_client_fixture_serves_requests_on_the_isolated_database(
+    app_client, isolated_data_dir
+):
+    assert (Path(isolated_data_dir) / "chat.db").is_file()
+
+    response = app_client.get("/api/settings")
+
+    assert response.status_code == 200
+    assert isinstance(response.json(), dict)

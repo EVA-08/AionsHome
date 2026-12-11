@@ -100,3 +100,38 @@ def isolated_data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "data"
     _rebind_data_paths(root, monkeypatch)
     return root
+
+
+@pytest.fixture
+def seeded_settings(isolated_data_dir: Path) -> dict:
+    """Write and expose an empty-ish settings seed for the per-test data root."""
+    import config
+
+    values = {"gemini_key": "isolation-gemini-key-1234"}
+    config.save_settings(values)
+    config.SETTINGS.clear()
+    config.SETTINGS.update(values)
+    return values
+
+
+@pytest.fixture
+def app_client(isolated_data_dir: Path):
+    """A TestClient for the real app with the schema initialized in the temp DB.
+
+    The client is *not* used as a context manager, so the application lifespan
+    (cameras, schedules, QQ, background workers) does not run.
+    """
+    import asyncio
+
+    import database
+    from fastapi.testclient import TestClient
+
+    asyncio.run(database.init_db())
+
+    from main import app
+
+    client = TestClient(app)
+    try:
+        yield client
+    finally:
+        client.close()
