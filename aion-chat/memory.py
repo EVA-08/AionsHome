@@ -3,12 +3,13 @@
 """
 
 from reply_timing import timed
-import base64, json, time, struct, math, asyncio, re
+import base64, hashlib, json, time, struct, math, asyncio, re
 from datetime import datetime, timedelta
 
 import aiosqlite, httpx
 
-from config import get_embedding_config, load_worldbook, load_digest_anchor, save_digest_anchor, DEFAULT_MODEL, openai_compatible_url
+from config import get_embedding_config, load_worldbook, load_digest_anchor, save_digest_anchor, DEFAULT_MODEL
+from providers import EmbeddingRequest, build_registry
 from database import get_db
 from model_json import extract_json_object
 from ws import manager
@@ -209,58 +210,93 @@ def cosine_similarity(a: list[float], b: list[float]) -> float:
 
 
 _embedding_client: httpx.AsyncClient | None = None
+_EMBEDDING_REGISTRY = None
+_EMBEDDING_REGISTRY_GENERATION: str | None = None
 
 
 def _get_embedding_client() -> httpx.AsyncClient:
     global _embedding_client
     if _embedding_client is None or _embedding_client.is_closed:
-        # 在应用事件循环内按需创建；认证和模型仍逐次从配置读取。
+        # 在应用事件循环内按需创建。配置变更时由 _embedding_runtime 轮换适配器，
+        # 共享客户端本身保留以复用连接，直到 close_embedding_client()。
         _embedding_client = httpx.AsyncClient(
             timeout=30, limits=httpx.Limits(keepalive_expiry=60),
         )
     return _embedding_client
 
 
+def _embedding_generation(ecfg: dict) -> str:
+    """Fingerprint the effective embedding config (including credentials).
+
+    A changed base URL/key/model must select a fresh adapter on the next call
+    so no stale Authorization header can survive a settings save.
+    """
+    return hashlib.sha256(
+        json.dumps(ecfg, sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()
+
+
+def _embedding_runtime(ecfg: dict):
+    """Build/cache the embedding registry for the current config generation.
+
+    The shared HTTP client is owned here (one per event loop); only the
+    adapter is rotated when the generation changes.
+    """
+    global _EMBEDDING_REGISTRY, _EMBEDDING_REGISTRY_GENERATION
+    generation = _embedding_generation(ecfg)
+    if _EMBEDDING_REGISTRY is None or _EMBEDDING_REGISTRY_GENERATION != generation:
+        _EMBEDDING_REGISTRY = build_registry(
+            {
+                "embedding": {
+                    key: value for key, value in ecfg.items() if key != "api_key"
+                }
+            },
+            lambda name: (
+                ecfg.get("api_key", "")
+                if name in ("embedding_api_key", "gemini_key", "gemini_free_key")
+                else ""
+            ),
+            embedding=dict(ecfg),
+            embedding_client=_get_embedding_client(),
+            generation=generation,
+        )
+        _EMBEDDING_REGISTRY_GENERATION = generation
+    return _EMBEDDING_REGISTRY
+
+
 async def close_embedding_client() -> None:
-    global _embedding_client
+    global _embedding_client, _EMBEDDING_REGISTRY, _EMBEDDING_REGISTRY_GENERATION
     client, _embedding_client = _embedding_client, None
+    _EMBEDDING_REGISTRY = None
+    _EMBEDDING_REGISTRY_GENERATION = None
     if client is not None:
         await client.aclose()
 
 
 @timed("embedding")
 async def get_embedding(text: str, *, timeout: float | None = None) -> list[float] | None:
-    """聊天召回可指定总等待上限；后台写入沿用客户端的 30 秒超时。"""
+    """聊天召回可指定总等待上限；后台写入沿用客户端的 30 秒超时。
+
+    Thin delegate through the Provider Registry.  The legacy surface is kept:
+    missing key, non-200, upstream failures and timeouts all return ``None``;
+    cancellation still propagates.
+    """
     ecfg = get_embedding_config()
     if not ecfg["api_key"]:
         return None
-    if ecfg["use_openai"]:
-        # OpenAI 兼容格式（硅基流动等）
-        url = openai_compatible_url(ecfg["base_url"], "/embeddings")
-        headers = {"Authorization": f"Bearer {ecfg['api_key']}", "Content-Type": "application/json"}
-        body = {"model": ecfg["model"], "input": text}
-        try:
-            async with asyncio.timeout(timeout):
-                resp = await _get_embedding_client().post(url, json=body, headers=headers)
-            if resp.status_code != 200:
-                print(f"[Embedding] OpenAI 兼容调用失败 {resp.status_code}: {resp.text[:300]}")
-                return None
-            return resp.json()["data"][0]["embedding"]
-        except Exception as e:
-            print(f"[Embedding] 调用异常: {type(e).__name__}: {e}")
-            return None
-    else:
-        # Gemini 原生格式
-        model = ecfg["model"]
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:embedContent?key={ecfg['api_key']}"
-        body = {"content": {"parts": [{"text": text}]}}
-        try:
-            async with asyncio.timeout(timeout):
-                resp = await _get_embedding_client().post(url, json=body)
-            resp.raise_for_status()
-            return resp.json()["embedding"]["values"]
-        except Exception:
-            return None
+    try:
+        result = await _embedding_runtime(ecfg).embedding().embed(
+            EmbeddingRequest(
+                texts=(text,),
+                model=ecfg.get("model", ""),
+                timeout=timeout,
+            )
+        )
+    except Exception:
+        return None
+    if not result.vectors:
+        return None
+    return list(result.vectors[0])
 
 
 # ── 关键词匹配辅助 ──────────────────────

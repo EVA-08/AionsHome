@@ -7,6 +7,9 @@ modules, which pass a read-only snapshot and a ``get_secret`` callable into
 """
 
 from .catalog import BUILTIN_GEMINI_MODELS, ModelCatalog, ModelInfo
+from .asr.dashscope import DashScopeAsrProvider
+from .asr.openai import OpenAIAsrProvider
+from .asr.types import AsrProvider, AsrRequest, AsrResult
 from .chat.acp import AcpChatProvider, normalize_acp_usage
 from .chat.codex import CodexChatProvider, normalize_codex_usage
 from .chat.contracts import (
@@ -36,6 +39,9 @@ from .cli import (
     CliTransportError,
     default_cli_stream_factory,
 )
+from .embedding.gemini import GeminiEmbeddingProvider
+from .embedding.openai import OpenAIEmbeddingProvider
+from .embedding.types import EmbeddingProvider, EmbeddingRequest, EmbeddingResult
 from .errors import (
     AuthError,
     BadRequestError,
@@ -49,9 +55,28 @@ from .errors import (
     redact,
 )
 from .http import HttpJsonClient, normalize_url, sse_data
+from .image.contracts import (
+    ImageCapabilities,
+    ImageProvider,
+    ImageReference,
+    ImageRequest,
+    ImageResult,
+    ProgressCallback,
+)
+from .image.gemini import DEFAULT_IMAGE_MODEL, GeminiImageProvider
+from .image.openai_api import (
+    GIF_MODELS,
+    OpenAIImageProvider,
+    openai_preset_capabilities,
+    will_stream_official,
+)
 from .registry import (
+    BoundAsrProvider,
     BoundChatProvider,
+    BoundEmbeddingProvider,
+    BoundImageProvider,
     BoundSearchProvider,
+    BoundTtsProvider,
     ProviderRegistry,
     RegistryStatus,
     SentinelRoute,
@@ -66,12 +91,30 @@ from .search import (
     TAVILY_SEARCH_URL,
     TavilySearchProvider,
 )
+from .tts.contracts import (
+    SILICONFLOW_PROVIDER,
+    TTS_PREFIXES,
+    TtsAudio,
+    TtsProvider,
+    TtsRequest,
+    is_valid_edge_voice,
+    split_voice,
+)
+from .tts.edge import EdgeTtsProvider
+from .tts.elevenlabs import ElevenLabsTtsProvider
+from .tts.minimax import MinimaxTtsProvider
+from .tts.siliconflow import SiliconFlowTtsProvider
 from .usage import CollectingUsageSink, NullUsageSink, UsageRecord, UsageSink
 
 __all__ = [
     "BUILTIN_GEMINI_MODELS",
     "ModelCatalog",
     "ModelInfo",
+    "AsrProvider",
+    "AsrRequest",
+    "AsrResult",
+    "DashScopeAsrProvider",
+    "OpenAIAsrProvider",
     "ActivityChunk",
     "ChatChunk",
     "ChatMessage",
@@ -100,6 +143,11 @@ __all__ = [
     "CliTransport",
     "CliTransportError",
     "default_cli_stream_factory",
+    "EmbeddingProvider",
+    "EmbeddingRequest",
+    "EmbeddingResult",
+    "GeminiEmbeddingProvider",
+    "OpenAIEmbeddingProvider",
     "AuthError",
     "BadRequestError",
     "CancelledError",
@@ -113,12 +161,39 @@ __all__ = [
     "HttpJsonClient",
     "normalize_url",
     "sse_data",
+    "ImageCapabilities",
+    "ImageProvider",
+    "ImageReference",
+    "ImageRequest",
+    "ImageResult",
+    "ProgressCallback",
+    "DEFAULT_IMAGE_MODEL",
+    "GeminiImageProvider",
+    "GIF_MODELS",
+    "OpenAIImageProvider",
+    "openai_preset_capabilities",
+    "will_stream_official",
     "BoundChatProvider",
+    "BoundAsrProvider",
+    "BoundEmbeddingProvider",
+    "BoundImageProvider",
     "BoundSearchProvider",
+    "BoundTtsProvider",
     "ProviderRegistry",
     "RegistryStatus",
     "SentinelRoute",
     "build_registry",
+    "SILICONFLOW_PROVIDER",
+    "TTS_PREFIXES",
+    "TtsAudio",
+    "TtsProvider",
+    "TtsRequest",
+    "is_valid_edge_voice",
+    "split_voice",
+    "EdgeTtsProvider",
+    "ElevenLabsTtsProvider",
+    "MinimaxTtsProvider",
+    "SiliconFlowTtsProvider",
     "SearchProvider",
     "SearchItem",
     "SearchResult",

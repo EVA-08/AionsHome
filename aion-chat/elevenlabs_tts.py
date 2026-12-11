@@ -6,10 +6,21 @@ import urllib.request
 import httpx
 
 from config import SETTINGS, get_integration, get_key
+from providers import build_registry
+from providers.errors import (
+    CancelledError as ProviderCancelledError,
+    ProviderError,
+    TimeoutError as ProviderTimeoutError,
+)
+from providers.tts.contracts import TtsRequest
 
 VOICE_PREFIX = "elevenlabs:"
 MODELS = {"eleven_v4", "eleven_v3"}
 API = "https://api.elevenlabs.io"
+
+# Test seam: an ``httpx.AsyncBaseTransport`` (e.g. ``MockTransport``) used by
+# the registry-backed synthesis path. ``None`` means the real transport.
+_ELEVENLABS_HTTP_TRANSPORT = None
 
 
 def _provider_enabled() -> bool:
@@ -30,7 +41,24 @@ def voice_for(sender):
     return str(SETTINGS.get(f"elevenlabs_{sender}_voice_id") or "").strip()
 
 
+def _synthesis_registry(key: str, model: str):
+    snapshot = {"integrations": {"elevenlabs": {"enabled": True, "model": model}}}
+    transports = {"proxy": urllib.request.getproxies().get("https")}
+    if _ELEVENLABS_HTTP_TRANSPORT is not None:
+        transports["http"] = _ELEVENLABS_HTTP_TRANSPORT
+    return build_registry(
+        snapshot,
+        lambda name: key if name == "elevenlabs_tts_key" else "",
+        transports=transports,
+    )
+
+
 async def request_audio(text: str, voice_id: str) -> bytes:
+    """Legacy entry; synthesis itself delegates to the shared Tts contract.
+
+    The legacy pre-checks stay here so ``ValueError``/``RuntimeError`` text is
+    unchanged for existing callers (notably expressive voice).
+    """
     if not _provider_enabled():
         raise ValueError("ElevenLabs 语音集成未开启")
     key = get_key("elevenlabs")
@@ -39,22 +67,29 @@ async def request_audio(text: str, voice_id: str) -> bytes:
     model = SETTINGS.get("elevenlabs_tts_model") or "eleven_v4"
     if model not in MODELS:
         raise ValueError("ElevenLabs 模型无效")
+    provider = _synthesis_registry(key, model).tts(VOICE_PREFIX + voice_id)
     try:
-        async with client() as conn:
-            response = await conn.post(
-                f"{API}/v1/text-to-speech/{voice_id}",
-                params={"output_format": "mp3_44100_128"},
-                headers={"xi-api-key": key},
-                json={"text": text, "model_id": model},
-            )
-        if response.status_code != 200:
-            raise RuntimeError(f"ElevenLabs HTTP {response.status_code}，请检查 Key、额度和音色权限")
-        if not response.content or not response.headers.get("content-type", "").startswith(("audio/", "application/octet-stream")):
-            raise RuntimeError("ElevenLabs 未返回有效音频")
-        return response.content
-    except httpx.HTTPError:
+        audio = await provider.synthesize(
+            TtsRequest(text=text, voice=voice_id, model=model)
+        )
+        return audio.data
+    except ProviderCancelledError:
+        raise
+    except ProviderTimeoutError:
         # A lost response can still be billed. Never automatically retry.
         raise RuntimeError("ElevenLabs 连接失败或超时，请先检查官方用量再重试") from None
+    except ProviderError as exc:
+        if exc.status_code:
+            raise RuntimeError(
+                f"ElevenLabs HTTP {exc.status_code}，请检查 Key、额度和音色权限"
+            ) from None
+        if exc.category == "upstream":
+            if "未返回有效音频" in str(exc):
+                raise RuntimeError("ElevenLabs 未返回有效音频") from None
+            raise RuntimeError(
+                "ElevenLabs 连接失败或超时，请先检查官方用量再重试"
+            ) from None
+        raise RuntimeError(str(exc)) from None
 
 
 async def list_voices() -> list[dict]:
