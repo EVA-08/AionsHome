@@ -207,6 +207,61 @@ def test_config_snapshot_exposes_effective_non_secret_config(isolated_data_dir, 
     assert config.config_snapshot()["core"]["temperature"] == 0.42
 
 
+def test_get_and_update_integration_round_trip(isolated_data_dir):
+    import config
+
+    updated = config.update_integration(
+        "location",
+        {"enabled": True, "home": {"lng": 120.1, "lat": 30.2},
+         "thresholds": {"home_threshold": 300}},
+    )
+
+    assert updated["enabled"] is True
+    assert updated["home"] == {"lng": 120.1, "lat": 30.2}
+    assert updated["thresholds"]["home_threshold"] == 300
+    # Unmentioned nested maps stay at their (empty) model defaults.
+    assert updated["quiet_hours"] == {}
+
+    raw = _read(Path(isolated_data_dir) / "config.json")
+    assert raw["integrations"]["location"]["enabled"] is True
+    assert raw["integrations"]["location"]["home"] == {"lng": 120.1, "lat": 30.2}
+
+    # A nested merge keeps the fields not mentioned in this update.
+    config.update_integration("location", {"thresholds": {"movement_threshold": 900}})
+    after = config.get_integration("location")
+    assert after["thresholds"]["home_threshold"] == 300
+    assert after["thresholds"]["movement_threshold"] == 900
+    assert after["home"] == {"lng": 120.1, "lat": 30.2}
+
+
+def test_update_integration_rejects_secrets_and_unknown_sections(isolated_data_dir):
+    import config
+
+    with pytest.raises(config.ConfigValidationError):
+        config.update_integration("location", {"amap_key": "SECRET-0123456789"})
+    with pytest.raises(config.ConfigValidationError):
+        config.update_integration("xhs", {"cookie": "SECRET-0123456789"})
+    with pytest.raises(config.ConfigValidationError):
+        config.update_integration("xhs", {"target_xsec_token": "SECRET-0123456789"})
+    with pytest.raises(config.ConfigValidationError):
+        config.update_integration("not_a_section", {"enabled": True})
+
+    config_path = Path(isolated_data_dir) / "config.json"
+    config_text = config_path.read_text(encoding="utf-8") if config_path.exists() else ""
+    assert "SECRET-0123456789" not in config_text
+
+
+def test_update_integration_preserves_existing_secrets(isolated_data_dir):
+    import config
+
+    config.set_secret("integrations.location.amap_key", "AMAP-0123456789")
+    config.update_integration("location", {"enabled": True})
+
+    assert config.get_secret("integrations.location.amap_key") == "AMAP-0123456789"
+    raw = _read(Path(isolated_data_dir) / "secrets.json")
+    assert raw["secrets"]["integrations.location.amap_key"] == "AMAP-0123456789"
+
+
 def test_secrets_configured_and_secret_sources(isolated_data_dir, monkeypatch):
     import config
 

@@ -3456,11 +3456,11 @@ async def perform_poi_check(conv_id: str, model_key: str, categories: list[str])
     """Core 主动搜索周边 POI：拿最新坐标 → 搜索 → 携带结果自动追加一轮 Core 回复"""
     from location import (
         load_location_config, load_location_status, save_location_status,
-        amap_poi_search, amap_regeo, format_location_for_prompt,
+        amap_poi_search, amap_regeo, format_location_for_prompt, get_amap_key,
     )
 
     cfg = load_location_config()
-    amap_key = cfg.get("amap_key", "")
+    amap_key = get_amap_key()
     if not amap_key:
         return
 
