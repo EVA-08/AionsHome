@@ -279,22 +279,36 @@ class _Plan:
 
 
 # ── settings.json ────────────────────────────────────────────────────────────
+_LEGACY_IMAGE_TRIPLE = (
+    "image_gen_base_url",
+    "image_gen_api_key",
+    "image_gen_model",
+)
+
+
 def _maybe_synthesize_image_preset(plan: _Plan, flat: dict[str, Any]) -> None:
-    """Collapse the legacy image triple into one ``default`` preset."""
+    """Collapse the legacy image triple into one ``default`` preset.
+
+    When presets already exist the triple is not written anywhere: each
+    leftover field is reported as unmapped so operator can drop it manually.
+    """
     existing = flat.get("image_gen_api_presets")
     if isinstance(existing, list) and existing:
+        for key in _LEGACY_IMAGE_TRIPLE:
+            if key in flat:
+                plan.add_unmapped(
+                    SETTINGS_FILENAME,
+                    key,
+                    reason="legacy_image_field_ignored",
+                )
+                flat.pop(key, None)
         return
     base_url = str(flat.get("image_gen_base_url") or "").strip()
     model = str(flat.get("image_gen_model") or "").strip()
     if not base_url or not model:
         return
     api_key = str(flat.get("image_gen_api_key") or "").strip()
-    for key in (
-        "image_gen_base_url",
-        "image_gen_model",
-        "image_gen_api_key",
-        "image_gen_active_preset_id",
-    ):
+    for key in (*_LEGACY_IMAGE_TRIPLE, "image_gen_active_preset_id"):
         flat.pop(key, None)
     plan.set_config(
         ("models", "image_presets"),

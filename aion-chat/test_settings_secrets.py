@@ -154,17 +154,23 @@ def test_get_settings_hides_every_secret_shape(store_settings, app_client):
         "asr_api_key",
         "elevenlabs_tts_key",
         "luckin_mcp_token",
-        "image_gen_api_key",
     ):
         assert field not in body
+
+    # The retired image triple is gone from the flat response entirely.
+    for legacy_field in (
+        "image_gen_base_url",
+        "image_gen_api_key",
+        "image_gen_model",
+        "image_gen_api_key_masked",
+    ):
+        assert legacy_field not in body
 
     assert body["gemini_key_masked"] == expected_mask(TOP_SECRET)
     assert body["siliconflow_key_masked"] == "****"
     assert body["asr_api_key_masked"] == expected_mask(ASR_SECRET)
     assert body["elevenlabs_tts_key_masked"] == expected_mask(ELEVEN_SECRET)
     assert body["luckin_mcp_token_masked"] == expected_mask(LUCKIN_SECRET)
-    # Active preset key is exposed only through the masked top-level field.
-    assert body["image_gen_api_key_masked"] == expected_mask(IMAGE_SECRET)
     # A secret of exactly 8 characters still gets a fixed mask, never itself.
     assert body["tavily_api_key_masked"] == "****"
     assert EIGHT_SECRET not in json.dumps(body, ensure_ascii=False)
@@ -396,7 +402,7 @@ def test_new_image_preset_without_key_is_rejected_without_writing(
     assert _read_bytes(root, "secrets.json") == secrets_before
 
 
-def test_clearing_existing_image_preset_key_is_rejected(store_settings, app_client):
+def test_clearing_existing_image_preset_key_is_allowed(store_settings, app_client):
     import config
 
     response = app_client.put(
@@ -415,8 +421,27 @@ def test_clearing_existing_image_preset_key_is_rejected(store_settings, app_clie
         },
     )
 
-    assert response.status_code == 400
-    assert config.get_secret("image_gen_api_presets.img1.api_key") == IMAGE_SECRET
+    assert response.status_code == 200
+    assert config.get_secret("image_gen_api_presets.img1.api_key") == ""
+
+
+def test_legacy_image_fields_are_rejected_by_put(store_settings, app_client):
+    import config
+
+    root = Path(config.DATA_DIR)
+    config_before = _read_bytes(root, "config.json")
+    secrets_before = _read_bytes(root, "secrets.json")
+
+    for field, value in (
+        ("image_gen_base_url", "https://legacy.invalid/v1"),
+        ("image_gen_api_key", "LEGACY-IMAGE-SECRET-0123456789"),
+        ("image_gen_model", "legacy-model"),
+    ):
+        response = app_client.put("/api/settings", json={field: value})
+        assert response.status_code == 400, field
+
+    assert _read_bytes(root, "config.json") == config_before
+    assert _read_bytes(root, "secrets.json") == secrets_before
 
 
 def test_custom_route_hydrates_absent_key_and_allows_empty_key(
@@ -489,6 +514,25 @@ def test_new_custom_route_without_key_is_rejected(store_settings, app_client):
 
     assert response.status_code == 400
     assert config.get_secret("custom_model_routes.brand-new-route.api_key") == ""
+
+
+def test_stored_files_never_contain_legacy_image_fields(store_settings, app_client):
+    import config
+
+    app_client.put("/api/settings", json={"image_gen_provider": "existing"})
+
+    root = Path(config.DATA_DIR)
+    serialized = (
+        _read_bytes(root, "config.json") + _read_bytes(root, "secrets.json")
+    ).decode("utf-8")
+    for legacy_field in (
+        "image_base_url",
+        "image_gen_base_url",
+        "image_gen_api_key",
+        "image_gen_model",
+    ):
+        assert legacy_field not in serialized
+    assert IMAGE_SECRET in serialized
 
 
 def test_clear_secrets_clears_values_and_rejects_unknown_names(
