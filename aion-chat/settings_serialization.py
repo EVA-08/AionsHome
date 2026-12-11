@@ -41,11 +41,15 @@ NESTED_SECRET_FIELDS: tuple[str, ...] = (
 
 
 def mask_secret(value: Any) -> str:
-    """Return a display mask for a secret; never return a short secret raw."""
+    """Return a display mask for a secret; never return a secret raw.
+
+    ``len == 8`` would otherwise produce ``first4 + "" + last4`` (the original
+    value), so every value of 8 characters or fewer collapses to a fixed mask.
+    """
     text = "" if value is None else str(value)
     if not text:
         return ""
-    if len(text) < 8:
+    if len(text) <= 8:
         return "****"
     return text[:4] + "*" * (len(text) - 8) + text[-4:]
 
