@@ -52,9 +52,25 @@ from .errors import (
     redact,
 )
 from .http import HttpJsonClient, normalize_url, sse_data
+from .image.contracts import (
+    ImageCapabilities,
+    ImageProvider,
+    ImageReference,
+    ImageRequest,
+    ImageResult,
+    ProgressCallback,
+)
+from .image.gemini import DEFAULT_IMAGE_MODEL, GeminiImageProvider
+from .image.openai_api import (
+    GIF_MODELS,
+    OpenAIImageProvider,
+    openai_preset_capabilities,
+    will_stream_official,
+)
 from .registry import (
     BoundAsrProvider,
     BoundChatProvider,
+    BoundImageProvider,
     BoundSearchProvider,
     ProviderRegistry,
     RegistryStatus,
@@ -121,8 +137,21 @@ __all__ = [
     "HttpJsonClient",
     "normalize_url",
     "sse_data",
+    "ImageCapabilities",
+    "ImageProvider",
+    "ImageReference",
+    "ImageRequest",
+    "ImageResult",
+    "ProgressCallback",
+    "DEFAULT_IMAGE_MODEL",
+    "GeminiImageProvider",
+    "GIF_MODELS",
+    "OpenAIImageProvider",
+    "openai_preset_capabilities",
+    "will_stream_official",
     "BoundChatProvider",
     "BoundAsrProvider",
+    "BoundImageProvider",
     "BoundSearchProvider",
     "ProviderRegistry",
     "RegistryStatus",
