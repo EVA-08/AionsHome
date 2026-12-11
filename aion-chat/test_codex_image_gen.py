@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from PIL import Image
 import image_gen
 from codex_app_server import CodexAppServerEvent, stream_codex_app_server
@@ -14,6 +15,7 @@ from test_album import sample_image
 
 
 class CodexImageTests(unittest.IsolatedAsyncioTestCase):
+    @pytest.mark.requires_cli  # needs the bundled Codex CLI (not installed)
     async def test_slow_original_can_win_after_backup_starts(self):
         import codex_image_gen as provider
         backup_started = asyncio.Event()
@@ -43,6 +45,7 @@ class CodexImageTests(unittest.IsolatedAsyncioTestCase):
         self.assertCountEqual(closed, [1, 2])
         save.assert_awaited_once()
 
+    @pytest.mark.requires_cli  # needs the bundled Codex CLI (not installed)
     async def test_cli_receives_small_copies_in_order_and_keeps_original_anchors(self):
         import codex_image_gen as provider
         with tempfile.TemporaryDirectory() as directory:
@@ -71,6 +74,7 @@ class CodexImageTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(originals, [p.read_bytes() for p in paths])
             self.assertFalse(any(p.exists() for p in sent[:2]))
 
+    @pytest.mark.requires_cli  # needs the bundled Codex CLI (not installed)
     async def test_two_photos_run_independently_and_expired_waiter_never_starts(self):
         import codex_image_gen as provider
         both_started, finish = asyncio.Event(), asyncio.Event()
@@ -108,6 +112,7 @@ class CodexImageTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(TimeoutError):
                 await image_gen.generate_chat_image('portrait')
 
+    @pytest.mark.requires_cli  # needs the bundled Codex CLI (not installed)
     async def test_missing_image_keeps_provider_explanation_for_theater(self):
         import codex_image_gen as provider
         attempts = []
@@ -153,6 +158,7 @@ class CodexImageTests(unittest.IsolatedAsyncioTestCase):
         save.assert_awaited_once()
         self.assertEqual(save.call_args.args[0], sample_image())
 
+    @pytest.mark.requires_cli  # needs the bundled Codex CLI (not installed)
     async def test_timeout_closes_stream_without_saving_an_unfinished_image(self):
         import codex_image_gen as provider
         closed = []
@@ -173,6 +179,7 @@ class CodexImageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(closed, [True, True])
         save.assert_not_awaited()
 
+    @pytest.mark.requires_cli  # needs the bundled Codex CLI (not installed)
     async def test_broken_first_connection_uses_backup_without_waiting(self):
         import codex_image_gen as provider
         starts = []
@@ -191,6 +198,7 @@ class CodexImageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(starts), 2)
         save.assert_awaited_once()
 
+    @pytest.mark.requires_cli  # needs the bundled Codex CLI (not installed)
     async def test_selfie_keeps_secondary_anchor_and_missing_photo_fails(self):
         import codex_image_gen as provider
         seen = []
@@ -263,6 +271,7 @@ class CodexImageTests(unittest.IsolatedAsyncioTestCase):
         generate.assert_awaited_once_with('三人同框', False, '', references=references)
         key.assert_not_called()
 
+    @pytest.mark.requires_cli  # needs the bundled Codex CLI (not installed)
     async def test_codex_sends_all_named_photos_and_saves_image(self):
         import codex_image_gen as provider
         captured = {}
