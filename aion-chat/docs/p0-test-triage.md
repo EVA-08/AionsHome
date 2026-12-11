@@ -147,7 +147,14 @@ P0 不为将被删除的代码硬修，以下项目随 P1 删除：
 - **数据隔离**：`aion-chat/conftest.py` 在导入项目模块前把 `AIONSHOME_DATA_DIR` 指向带
   `aionshome-tests-` 前缀的会话临时目录；`isolated_data_dir` 再把所有派生路径逐测试重绑。
   在逆序全量运行前后对 `aion-chat/data/` 下所有文件做 SHA-256 快照，哈希完全一致；
-  `git status --porcelain` 在运行前后一致。测试不会读写真实 `aion-chat/data/`。
+  `git status --porcelain` 在运行前后一致。
+- **数据隔离缺陷修复**：T9 审计发现 `test_voice_call_overlay.py` 把 `cache_dir` 硬编码为
+  `ROOT / "data" / "test_tts_cache"`，会在真实 `aion-chat/data/` 下生成
+  `vc_test_s0.mp3` / `vc_test_s1.mp3`（`aion-chat/data/**` 被 gitignore，所以 `git status`
+  看不出来）。已改为 `tempfile.TemporaryDirectory()`；删除真实目录后重跑，确认不再生成。
+  生产侧独立计算 `data/` 路径的模块（ai_providers、antigravity_cli、grok_cli/grok_image_gen、
+  home_assistant_events、mcp_servers/home_assistant_server）均已改为从 `config.DATA_DIR`
+  或 `AIONSHOME_DATA_DIR` 派生，无其他真实写入。
 
 ## 复现命令
 
