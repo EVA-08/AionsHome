@@ -67,21 +67,21 @@ class TTSProviderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["voices"], failed["voices"])
 
     async def test_catalog_keeps_all_voices_but_candidates_only_include_favorites(self):
-        import config
-        config.save_settings({})
-        config.SETTINGS.clear()
-        config.SETTINGS.update(config.load_settings())
-        with patch.object(settings, "get_key", return_value=""):
+        state = {}
+
+        def fake_apply(updates, clear_secrets=None):
+            state.update(updates)
+
+        with patch.object(settings, "SETTINGS", state), \
+             patch.object(settings, "get_key", return_value=""), \
+             patch.object(settings.config, "apply_settings", side_effect=fake_apply) as save:
             self.assertEqual((await settings.tts_voice_list())["voices"], [])
             catalog = await settings.edge_voice_catalog()
             self.assertEqual(len(catalog["voices"]), len(tts.EDGE_VOICES))
             voice = tts.EDGE_VOICES[0]["uri"]
             await settings.set_edge_voice_favorite(settings.EdgeVoiceFavorite(voice=voice, favorite=True))
             self.assertEqual([v["uri"] for v in (await settings.tts_voice_list())["voices"]], [voice])
-            self.assertEqual(config.SETTINGS["edge_tts_favorites"], [voice])
-            self.assertEqual(
-                config.config_snapshot()["core"]["edge_tts_favorites"], [voice]
-            )
+            self.assertEqual(save.call_args.args[0]["edge_tts_favorites"], [voice])
             await settings.set_edge_voice_favorite(settings.EdgeVoiceFavorite(voice=voice, favorite=False))
             self.assertEqual((await settings.tts_voice_list())["voices"], [])
             with self.assertRaises(settings.HTTPException):
@@ -93,7 +93,7 @@ class TTSProviderTests(unittest.IsolatedAsyncioTestCase):
             "minimax_connor_voice_id": "ConnorClone001",
             "edge_tts_favorites": ["edge:zh-CN-XiaoxiaoNeural"],
         }
-        keys = {"minimax": "plan-key", "siliconflow": ""}
+        keys = {"minimax": "plan-key", "siliconflow": "", "elevenlabs": ""}
         with patch.object(settings, "SETTINGS", configured), \
              patch.object(settings, "get_key", side_effect=lambda provider: keys[provider]), \
              patch("chatroom.get_chatroom_names", return_value=("用户", "配置中的AI", "配置中的伙伴")):
@@ -112,29 +112,44 @@ class TTSProviderTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_minimax_settings_save_without_changing_existing_tts_keys(self):
         import config
-        config.save_settings({})
-        config.apply_settings({"siliconflow_key": "keep-silicon"})
-        config.update_config({"edge_tts_favorites": ["edge:voice"]})
+
         update = settings.SettingsUpdate(
             minimax_tts_key="sk-cp-plan",
             minimax_tts_model="speech-2.6-turbo",
             minimax_aion_voice_id="AionClone001",
             minimax_connor_voice_id="ConnorClone001",
         )
-        result = await settings.update_settings(update)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with patch.object(config, "DATA_DIR", root), \
+                    patch.object(config, "CONFIG_PATH", root / "config.json"), \
+                    patch.object(config, "SECRETS_PATH", root / "secrets.json"), \
+                    patch.object(config, "SETTINGS_PATH", root / "settings.json"):
+                config.save_settings({
+                    "siliconflow_key": "keep-silicon",
+                    "edge_tts_favorites": ["edge:voice"],
+                })
+                config.SETTINGS.clear()
+                config.SETTINGS.update(config.load_settings())
 
-        self.assertIs(result["ok"], True)
-        # No raw secret fields in the preset-bearing response.
-        self.assertNotIn("siliconflow_key", result)
-        self.assertNotIn("minimax_tts_key", result)
-        for preset in result["image_gen_api_presets"]:
-            self.assertNotIn("api_key", preset)
-            self.assertIn("api_key_masked", preset)
-        self.assertEqual(config.SETTINGS["siliconflow_key"], "keep-silicon")
-        self.assertEqual(config.SETTINGS["edge_tts_favorites"], ["edge:voice"])
-        self.assertEqual(config.SETTINGS["minimax_tts_key"], "sk-cp-plan")
-        self.assertEqual(config.SETTINGS["minimax_tts_model"], "speech-2.6-turbo")
-        self.assertEqual(config.SETTINGS["minimax_aion_voice_id"], "AionClone001")
+                result = await settings.update_settings(update)
+
+                self.assertIs(result["ok"], True)
+                # No raw secret fields in the preset-bearing response.
+                self.assertNotIn("siliconflow_key", result)
+                self.assertNotIn("minimax_tts_key", result)
+                for preset in result["image_gen_api_presets"]:
+                    self.assertNotIn("api_key", preset)
+                    self.assertIn("api_key_masked", preset)
+                flat = config.config_snapshot_flat()
+                self.assertEqual(config.get_secret("siliconflow_key"), "keep-silicon")
+                self.assertEqual(flat["edge_tts_favorites"], ["edge:voice"])
+                self.assertEqual(config.get_secret("minimax_tts_key"), "sk-cp-plan")
+                self.assertEqual(flat["minimax_tts_model"], "speech-2.6-turbo")
+                self.assertEqual(flat["minimax_aion_voice_id"], "AionClone001")
+
+        config.SETTINGS.clear()
+        config.SETTINGS.update(config.load_settings())
 
     async def test_paid_voice_and_request_settings_are_preserved(self):
         with patch("tts.get_key", return_value="test"), patch.object(tts.httpx, "AsyncClient") as client:

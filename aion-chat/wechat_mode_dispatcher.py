@@ -112,9 +112,34 @@ class WeChatModeDispatcher:
     def _settings(self) -> dict[str, Any]:
         if self.settings is not None:
             return self.settings
-        from config import SETTINGS
+        from wechat_runtime import state as runtime_state
 
-        return SETTINGS
+        return runtime_state()
+
+    @staticmethod
+    def _wechat_section(settings: dict[str, Any]) -> dict[str, Any]:
+        """Config source: the store facade, with legacy dict injection for tests."""
+        legacy_keys = (
+            "wechat_bridge_enabled",
+            "wechat_bridge_transport",
+            "webhook_enabled",
+            "openclaw_enabled",
+        )
+        if any(key in settings for key in legacy_keys):
+            return {
+                "enabled": bool(settings.get("wechat_bridge_enabled", False)),
+                "transport": str(
+                    settings.get("wechat_bridge_transport") or "webhook"
+                ),
+                "webhook_enabled": bool(settings.get("webhook_enabled", False)),
+                "openclaw_enabled": bool(settings.get("openclaw_enabled", False)),
+                "openclaw_home": str(
+                    settings.get("wechat_bridge_openclaw_home") or ""
+                ),
+            }
+        from config import get_integration
+
+        return get_integration("wechat")
 
     def start(self) -> None:
         if self._task and not self._task.done():
@@ -175,9 +200,10 @@ class WeChatModeDispatcher:
         if route is None:
             return
         settings = self._settings()
-        if not bool(settings.get("wechat_bridge_enabled", False)):
-            return
-        if str(settings.get("wechat_bridge_transport") or "").strip().lower() != "openclaw":
+        from wechat_bridge import transport_enabled
+
+        section = self._wechat_section(settings)
+        if not transport_enabled(section, "openclaw"):
             return
 
         source_type, source_id, source_msg_id, sender = route
@@ -227,7 +253,7 @@ class WeChatModeDispatcher:
                             content=content,
                             account_id=account_id or None,
                             context_token=binding.get("context_token") or None,
-                            openclaw_home=settings.get("wechat_bridge_openclaw_home") or None,
+                            openclaw_home=section.get("openclaw_home") or None,
                         )
                         if isinstance(result, dict) and result.get("ok") is False:
                             raise RuntimeError(str(result.get("error") or "send failed"))

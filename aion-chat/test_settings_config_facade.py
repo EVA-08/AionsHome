@@ -114,6 +114,44 @@ def test_get_key_and_model_helpers_read_secrets_from_the_store(isolated_data_dir
     assert config.get_embedding_config()["api_key"] == "EMBED-API-KEY-0123456789"
 
 
+def test_custom_model_routes_hydrate_keys_only_from_the_secret_store(
+    isolated_data_dir,
+):
+    import config
+
+    route = {
+        "id": "route1",
+        "name": "Route",
+        "base_url": "https://route.invalid/v1",
+        "api_key": "ROUTE-SECRET-0123456789",
+        "models": [{"key": "Unit Route Model", "model": "unit-route-model"}],
+    }
+    config.save_settings({"custom_model_routes": [route]})
+    config.SETTINGS.clear()
+    config.SETTINGS.update(config.load_settings())
+
+    # Runtime normalization ignores an inline snapshot key and resolves the
+    # stored secret by stable route id instead.
+    forged = {**route, "api_key": "FORGED-SNAPSHOT-KEY"}
+    normalized = config.normalize_custom_model_routes([forged])
+    assert normalized[0]["api_key"] == "ROUTE-SECRET-0123456789"
+
+    # The settings write path keeps the submitted key (already validated).
+    submitted = config.normalize_custom_model_routes(
+        [forged], hydrate_keys=False
+    )
+    assert submitted[0]["api_key"] == "FORGED-SNAPSHOT-KEY"
+
+    # refresh_custom_models exposes the secret-sourced key on the runtime model.
+    snapshot_route = dict(config.SETTINGS["custom_model_routes"][0])
+    snapshot_route.pop("api_key", None)
+    config.SETTINGS["custom_model_routes"] = [snapshot_route]
+    config.refresh_custom_models()
+    runtime = config.MODELS["Unit Route Model"]
+    assert runtime["api_key"] == "ROUTE-SECRET-0123456789"
+    assert runtime["route_id"] == "route1"
+
+
 def test_get_secret_honours_the_env_allowlist_without_writing_it_back(
     isolated_data_dir, monkeypatch
 ):
@@ -260,6 +298,142 @@ def test_update_integration_preserves_existing_secrets(isolated_data_dir):
     assert config.get_secret("integrations.location.amap_key") == "AMAP-0123456789"
     raw = _read(Path(isolated_data_dir) / "secrets.json")
     assert raw["secrets"]["integrations.location.amap_key"] == "AMAP-0123456789"
+
+
+def test_wechat_runtime_state_persists_outside_config_json(isolated_data_dir):
+    import config
+    import wechat_runtime
+
+    state = wechat_runtime.state()
+    state["wechat_last_route"] = {
+        "source_type": "aion_private",
+        "source_id": "conv-runtime-1",
+    }
+    state["wechat_bridge_bindings"] = {
+        "aion_private:conv-runtime-1": {"context_token": "CTX-0123456789"},
+    }
+    state["wechat_bridge_pending_bindings"] = {"ABC123": {"code": "ABC123"}}
+    state["wechat_bridge_pending_images"] = {"bot-1:peer-1": {"images": ["/uploads/a.png"]}}
+    state["wechat_bridge_last_send"] = {"ok": True}
+    state["wechat_mode_sessions"] = {"[]": {"enabled": True}}
+    wechat_runtime.save()
+    # The OpenClaw runtime still calls the legacy ``save_settings(settings)``
+    # seam; the fallback persistence callable must tolerate the argument.
+    wechat_runtime.save(state)
+
+    assert Path(config.WECHAT_RUNTIME_PATH).exists()
+
+    # A normal configuration save must not touch runtime state.
+    config.apply_settings({"temperature": 0.42})
+
+    config_text = Path(config.CONFIG_PATH).read_text(encoding="utf-8")
+    for key in (
+        "wechat_last_route",
+        "wechat_bridge_bindings",
+        "wechat_bridge_pending_bindings",
+        "wechat_bridge_pending_images",
+        "wechat_bridge_last_send",
+        "wechat_mode_sessions",
+    ):
+        assert key not in config_text
+
+    wechat_runtime.reload()
+    persisted = wechat_runtime.state()
+    assert persisted["wechat_last_route"]["source_id"] == "conv-runtime-1"
+    assert persisted["wechat_bridge_bindings"]["aion_private:conv-runtime-1"][
+        "context_token"
+    ] == "CTX-0123456789"
+    assert persisted["wechat_bridge_last_send"] == {"ok": True}
+
+
+def test_wechat_bridge_endpoints_never_return_raw_tokens(app_client, isolated_data_dir):
+    import config
+
+    webhook_secret = "WEBHOOK-TOKEN-0123456789"
+    inbound_secret = "INBOUND-TOKEN-0123456789"
+    put = app_client.put(
+        "/api/settings/wechat-bridge",
+        json={
+            "webhook_enabled": True,
+            "webhook_url": "https://wechat.invalid/hook",
+            "webhook_token": webhook_secret,
+            "inbound_token": inbound_secret,
+        },
+    )
+    get = app_client.get("/api/settings/wechat-bridge")
+
+    assert put.status_code == 200
+    assert get.status_code == 200
+    for response in (put, get):
+        assert webhook_secret not in response.text
+        assert inbound_secret not in response.text
+
+    body = get.json()
+    assert body["wechat_bridge_webhook_enabled"] is True
+    assert body["wechat_bridge_webhook_url"] == "https://wechat.invalid/hook"
+    assert body["wechat_bridge_webhook_token_configured"] is True
+    assert body["wechat_bridge_webhook_token_source"] == "file"
+    assert body["wechat_bridge_webhook_token_masked"]
+    assert body["wechat_bridge_inbound_token_configured"] is True
+    assert body["wechat_bridge_inbound_token_source"] == "file"
+    assert body["wechat_bridge_inbound_token_masked"]
+
+    assert config.get_secret("wechat_bridge_webhook_token") == webhook_secret
+    assert config.get_secret("wechat_bridge_inbound_token") == inbound_secret
+
+    # Echoing the mask back must not overwrite the stored secret.
+    masked = body["wechat_bridge_webhook_token_masked"]
+    app_client.put(
+        "/api/settings/wechat-bridge", json={"webhook_token": masked}
+    )
+    assert config.get_secret("wechat_bridge_webhook_token") == webhook_secret
+
+
+def test_wechat_split_switches_report_independent_readiness(app_client, isolated_data_dir):
+    import config
+    import wechat_runtime
+
+    config.apply_settings({"wechat_bridge_webhook_token": "WEBHOOK-TOKEN-0123456789"})
+    openclaw_home = Path(isolated_data_dir) / "missing-openclaw"
+    response = app_client.put(
+        "/api/settings/wechat-bridge",
+        json={
+            "webhook_enabled": True,
+            "openclaw_enabled": True,
+            "webhook_url": "https://wechat.invalid/hook",
+            "openclaw_home": str(openclaw_home),
+        },
+    )
+    assert response.status_code == 200
+
+    settings = app_client.get("/api/settings").json()
+    webhook = settings["integrations"]["wechat_webhook"]
+    openclaw = settings["integrations"]["wechat_openclaw"]
+    assert webhook == {"enabled": True, "ready": True, "reason": ""}
+    assert openclaw["enabled"] is True
+    assert openclaw["ready"] is False
+    assert openclaw["reason"] == "未找到目录：OpenClaw 目录"
+
+    # Runtime state is not part of config.json and not returned as raw tokens.
+    assert "wechat_last_route" not in Path(config.CONFIG_PATH).read_text(
+        encoding="utf-8"
+    )
+    assert wechat_runtime.state() == wechat_runtime.state()
+
+
+def test_wechat_inbound_auth_reads_the_store_secret(app_client, isolated_data_dir):
+    import config
+    from fastapi import HTTPException
+    from routes.wechat import _check_inbound_token
+
+    # An empty token keeps the historical no-auth behaviour.
+    _check_inbound_token(None)
+
+    config.set_secret("wechat_bridge_inbound_token", "INBOUND-TOKEN-0123456789")
+    _check_inbound_token("Bearer INBOUND-TOKEN-0123456789")
+    with pytest.raises(HTTPException) as excinfo:
+        _check_inbound_token("Bearer wrong")
+    assert excinfo.value.status_code == 401
 
 
 def test_secrets_configured_and_secret_sources(isolated_data_dir, monkeypatch):

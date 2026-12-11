@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import sqlite3
 from datetime import datetime
@@ -25,6 +24,8 @@ from pathlib import Path
 from typing import Any, Mapping
 
 import config_store
+from mcp_headers import is_secret_header as _header_is_secret
+from mcp_headers import sanitize_server_id as _sanitize_server_id
 
 SETTINGS_FILENAME = "settings.json"
 LOCATION_FILENAME = "location_config.json"
@@ -48,6 +49,7 @@ _RUNTIME_SETTINGS_KEYS = frozenset(
         "wechat_bridge_pending_bindings",
         "wechat_bridge_pending_images",
         "wechat_bridge_last_send",
+        "wechat_mode_sessions",
     }
 )
 
@@ -110,23 +112,6 @@ _XHS_TARGET_SECRET_KEYS = {"target_xsec_token": "integrations.xhs.target_xsec_to
 
 _HOME_ASSISTANT_KEYS = frozenset({"ha_url", "ha_token", "dry_run", "allowed_domains"})
 
-_AUTH_HEADER_NAMES = frozenset(
-    {
-        "authorization",
-        "proxy-authorization",
-        "auth",
-        "token",
-        "cookie",
-        "set-cookie",
-        "x-api-key",
-        "api-key",
-        "apikey",
-        "x-auth-token",
-        "x-access-token",
-    }
-)
-_AUTH_HEADER_MARKERS = ("auth", "token", "cookie", "secret", "api-key", "apikey", "api_key")
-
 _FUND_KEYS = frozenset({"enabled", "tendency"})
 _TAOBAO_KEYS = {
     "transport": "transport",
@@ -187,26 +172,6 @@ def _set_nested(target: dict[str, Any], path: tuple[str, ...], value: Any) -> No
             cursor[key] = child
         cursor = child
     cursor[path[-1]] = value
-
-
-def _header_is_secret(name: str) -> bool:
-    lowered = name.strip().lower()
-    if lowered in _AUTH_HEADER_NAMES:
-        return True
-    return any(marker in lowered for marker in _AUTH_HEADER_MARKERS)
-
-
-def _sanitize_server_id(raw: Any, index: int, used: set[str]) -> str:
-    candidate = re.sub(r"[^A-Za-z0-9_-]", "_", str(raw or "").strip()).strip("_")
-    if not candidate:
-        candidate = f"server_{index}"
-    base = candidate
-    suffix = 2
-    while candidate in used:
-        candidate = f"{base}_{suffix}"
-        suffix += 1
-    used.add(candidate)
-    return candidate
 
 
 # ── Plan builder ─────────────────────────────────────────────────────────────
@@ -279,22 +244,36 @@ class _Plan:
 
 
 # ── settings.json ────────────────────────────────────────────────────────────
+_LEGACY_IMAGE_TRIPLE = (
+    "image_gen_base_url",
+    "image_gen_api_key",
+    "image_gen_model",
+)
+
+
 def _maybe_synthesize_image_preset(plan: _Plan, flat: dict[str, Any]) -> None:
-    """Collapse the legacy image triple into one ``default`` preset."""
+    """Collapse the legacy image triple into one ``default`` preset.
+
+    When presets already exist the triple is not written anywhere: each
+    leftover field is reported as unmapped so operator can drop it manually.
+    """
     existing = flat.get("image_gen_api_presets")
     if isinstance(existing, list) and existing:
+        for key in _LEGACY_IMAGE_TRIPLE:
+            if key in flat:
+                plan.add_unmapped(
+                    SETTINGS_FILENAME,
+                    key,
+                    reason="legacy_image_field_ignored",
+                )
+                flat.pop(key, None)
         return
     base_url = str(flat.get("image_gen_base_url") or "").strip()
     model = str(flat.get("image_gen_model") or "").strip()
     if not base_url or not model:
         return
     api_key = str(flat.get("image_gen_api_key") or "").strip()
-    for key in (
-        "image_gen_base_url",
-        "image_gen_model",
-        "image_gen_api_key",
-        "image_gen_active_preset_id",
-    ):
+    for key in (*_LEGACY_IMAGE_TRIPLE, "image_gen_active_preset_id"):
         flat.pop(key, None)
     plan.set_config(
         ("models", "image_presets"),
@@ -590,10 +569,11 @@ def _import_qq(root: Path, plan: _Plan) -> None:
             )
         secret = entry.get("secret")
         if secret not in (None, ""):
-            # The store has one stable QQ secret name; a second actor's secret
-            # is surfaced as a conflict instead of silently replacing it.
+            # One stable dotted secret per actor keeps both bots lossless.
             plan.set_secret(
-                "integrations.qq.app_secret", secret, f"{source}:{actor}"
+                f"integrations.qq.app_ids.{actor}.app_secret",
+                secret,
+                f"{source}:{actor}",
             )
         for key in entry:
             if key not in ("app_id", "secret"):

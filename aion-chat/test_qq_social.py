@@ -879,9 +879,19 @@ class QQCredentialSetupTests(unittest.TestCase):
         from fastapi import FastAPI
         from fastapi.testclient import TestClient
         from routes import qq_social
+        import config
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.directory = Path(self.tmp.name)
+        # Credentials now live in the config store, not credentials.json.
+        config.update_integration(
+            'qq', {'enabled': False, 'app_ids': {'aion': '', 'connor': ''}}
+        )
+        config.apply_settings({}, clear_secrets=[
+            'integrations.qq.app_ids.aion.app_secret',
+            'integrations.qq.app_ids.connor.app_secret',
+            'integrations.qq.app_secret',
+        ])
         for target, value in (
             ('routes.qq_social.DIRECTORY', self.directory),
             ('qq_social.context.home_config', lambda: ({}, {}, {}, {'aion':'角色甲','connor':'角色乙'})),
@@ -898,8 +908,20 @@ class QQCredentialSetupTests(unittest.TestCase):
         return self.client.patch('/api/qq-social/credentials', json=body,
                                  headers={'origin':'http://testserver'})
 
+    def stored(self):
+        import config
+        section = config.get_integration('qq')
+        return {
+            actor: {
+                'app_id': (section.get('app_ids') or {}).get(actor, ''),
+                'secret': config.get_secret(
+                    f'integrations.qq.app_ids.{actor}.app_secret'
+                ),
+            }
+            for actor in ('aion', 'connor')
+        }
+
     def test_first_setup_supports_one_bot_and_never_returns_secrets(self):
-        import json
         from unittest.mock import patch, AsyncMock
         from qq_social.store import Store
         with patch('routes.qq_social.connect_saved_credentials', AsyncMock(return_value='connecting'), create=True):
@@ -908,8 +930,11 @@ class QQCredentialSetupTests(unittest.TestCase):
             self.assertEqual(before.json()['actors']['aion']['name'], '角色甲')
             response = self.save(actor='aion', app_id='123456', secret='private-setup-secret')
             self.assertEqual(response.status_code, 200)
-        saved = json.loads((self.directory/'credentials.json').read_text())
-        self.assertEqual(saved, {'aion':{'app_id':'123456','secret':'private-setup-secret'}})
+        self.assertEqual(self.stored()['aion'], {
+            'app_id': '123456', 'secret': 'private-setup-secret',
+        })
+        self.assertEqual(self.stored()['connor'], {'app_id': '', 'secret': ''})
+        self.assertFalse((self.directory/'credentials.json').exists())
         self.assertTrue((self.directory/'management.key').is_file())
         self.assertFalse(Store(self.directory/'social.db').settings()['enabled'])
         self.assertTrue(Store(self.directory/'social.db').settings()['bind_first_group'])
@@ -919,10 +944,9 @@ class QQCredentialSetupTests(unittest.TestCase):
         self.assertNotIn('private-setup-secret', public.text + response.text)
 
     def test_invalid_secret_or_cross_origin_does_not_replace_working_config(self):
-        import json
         from unittest.mock import patch, AsyncMock
-        existing = {'aion':{'app_id':'123456','secret':'working-secret'}}
-        (self.directory/'credentials.json').write_text(json.dumps(existing))
+        self.save(actor='aion', app_id='123456', secret='working-secret')
+        existing = self.stored()
         response = self.client.patch('/api/qq-social/credentials', json={'actor':'aion','app_id':'999','secret':'bad'},
                                      headers={'origin':'https://elsewhere.invalid'})
         self.assertEqual(response.status_code,403)
@@ -930,21 +954,21 @@ class QQCredentialSetupTests(unittest.TestCase):
             response = self.save(actor='aion', app_id='123456', secret='wrong-secret')
         self.assertEqual(response.status_code,400)
         self.assertNotIn('sensitive',response.text)
-        self.assertEqual(json.loads((self.directory/'credentials.json').read_text()),existing)
+        self.assertEqual(self.stored(),existing)
         self.assertEqual(self.save(actor='aion', app_id='different-id', secret='').status_code,400)
 
     def test_blank_secret_keeps_existing_bot_and_settings(self):
-        import json
         from unittest.mock import patch, AsyncMock
         from qq_social.store import Store
-        existing = {'aion':{'app_id':'123456','secret':'working-secret'},
-                    'connor':{'app_id':'654321','secret':'other-secret'}}
-        (self.directory/'credentials.json').write_text(json.dumps(existing))
+        with patch('routes.qq_social.connect_saved_credentials', AsyncMock(return_value='connecting'), create=True):
+            self.save(actor='aion', app_id='123456', secret='working-secret')
+            self.save(actor='connor', app_id='654321', secret='other-secret')
+        existing = self.stored()
         Store(self.directory/'social.db').configure({'enabled':False,'interval_seconds':345})
         with patch('routes.qq_social.connect_saved_credentials', AsyncMock(return_value='connecting'), create=True):
             response = self.save(actor='aion', app_id='123456', secret='')
         self.assertEqual(response.status_code,200)
-        self.assertEqual(json.loads((self.directory/'credentials.json').read_text()),existing)
+        self.assertEqual(self.stored(),existing)
         self.assertEqual(Store(self.directory/'social.db').settings()['interval_seconds'],345)
         self.assertFalse(Store(self.directory/'social.db').settings()['enabled'])
 
@@ -1087,7 +1111,7 @@ function Test-Path { param($LiteralPath) return $false }
             directory = Path(tmp)
             (directory/'credentials.json').write_text('{}')
             (directory/'management.key').write_text('test')
-            with patch.object(process, 'DIRECTORY', directory), patch.object(process, '_last_start', 0), patch.object(process, '_start_attempts', 0, create=True), patch.object(process, 'reachable', return_value=False) as reachable, patch.object(process.time, 'monotonic', side_effect=[100,100,121,121,142,142,163,163,184,184,205,205,226,226]), patch.object(process.subprocess, 'Popen') as spawn:
+            with patch.object(process, 'DIRECTORY', directory), patch.object(process, '_has_credentials', return_value=True), patch.object(process, '_last_start', 0), patch.object(process, '_start_attempts', 0, create=True), patch.object(process, 'reachable', return_value=False) as reachable, patch.object(process.time, 'monotonic', side_effect=[100,100,121,121,142,142,163,163,184,184,205,205,226,226]), patch.object(process.subprocess, 'Popen') as spawn:
                 for _ in range(6):
                     process.ensure_started()
                 self.assertEqual(spawn.call_count, 3)
