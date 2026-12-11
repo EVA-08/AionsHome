@@ -202,11 +202,6 @@ class HomecomingCryptoTests(unittest.IsolatedAsyncioTestCase):
                     "model": "gemini-cloud",
                     "vision": True,
                 },
-                "Silicon": {
-                    "provider": "siliconflow",
-                    "model": "silicon-cloud",
-                    "vision": False,
-                },
                 "Custom": {
                     "provider": "custom_openai",
                     "model": "vendor/vision",
@@ -228,7 +223,7 @@ class HomecomingCryptoTests(unittest.IsolatedAsyncioTestCase):
 
         route_ids = {route["route_id"] for route in routes["chat"]}
         self.assertEqual(
-            {"gemini", "siliconflow", "public-custom"}, route_ids
+            {"gemini", "public-custom"}, route_ids
         )
         self.assertEqual(
             {"sentinel", "embedding", "tts"},

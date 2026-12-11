@@ -116,17 +116,6 @@ def build_portable_routes(
                 model_key=model_key,
                 model_config=config,
             )
-        elif provider == "siliconflow":
-            _upsert_chat_route(
-                routes,
-                route_id="siliconflow",
-                label="SiliconFlow",
-                provider="siliconflow",
-                base_url="https://api.siliconflow.cn/v1",
-                api_key=str(settings.get("siliconflow_key") or ""),
-                model_key=model_key,
-                model_config=config,
-            )
         elif provider == "custom_openai":
             _upsert_chat_route(
                 routes,

@@ -16,7 +16,7 @@ from routes import date_theater as date_theater_routes
 from routes import settings
 
 
-async def fake_siliconflow(*args, **kwargs):
+async def fake_visible_model(*args, **kwargs):
     yield "safe-model"
 
 
@@ -86,7 +86,7 @@ class DeprecatedCliModelTests(unittest.IsolatedAsyncioTestCase):
     @pytest.mark.requires_cli  # Gemini CLI route unavailable; P1 deletion target
     async def test_stream_ai_falls_back_instead_of_calling_gemini_cli(self):
         with (
-            patch("ai_providers.call_siliconflow", new=fake_siliconflow),
+            patch("ai_providers.call_gemini", new=fake_visible_model),
             patch("ai_providers.call_gemini_cli", new=fake_gemini_cli),
         ):
             chunks = [

@@ -18,7 +18,6 @@ import io
 
 from config import get_key, MODELS, UPLOADS_DIR, ALBUM_IMAGES_DIR, CODEX_UPLOADS_DIR, SCREENSHOTS_DIR, SETTINGS, get_sentinel_config, DATA_DIR, resolve_model_key, is_model_deprecated
 from codex_app_server import (
-    CodexAppServerEvent,
     build_codex_app_server_command,
     stream_codex_app_server,
 )
@@ -582,58 +581,6 @@ def build_gemini_contents(history: list, *, include_audio: bool = False):
     return contents
 
 
-# ── 硅基流动 ──────────────────────────────────────
-@logged_ai_call("siliconflow")
-async def call_siliconflow(messages: list, model: str, meta: dict | None = None, temperature: float | None = None, max_tokens: int | None = None):
-    normal_stop_seen = False
-    url = "https://api.siliconflow.cn/v1/chat/completions"
-    headers = {"Authorization": f"Bearer {get_key('siliconflow')}", "Content-Type": "application/json"}
-    api_messages = build_multimodal_messages(messages)
-    await record_sent_messages(api_messages)
-    payload = {"model": model, "messages": api_messages, "stream": True,
-               "stream_options": {"include_usage": True}}
-    if max_tokens is not None:
-        payload["max_tokens"] = max_tokens
-    async with httpx.AsyncClient(timeout=120) as client:
-        async with client.stream("POST", url, json=payload, headers=headers) as resp:
-            own_stream(resp)
-            if resp.status_code != 200:
-                body = await resp.aread()
-                try:
-                    err = json.loads(body).get("error", {}).get("message", body.decode())
-                except:
-                    err = body.decode(errors="replace")[:500]
-                yield f"[硅基流动错误 {resp.status_code}] {err}"
-                return
-            async for line in resp.aiter_lines():
-                if line.startswith("data: "):
-                    data = line[6:]
-                    if data.strip() == "[DONE]":
-                        return
-                    try:
-                        chunk = json.loads(data)
-                        if meta is not None and "usage" in chunk and chunk["usage"]:
-                            u = chunk["usage"]
-                            meta["prompt_tokens"] = u.get("prompt_tokens", 0)
-                            meta["completion_tokens"] = u.get("completion_tokens", 0)
-                            meta["total_tokens"] = u.get("total_tokens", 0)
-                            meta["raw"] = u  # 保留原始 usage 数据
-                        choice = chunk["choices"][0] if chunk.get("choices") else {}
-                        normal_stop_seen = normal_stop_seen or choice.get("finish_reason") == "stop"
-                        delta = choice.get("delta", {})
-                        reasoning = delta.get("reasoning_content") or delta.get("reasoning")
-                        if meta is not None and reasoning:
-                            meta["reasoning_content"] = meta.get("reasoning_content", "") + str(reasoning)
-                        if reasoning:
-                            yield StreamActivity()
-                        if "content" in delta and delta["content"]:
-                            yield delta["content"]
-                        if normal_stop_seen and isinstance(chunk.get("usage"), dict) and chunk["usage"]:
-                            return
-                    except:
-                        pass
-
-
 # ── Gemini 安全设置（全局关闭内容过滤）─────────────
 GEMINI_SAFETY_SETTINGS = [
     {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"},
@@ -759,59 +706,6 @@ async def _stream_gemini(messages, url, headers, meta, temperature, max_tokens, 
                             return
                     except:
                         pass
-
-# ── AiPro 中转站  ────────────────────────────────────────https://vip.aipro.love
-@logged_ai_call("aipro")
-async def call_aipro(messages: list, model: str, meta: dict | None = None, temperature: float | None = None, max_tokens: int | None = None):
-    normal_stop_seen = False
-    url = "https://shufulei.net/v1/chat/completions"	
-    headers = {"Authorization": f"Bearer {get_key('aipro')}", "Content-Type": "application/json"}
-    api_messages = build_multimodal_messages(messages)
-    await record_sent_messages(api_messages)
-    payload = {"model": model, "messages": api_messages, "stream": True}
-    if max_tokens is not None:
-        payload["max_tokens"] = max_tokens
-    async with httpx.AsyncClient(timeout=120) as client:
-        async with client.stream("POST", url, json=payload, headers=headers) as resp:
-            own_stream(resp)
-            if resp.status_code != 200:
-                body = await resp.aread()
-                if meta is not None:
-                    meta["provider_error"] = f"HTTP {resp.status_code}: {_decode_relay_body(body)}"
-                yield _decode_relay_body(body)
-                return
-            async for line in resp.aiter_lines():
-                data = _openai_sse_data(line)
-                if data is None:
-                    continue
-                if data == "[DONE]":
-                    return
-                try:
-                    chunk = json.loads(data)
-                    if isinstance(chunk, dict) and chunk.get("error"):
-                        yield data
-                        return
-                    if meta is not None and "usage" in chunk and chunk["usage"]:
-                        u = chunk["usage"]
-                        meta["prompt_tokens"] = u.get("prompt_tokens", 0)
-                        meta["completion_tokens"] = u.get("completion_tokens", 0)
-                        meta["total_tokens"] = u.get("total_tokens", 0)
-                        meta["raw"] = u
-                    choice = chunk["choices"][0] if chunk.get("choices") else {}
-                    normal_stop_seen = normal_stop_seen or choice.get("finish_reason") == "stop"
-                    delta = choice.get("delta", {})
-                    reasoning = delta.get("reasoning_content") or delta.get("reasoning")
-                    if meta is not None and reasoning:
-                        meta["reasoning_content"] = meta.get("reasoning_content", "") + str(reasoning)
-                    if reasoning:
-                        yield StreamActivity()
-                    if "content" in delta and delta["content"]:
-                        yield delta["content"]
-                    if normal_stop_seen and isinstance(chunk.get("usage"), dict) and chunk["usage"]:
-                        return
-                except:
-                    pass
-
 
 def _openai_chat_completions_url(base_url: str) -> str:
     base = (base_url or "").strip().rstrip("/")
@@ -2111,10 +2005,7 @@ async def stream_ai(messages: list, model_key: str, meta: dict | None = None, te
         normalized = await _sentinel_describe_images(normalized)
         yield f"{CLI_STATUS_PREFIX}图片处理完成，正在等待模型回复..."
     async def _raw_chunks():
-        if cfg["provider"] == "siliconflow":
-            async for chunk in call_siliconflow(normalized, cfg["model"], meta, temperature, max_tokens):
-                yield chunk
-        elif cfg["provider"] in ("gemini", "vertex"):
+        if cfg["provider"] in ("gemini", "vertex"):
             gemini_call = call_vertex if cfg["provider"] == "vertex" else call_gemini
             async for chunk in gemini_call(
                 normalized, cfg["model"], meta, temperature, max_tokens,
@@ -2122,9 +2013,6 @@ async def stream_ai(messages: list, model_key: str, meta: dict | None = None, te
                 include_thoughts=include_thoughts,
                 thinking_level=cfg.get("thinking_level"),
             ):
-                yield chunk
-        elif cfg["provider"] == "aipro":
-            async for chunk in call_aipro(normalized, cfg["model"], meta, temperature, max_tokens):
                 yield chunk
         elif cfg["provider"] == "custom_openai":
             async for chunk in call_custom_openai(normalized, cfg, meta, temperature, max_tokens, request_timeout=request_timeout):
