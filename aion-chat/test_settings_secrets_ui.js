@@ -160,7 +160,6 @@ async function loadUi(options = {}) {
     'customRoutesList',
     'imageGenPresetsList',
     'imageGenQuickSwitch',
-    'modelTransportModeList',
   ]);
 
   const writes = [];
