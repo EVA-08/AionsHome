@@ -140,8 +140,6 @@ def test_isolated_data_dir_fixture_rebinds_all_data_paths(isolated_data_dir):
     ("module_name", "attribute"),
     [
         ("antigravity_cli", "CHAT_WORKSPACE"),
-        ("grok_cli", "CHAT_WORKSPACE"),
-        ("grok_image_gen", "IMAGE_WORKSPACE"),
         ("home_assistant_events", "HA_CONFIG_PATH"),
         ("home_assistant_events", "EVENT_CONFIG_PATH"),
         ("home_assistant_events", "EVENT_LOG_PATH"),

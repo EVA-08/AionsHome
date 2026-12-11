@@ -13,7 +13,6 @@
   ];
   const PROVIDER_NAMES = {
     codex: 'Codex',
-    grok: 'Grok',
     flowai: 'Flow AI',
     openai_api: '自定义 API',
     gemini: 'Gemini',
