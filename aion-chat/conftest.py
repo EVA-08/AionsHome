@@ -280,11 +280,12 @@ def smoke_fake_providers(
       * ``routes.chat.stream_ai``              - chat model stream
       * ``routes.settings._request_tts_audio`` - TTS synthesis
       * ``image_gen.generate_chat_image``      - image generation
-      * ``routes.memories.get_embedding``      - memory embeddings
+      * ``routes.memory_library.get_embedding`` - memory embeddings (the only
+        write contract; the legacy /api/memories write routes are gone)
     """
     import image_gen
     from routes import chat as chat_routes
-    from routes import memories as memory_routes
+    from routes import memory_library as memory_library_routes
     from routes import settings as settings_routes
 
     fakes = SmokeFakeProviders()
@@ -325,7 +326,7 @@ def smoke_fake_providers(
     monkeypatch.setattr(chat_routes, "stream_ai", fake_stream_ai)
     monkeypatch.setattr(settings_routes, "_request_tts_audio", fake_tts)
     monkeypatch.setattr(image_gen, "generate_chat_image", fake_generate_chat_image)
-    monkeypatch.setattr(memory_routes, "get_embedding", fake_get_embedding)
+    monkeypatch.setattr(memory_library_routes, "get_embedding", fake_get_embedding)
     return fakes
 
 
