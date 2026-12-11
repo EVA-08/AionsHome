@@ -146,7 +146,7 @@ class SentinelLunaDispatchTests(unittest.TestCase):
     def test_image_status_is_replaced_before_waiting_for_chat_model(self):
         prepared = [{"role": "user", "content": "[图片内容：午饭]"}]
 
-        async def provider(*args, request_timeout=120):
+        async def provider(*args, request_timeout=120, **_kwargs):
             yield "回复正文"
 
         async def collect():
@@ -161,7 +161,7 @@ class SentinelLunaDispatchTests(unittest.TestCase):
             }}),
             patch.object(ai_providers, "_messages_have_images", return_value=True),
             patch.object(ai_providers, "_sentinel_describe_images", AsyncMock(return_value=prepared)),
-            patch.object(ai_providers, "call_custom_openai", provider),
+            patch.object(ai_providers, "_call_custom_openai_via_registry", provider),
         ):
             chunks = asyncio.run(collect())
 

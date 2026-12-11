@@ -24,6 +24,8 @@ from .chat.contracts import (
     complete,
 )
 from .chat.gemini import DEFAULT_GEMINI_SAFETY_SETTINGS, GeminiChatProvider
+from .chat.openai import OpenAICompatibleChatProvider
+from .chat.vertex import VertexChatProvider
 from .errors import (
     AuthError,
     BadRequestError,
@@ -75,6 +77,8 @@ __all__ = [
     "complete",
     "DEFAULT_GEMINI_SAFETY_SETTINGS",
     "GeminiChatProvider",
+    "OpenAICompatibleChatProvider",
+    "VertexChatProvider",
     "AuthError",
     "BadRequestError",
     "CancelledError",
