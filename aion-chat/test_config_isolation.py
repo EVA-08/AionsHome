@@ -40,6 +40,8 @@ def test_data_dir_comes_from_environment_and_not_live_data():
     [
         ("DB_PATH", "chat.db"),
         ("SETTINGS_PATH", "settings.json"),
+        ("CONFIG_PATH", "config.json"),
+        ("SECRETS_PATH", "secrets.json"),
         ("WORLDBOOK_PATH", "worldbook.json"),
         ("UPLOADS_DIR", "uploads"),
         ("ALBUM_DIR", "album"),

@@ -5,6 +5,8 @@
 import atexit, json, os, re, shutil, sys, tempfile, time
 from pathlib import Path
 
+import config_store
+
 # ── 路径 ─────────────────────────────────────────
 BASE_DIR = Path(__file__).parent
 PUBLIC_DIR = BASE_DIR.parent / "public"
@@ -39,6 +41,8 @@ _DATA_DIR_NAMES = (
 _DATA_FILE_PATHS = {
     "DB_PATH": "chat.db",
     "SETTINGS_PATH": "settings.json",
+    "CONFIG_PATH": "config.json",
+    "SECRETS_PATH": "secrets.json",
     "WORLDBOOK_PATH": "worldbook.json",
     "CHAT_STATUS_PATH": "chat_status.json",
     "CAM_CONFIG_PATH": "cam_config.json",
@@ -118,7 +122,7 @@ TTS_CACHE_MAX_BYTES = 500 * 1024 * 1024
 THEATER_TTS_SEGMENT_DELETE_DELAY_SECONDS = 2 * 60 * 60
 
 # ── Settings ─────────────────────────────────────
-RETIRED_FLOWAI_MODELS = ('jimeng_imgref_v4.5', 'seedream_5_0_flash', 'grok_imagine_image_2_0')
+RETIRED_FLOWAI_MODELS = config_store.RETIRED_FLOWAI_MODELS
 
 
 def validate_flowai_model(model: str) -> str:
@@ -130,30 +134,109 @@ def validate_flowai_model(model: str) -> str:
     return model
 
 
+# Snapshot produced by the store. Existing modules still read the mutable
+# ``SETTINGS`` dict during the expand phase; ``get_secret`` resolves against
+# this snapshot (env > secrets.json/legacy settings > empty).
+_STORE_STATE: config_store.StoreState | None = None
+
+
+def _apply_legacy_settings_migrations(settings: dict) -> dict:
+    if settings.get('flowai_image_model') in RETIRED_FLOWAI_MODELS:
+        settings['flowai_image_model'] = 'seedream_5_5'
+    if settings.get('image_gen_provider') == 'grok':
+        settings['image_gen_provider'] = 'existing'
+    return settings
+
+
 def load_settings():
-    if SETTINGS_PATH.exists():
-        with open(SETTINGS_PATH, "r", encoding="utf-8") as f:
-            settings = json.load(f)
-        if settings.get('flowai_image_model') in RETIRED_FLOWAI_MODELS:
-            settings['flowai_image_model'] = 'seedream_5_5'
-        if settings.get('image_gen_provider') == 'grok':
-            settings['image_gen_provider'] = 'existing'
-        return settings
-    keys = {"gemini_key": "", "siliconflow_key": "", "gemini_free_key": ""}
-    txt = BASE_DIR.parent / "所需要的API.txt"
-    if txt.exists():
-        with open(txt, "r", encoding="utf-8") as f:
-            for line in f:
-                if "gemini-api" in line.lower():
-                    keys["gemini_key"] = line.split("：")[-1].strip()
-                elif "硅基流动" in line.lower() and "api" in line.lower():
-                    keys["siliconflow_key"] = line.split("：")[-1].strip()
-    save_settings(keys)
-    return keys
+    """Load new ``config.json``/``secrets.json`` first, then legacy settings.
+
+    Missing files use code defaults. When neither new file exists the legacy
+    ``settings.json`` is read as-is (the expand-phase fallback); the very first
+    run on a bare data directory still bootstraps keys from the optional
+    ``所需要的API.txt`` exactly as before.
+    """
+    global _STORE_STATE
+    state = config_store.load_state(
+        DATA_DIR, environ=os.environ, legacy_settings_path=SETTINGS_PATH
+    )
+    _STORE_STATE = state
+    settings = _apply_legacy_settings_migrations(state.to_flat_settings())
+
+    if not (SETTINGS_PATH.exists() or CONFIG_PATH.exists() or SECRETS_PATH.exists()):
+        keys = {"gemini_key": "", "siliconflow_key": "", "gemini_free_key": ""}
+        txt = BASE_DIR.parent / "所需要的API.txt"
+        if txt.exists():
+            with open(txt, "r", encoding="utf-8") as f:
+                for line in f:
+                    if "gemini-api" in line.lower():
+                        keys["gemini_key"] = line.split("：")[-1].strip()
+                    elif "硅基流动" in line.lower() and "api" in line.lower():
+                        keys["siliconflow_key"] = line.split("：")[-1].strip()
+        save_settings(keys)
+        return keys
+    return settings
+
 
 def save_settings(data: dict):
-    with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
+    """Transitional shadow writer.
+
+    Writes the exact flat dict to legacy ``settings.json`` as before, and
+    splits the same values into ``config.json`` (non-secret) and
+    ``secrets.json`` (secret) atomically under the store lock. The legacy
+    write is removed in T11.
+    """
+    global _STORE_STATE
+    _STORE_STATE = config_store.write_from_flat(
+        DATA_DIR,
+        data,
+        environ=os.environ,
+        legacy_settings_path=SETTINGS_PATH,
+    )
+
+
+def get_secret(name: str) -> str:
+    """Resolve one secret through the store (env > secrets.json > legacy).
+
+    During the expand phase existing code still mutates the shared ``SETTINGS``
+    dict directly, so the store snapshot wins when it has a value and the flat
+    dict is the compatibility fallback (it is also what ``save_settings``
+    persists back into ``secrets.json``).
+    """
+    if _STORE_STATE is not None:
+        value = _STORE_STATE.get_secret(name, environ=os.environ)
+        if value:
+            return value
+    return str(SETTINGS.get(name) or "")
+
+
+def update_config(updates: dict) -> None:
+    """Explicit non-secret update for future callers (flat key names)."""
+    global _STORE_STATE
+    _STORE_STATE = config_store.update_config(
+        DATA_DIR, updates, environ=os.environ
+    )
+    SETTINGS.clear()
+    SETTINGS.update(_STORE_STATE.to_flat_settings())
+
+
+def set_secret(name: str, value: str) -> None:
+    """Explicit secret write for future callers."""
+    global _STORE_STATE
+    _STORE_STATE = config_store.write_secret(
+        DATA_DIR, name, value, environ=os.environ
+    )
+    SETTINGS.clear()
+    SETTINGS.update(_STORE_STATE.to_flat_settings())
+
+
+def clear_secret(name: str) -> None:
+    """Explicit secret clear for future callers (env overrides still win)."""
+    global _STORE_STATE
+    _STORE_STATE = config_store.clear_secret(DATA_DIR, name, environ=os.environ)
+    SETTINGS.clear()
+    SETTINGS.update(_STORE_STATE.to_flat_settings())
+
 
 SETTINGS = load_settings()
 
@@ -193,14 +276,14 @@ def normalize_sentinel_route(value) -> str:
 
 def get_key(provider: str) -> str:
     if provider == "elevenlabs":
-        return SETTINGS.get("elevenlabs_tts_key", "")
+        return get_secret("elevenlabs_tts_key")
     if provider == "gemini":
-        return SETTINGS.get("gemini_key", "")
+        return get_secret("gemini_key")
     if provider == "gemini_free":
-        return SETTINGS.get("gemini_free_key", "") or SETTINGS.get("gemini_key", "")
+        return get_secret("gemini_free_key") or get_secret("gemini_key")
     if provider == "minimax":
-        return SETTINGS.get("minimax_tts_key", "")
-    return SETTINGS.get("siliconflow_key", "")
+        return get_secret("minimax_tts_key")
+    return get_secret("siliconflow_key")
 
 def get_sentinel_config() -> dict:
     """
@@ -220,7 +303,7 @@ def get_sentinel_config() -> dict:
         }
 
     base_url = SETTINGS.get("sentinel_base_url", "").strip()
-    api_key = SETTINGS.get("sentinel_api_key", "").strip()
+    api_key = get_secret("sentinel_api_key").strip()
     model = SETTINGS.get("sentinel_model", "").strip()
     if base_url and api_key:
         # 自定义中转站 / 硅基流动等 OpenAI 兼容
@@ -252,7 +335,7 @@ def get_embedding_config() -> dict:
     返回: {"base_url": str, "api_key": str, "model": str, "use_openai": bool}
     """
     base_url = SETTINGS.get("embedding_base_url", "").strip()
-    api_key = SETTINGS.get("embedding_api_key", "").strip()
+    api_key = get_secret("embedding_api_key").strip()
     model = SETTINGS.get("embedding_model", "").strip()
     if base_url and api_key:
         return {
@@ -387,7 +470,12 @@ def _read_antigravity_models() -> dict:
 
 ANTIGRAVITY_MODELS = _read_antigravity_models()
 
-VERTEX_CREDENTIALS_PATH = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local" / "share") / "AionsHome" / "credentials" / "vertex.json"
+_DEFAULT_VERTEX_CREDENTIALS_PATH = Path(
+    os.environ.get("LOCALAPPDATA") or Path.home() / ".local" / "share"
+) / "AionsHome" / "credentials" / "vertex.json"
+VERTEX_CREDENTIALS_PATH = Path(
+    os.environ.get("VERTEX_CREDENTIALS_PATH") or _DEFAULT_VERTEX_CREDENTIALS_PATH
+).expanduser()
 
 BUILTIN_MODELS = {
     # "硅基GLM-5.2":      {"provider": "siliconflow", "model": "zai-org/GLM-5.2", "vision": False},

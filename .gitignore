@@ -16,6 +16,10 @@ venv/
 aion-chat/data/chat.db
 aion-chat/data/default_routine.json
 aion-chat/data/settings.json
+aion-chat/data/config.json
+aion-chat/data/secrets.json
+aion-chat/data/*.bak-*
+aion-chat/data/.config.lock
 aion-chat/data/worldbook.json
 aion-chat/data/chat_status.json
 aion-chat/data/digest_anchor.json
