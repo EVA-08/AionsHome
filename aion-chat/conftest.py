@@ -9,7 +9,6 @@ directory instead of the checked-in ``aion-chat/data/``.
 from __future__ import annotations
 
 import atexit
-import json
 import os
 import shutil
 import sys
