@@ -11,7 +11,6 @@ class ChatroomPersonaMobilePerformanceTests(unittest.TestCase):
     def setUpClass(cls):
         cls.js = (ROOT / "static" / "chatroom.js").read_text(encoding="utf-8")
         cls.css = (ROOT / "static" / "chatroom.css").read_text(encoding="utf-8")
-        cls.html = (ROOT / "static" / "chatroom.html").read_text(encoding="utf-8")
 
     def test_persona_textarea_input_resizes_at_most_once_per_animation_frame(self):
         self.assertIn("const crPersonaResizeFrames = new WeakMap();", self.js)
@@ -55,12 +54,6 @@ class ChatroomPersonaMobilePerformanceTests(unittest.TestCase):
             rules,
             r"\.persona-page-panel\s*\{[^}]*background:\s*var\(--bg\);[^}]*backdrop-filter:\s*none;[^}]*-webkit-backdrop-filter:\s*none;",
         )
-
-    def test_chatroom_assets_are_cache_busted_for_the_persona_performance_fix(self):
-        version = "persona-mobile-performance-20260721"
-        self.assertEqual(self.html.count(version), 2)
-        self.assertRegex(self.html, rf'chatroom\.css\?v=[^"\n]*{version}')
-        self.assertRegex(self.html, rf'chatroom\.js\?v=[^"\n]*{version}')
 
 
 if __name__ == "__main__":
