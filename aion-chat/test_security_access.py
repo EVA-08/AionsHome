@@ -123,6 +123,26 @@ class IpGeolocationResolverTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual([], calls)
 
+    async def test_disabled_switch_skips_the_external_lookup(self):
+        calls = []
+
+        def fetch(ip, timeout):
+            calls.append(ip)
+            raise AssertionError("ipwho.is must not be called when disabled")
+
+        resolver = IpGeolocationResolver(
+            Path(self.temp_dir.name),
+            clock=self.clock,
+            fetcher=fetch,
+            enabled=lambda: False,
+        )
+
+        result = await resolver.resolve("8.8.8.8", "public")
+
+        self.assertEqual([], calls)
+        self.assertEqual("unknown", result["location_kind"])
+        self.assertEqual("暂时无法确定", result["location"])
+
     async def test_public_location_is_sanitized_and_cached_for_seven_days(self):
         calls = []
 

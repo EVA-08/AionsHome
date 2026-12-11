@@ -285,6 +285,11 @@ def update_integration(section: str, updates: dict) -> dict:
     return get_integration(section)
 
 
+def integration_enabled(name: str, *, default: bool = False) -> bool:
+    """Whether one integration switch is on (code default when absent)."""
+    return bool(get_integration(name).get("enabled", default))
+
+
 def secrets_configured() -> dict[str, bool]:
     """Top-level secret names mapped to whether a value is effectively set."""
     return {

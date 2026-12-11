@@ -6,7 +6,11 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from taobao_shopping import ACTIVE_TRIPS, SHOPPING_LOCK, check_connection, get_store, roam, search_and_record
+import config
+from taobao_shopping import (
+    ACTIVE_TRIPS, SHOPPING_LOCK, check_connection, get_store,
+    normalize_connection_settings, roam, search_and_record,
+)
 
 router = APIRouter(prefix="/api/taobao", tags=["taobao"])
 _tasks: set[asyncio.Task] = set()
@@ -75,9 +79,19 @@ async def settings(body: SettingsBody):
     if SHOPPING_LOCK.locked():
         raise HTTPException(409, "正在逛淘宝，请结束后再修改连接设置")
     try:
-        return await (await get_store()).set_settings(body.model_dump())
+        values = normalize_connection_settings(body.model_dump())
+        config.update_integration("taobao", {
+            "transport": values["transport"],
+            "url": values["url"],
+            "enabled": values["autonomy_enabled"],
+        })
     except ValueError as exc:
         raise HTTPException(400, str(exc))
+    except config.ConfigValidationError as exc:
+        raise HTTPException(400, str(exc))
+    except config.ConfigLockTimeout as exc:
+        raise HTTPException(503, str(exc))
+    return await (await get_store()).settings()
 
 
 @router.post("/check")

@@ -612,6 +612,47 @@ def test_unknown_config_field_is_rejected_with_400(store_settings, app_client):
     assert response.status_code == 400
 
 
+def test_info_integration_settings_persist_through_the_store(
+    store_settings, app_client
+):
+    import config
+
+    tavily_key = "NEW_TAVILY_SECRET_0123456789"
+    luckin_token = "NEW_LUCKIN_TOKEN_0123456789"
+    netease_cookie = "NEW_NETEASE_COOKIE_0123456789"
+
+    response = app_client.put(
+        "/api/settings",
+        json={
+            "luckin_mcp_enabled": True,
+            "luckin_mcp_token": luckin_token,
+            "luckin_default_longitude": "116.4",
+            "luckin_default_latitude": "39.9",
+            "tavily_api_key": tavily_key,
+            "netease_music_u": netease_cookie,
+        },
+    )
+
+    assert response.status_code == 200
+    _assert_no_plaintext(
+        response.json(), raws=(tavily_key, luckin_token, netease_cookie)
+    )
+
+    assert config.get_integration("luckin")["enabled"] is True
+    assert config.get_integration("luckin")["longitude"] == "116.4"
+    assert config.get_secret("luckin_mcp_token") == luckin_token
+    assert config.get_secret("tavily_api_key") == tavily_key
+    assert config.get_secret("netease_music_u") == netease_cookie
+
+    root = Path(config.DATA_DIR)
+    config_raw = json.loads(_read_bytes(root, "config.json"))
+    secrets_raw = json.loads(_read_bytes(root, "secrets.json"))["secrets"]
+    assert config_raw["integrations"]["luckin"]["enabled"] is True
+    assert secrets_raw["tavily_api_key"] == tavily_key
+    assert secrets_raw["luckin_mcp_token"] == luckin_token
+    assert secrets_raw["netease_music_u"] == netease_cookie
+
+
 def test_core_endpoints_persist_through_the_store(
     store_settings, app_client, monkeypatch
 ):
