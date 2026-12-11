@@ -156,10 +156,11 @@ class ImageStudioTests(unittest.IsolatedAsyncioTestCase):
         png = make_png_bytes("purple")
         gif = make_gif_bytes()
 
-        async def fake_codex(p, s, i, references=None):
+        async def fake_codex(p, s, i, references=None, raise_errors=False):
             return await album.save_generated_image(png, prompt=p, model="codex/image-generation")
 
-        async def fake_flow(p, s, i, references=None, model=None, **kw):
+        async def fake_flow(p, s, i, references=None, model=None, flow_job_id=None,
+                            on_flow_job=None, raise_errors=False, **kw):
             return await album.save_generated_image(png, prompt=p, model=f"flowai/{model}")
 
         async def fake_openai(p, s, i, b, k, m, references=None, output_format=None, **kw):
@@ -173,8 +174,8 @@ class ImageStudioTests(unittest.IsolatedAsyncioTestCase):
                 provider="codex",
                 extra={"gemini_key": "gem-key"},
             ),
-            patch("codex_image_gen.generate_codex_image", AsyncMock(side_effect=fake_codex)) as codex_mock,
-            patch("flowai_image_gen.generate_flowai_image", AsyncMock(side_effect=fake_flow)) as flow_mock,
+            patch("image_gen._generate_codex_image", AsyncMock(side_effect=fake_codex)) as codex_mock,
+            patch("image_gen._generate_flowai_image", AsyncMock(side_effect=fake_flow)) as flow_mock,
             patch("image_gen._generate_openai_image", AsyncMock(side_effect=fake_openai)) as openai_mock,
         ):
             # Gemini mocked HTTP response even though SETTINGS has codex + custom OpenAI API

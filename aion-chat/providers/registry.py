@@ -39,6 +39,7 @@ from .embedding.types import EmbeddingProvider, EmbeddingRequest, EmbeddingResul
 from .errors import CancelledError as ProviderCancelledError
 from .errors import ConfigError, ProviderError
 from .http import HttpJsonClient
+from .image.codex import CodexImageProvider
 from .image.contracts import (
     ImageCapabilities,
     ImageProvider,
@@ -46,6 +47,7 @@ from .image.contracts import (
     ImageResult,
     ProgressCallback,
 )
+from .image.flowai import FlowAIImageProvider
 from .image.gemini import GeminiImageProvider
 from .image.openai_api import OpenAIImageProvider
 from .search.base import SearchProvider
@@ -382,6 +384,11 @@ class BoundImageProvider:
     def capabilities(self) -> ImageCapabilities:
         return self._adapter.capabilities
 
+    def capabilities_for_model(self, model: str) -> ImageCapabilities:
+        """Per-model limits when an adapter declares them (Flow AI)."""
+        getter = getattr(self._adapter, "capabilities_for_model", None)
+        return getter(model) if getter is not None else self._adapter.capabilities
+
     async def generate(
         self,
         request: ImageRequest,
@@ -412,7 +419,11 @@ class BoundImageProvider:
                 category = "cancelled"
             elif category is None and error is not None:
                 category = type(error).__name__
-            metadata = dict(request.metadata)
+            metadata = {
+                key: value
+                for key, value in dict(request.metadata).items()
+                if not str(key).startswith("_") and not callable(value)
+            }
             self._sink.record(
                 UsageRecord(
                     capability=self.capability,
@@ -1146,9 +1157,31 @@ def build_registry(
         "openai": OpenAIAsrProvider(http=http),
         "dashscope": DashScopeAsrProvider(ws_factory=options.get("ws")),
     }
+
+    def _snapshot_enabled(name: str) -> bool:
+        integrations = (
+            config_snapshot.get("integrations")
+            if isinstance(config_snapshot, Mapping)
+            else None
+        )
+        section = (
+            integrations.get(name) if isinstance(integrations, Mapping) else None
+        )
+        return bool(section.get("enabled", False)) if isinstance(section, Mapping) else False
+
+    codex_image_options = {"integration_enabled": _snapshot_enabled}
+    codex_image_options.update(dict(options.get("codex_image") or {}))
+    flowai_image_options = {"integration_enabled": _snapshot_enabled}
+    flowai_image_options.update(dict(options.get("flowai_image") or {}))
     image_adapters: dict[str, ImageProvider] = {
         "gemini": GeminiImageProvider(get_secret, http=http),
         "openai_api": OpenAIImageProvider(http=http),
+        "codex": CodexImageProvider(
+            _cli_transport(options, "codex_image"), **codex_image_options
+        ),
+        "flowai": FlowAIImageProvider(
+            _cli_transport(options, "flowai_image"), **flowai_image_options
+        ),
     }
     embedding_adapter = (
         _build_embedding_adapter(embedding, get_secret, embedding_http)

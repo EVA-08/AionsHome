@@ -1,4 +1,9 @@
-"""Generate a single image through the user's authenticated FlowWall MCP."""
+"""Generate a single image through the user's authenticated FlowWall MCP.
+
+The MCP session is exposed as a CLI event stream for
+:class:`providers.image.flowai.FlowAIImageProvider`; this module keeps the
+legacy session/upload/download seams and the album sink.
+"""
 import asyncio
 import json
 import mimetypes
@@ -17,10 +22,12 @@ from album import MAX_IMAGE_BYTES, save_generated_image
 from config import integration_enabled, validate_flowai_model
 from codex_app_server import _close_process, _request, _write_json
 from codex_image_gen import _prepare_reference_paths
-
+from providers.cli import CliEvent
+from providers.errors import ProviderError, TimeoutError as ProviderTimeoutError
 
 FLARE = 'gpt_image2_5_flare'
 REFERENCE_LIMITS = {FLARE: 16, 'seedream_5_5': 10}
+_ASPECT_RE = re.compile(r'(?<!\d)(21:9|16:9|3:2|4:3|1:1|3:4|2:3|9:16)(?!\d)')
 
 
 @asynccontextmanager
@@ -125,48 +132,51 @@ def _check_reference_limit(refs, limit):
         raise ValueError(f'当前 Flow AI 模型最多支持 {limit} 张参考图')
 
 
-async def generate_flowai_image(prompt, is_selfie, source_identity, *, model, references=None,
-                                flow_job_id=None, on_flow_job=None):
-    if not integration_enabled('flowwall_image'):
-        raise ValueError('FlowWall 生图集成未开启')
-    from image_anchors import format_reference_label
-    if not flow_job_id:
-        model = validate_flowai_model(model)
-    refs = list(references or [])
-    reference_bytes = None
-    has_character_ref = any(r.get('kind') != 'user_ref' for r in refs)
-    if is_selfie and not has_character_ref:
-        from image_gen import _selfie_reference_path
-        path = _selfie_reference_path(source_identity)
-        reference_bytes = path.read_bytes()
-        refs.insert(0, {'name': '自拍主角', 'path': path})
-    if not flow_job_id and model in REFERENCE_LIMITS:
-        _check_reference_limit(refs, REFERENCE_LIMITS[model])
-    labels = [label for i, r in enumerate(refs, 1) if (label := format_reference_label(i, r))]
-    aspect = re.search(r'(?<!\d)(21:9|16:9|3:2|4:3|1:1|3:4|2:3|9:16)(?!\d)', prompt.replace('：', ':'))
+def _aspect_for(prompt):
+    match = _ASPECT_RE.search(str(prompt or '').replace('：', ':'))
+    return match.group() if match else ''
+
+
+async def flowai_image_event_stream(request):
+    """Run one Flow AI job and expose its normalized CLI events.
+
+    ``request.metadata`` carries ``flow_job_id`` (resume a remote ticket) and
+    ``on_flow_job`` (remember or clear the ticket).  The metadata callback is
+    awaited exactly where the legacy Flow AI implementation called it.
+    """
+    model = request.model
+    prompt = request.prompt
+    paths = list(request.image_paths)
+    metadata = dict(request.metadata or {})
+    flow_job_id = metadata.get('flow_job_id')
+    on_flow_job = metadata.get('on_flow_job')
+    aspect = metadata.get('aspect') or _aspect_for(prompt)
     try:
-        async with asyncio.timeout(600), _flow_session() as call, httpx.AsyncClient(timeout=60) as client:
+        async with asyncio.timeout(request.timeout or 600), _flow_session() as call, httpx.AsyncClient(timeout=60) as client:
             if not flow_job_id:
-                request = {'model': model, 'prompt': '\n'.join([*labels, prompt])}
+                image_request = {'model': model, 'prompt': prompt}
                 if model in REFERENCE_LIMITS:
-                    request['resolution'] = '1K'
+                    image_request['resolution'] = '1K'
                 else:
                     details = await call('get_node_kind_details', {'kind': 'image', 'model': model})
                     if details.get('model') != model:
                         raise ValueError(f'Flow AI 未找到生图模型 {model}，请核对模型 ID')
-                    _check_reference_limit(refs, details.get('reference_image_limit'))
+                    _check_reference_limit(paths, details.get('reference_image_limit'))
                 if aspect:
-                    request['aspect'] = aspect.group()
-                if refs:
+                    image_request['aspect'] = aspect
+                if paths:
                     with tempfile.TemporaryDirectory(prefix='aionshome-flowai-') as tmp:
-                        paths = await _prepare_reference_paths([r['path'] for r in refs], tmp)
-                        request['reference_image_urls'] = await _upload_references(call, client, list(map(Path, paths)), model)
-                submitted = await call('generate_image', request)
+                        prepared = await _prepare_reference_paths(paths, tmp)
+                        image_request['reference_image_urls'] = await _upload_references(
+                            call, client, list(map(Path, prepared)), model
+                        )
+                submitted = await call('generate_image', image_request)
                 flow_job_id = submitted.get('generation_id')
                 if not flow_job_id:
                     raise ValueError('Flow AI 未返回生成任务号')
                 if on_flow_job:
                     await on_flow_job(flow_job_id)
+                yield CliEvent('status', text=f'submitted:{flow_job_id}')
             while True:
                 state = await call('get_generation_status', {'generation_id': flow_job_id})
                 status = state.get('status')
@@ -175,12 +185,15 @@ async def generate_flowai_image(prompt, is_selfie, source_identity, *, model, re
                     if not urls:
                         raise ValueError('Flow AI 已完成任务，但未返回图片')
                     data = await _download_image(client, urls[0])
-                    break
+                    yield CliEvent('image', image={'data': data, 'mime_type': 'image/png'})
+                    return
                 if status in ('failed', 'cancelled', 'canceled', 'rejected', 'error'):
                     if on_flow_job:
                         await on_flow_job(None)
                     raise ValueError('Flow AI 生图任务失败，可重新生成')
                 await asyncio.sleep(4)
+    except (asyncio.CancelledError, GeneratorExit):
+        raise
     except (TimeoutError, ValueError):
         raise
     except httpx.TimeoutException:
@@ -190,5 +203,53 @@ async def generate_flowai_image(prompt, is_selfie, source_identity, *, model, re
     except Exception as exc:
         # Transport exceptions can include signed URLs. Keep them out of the chat and logs.
         raise ValueError(f'Flow AI 连接或响应异常（{type(exc).__name__}），请检查本机 flowwall MCP 登录状态') from None
-    return await save_generated_image(data, prompt=prompt, model=f'flowai/{model}', actor=source_identity,
-                                      kind='selfie' if is_selfie else 'draw', reference_bytes=reference_bytes)
+
+
+def build_flowai_image_adapter(transport=None):
+    """Compose the provider adapter over this module's legacy seams."""
+    from providers.cli import CliTransport
+    from providers.image.flowai import FlowAIImageProvider
+
+    return FlowAIImageProvider(
+        transport or CliTransport(flowai_image_event_stream),
+        integration_enabled=integration_enabled,
+    )
+
+
+def _legacy_error(exc):
+    if isinstance(exc, ProviderTimeoutError):
+        return TimeoutError(str(exc) or 'Flow AI 生图请求超时')
+    if isinstance(exc, ProviderError):
+        return ValueError(str(exc) or 'Flow AI 生图失败')
+    return exc
+
+
+async def generate_flowai_image(prompt, is_selfie, source_identity, *, model, references=None,
+                                flow_job_id=None, on_flow_job=None):
+    if not integration_enabled('flowwall_image'):
+        raise ValueError('FlowWall 生图集成未开启')
+    if not flow_job_id:
+        model = validate_flowai_model(model)
+    from image_gen import _prepare_cli_image_references
+    from providers.image.contracts import ImageRequest
+
+    prepared, reference_bytes = _prepare_cli_image_references(
+        is_selfie, source_identity, references
+    )
+    request = ImageRequest(
+        prompt=prompt,
+        model=model,
+        is_selfie=is_selfie,
+        references=prepared,
+        metadata={'flow_job_id': flow_job_id, 'on_flow_job': on_flow_job},
+    )
+    try:
+        result = await build_flowai_image_adapter().generate(request)
+    except (asyncio.CancelledError, GeneratorExit):
+        raise
+    except Exception as exc:
+        raise _legacy_error(exc) from None
+    return await save_generated_image(
+        result.data, prompt=prompt, model=f'flowai/{model}', actor=source_identity,
+        kind='selfie' if is_selfie else 'draw', reference_bytes=reference_bytes,
+    )

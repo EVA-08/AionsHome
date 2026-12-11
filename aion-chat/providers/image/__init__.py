@@ -1,5 +1,12 @@
-"""Image capability: contracts and HTTP provider adapters."""
+"""Image capability: contracts, HTTP and CLI provider adapters."""
 
+from .codex import (
+    CODEX_IMAGE_AGENT,
+    CODEX_IMAGE_BACKUP_DELAY,
+    CODEX_IMAGE_MODEL,
+    CODEX_IMAGE_TIMEOUT,
+    CodexImageProvider,
+)
 from .contracts import (
     ImageCapabilities,
     ImageProvider,
@@ -7,6 +14,12 @@ from .contracts import (
     ImageRequest,
     ImageResult,
     ProgressCallback,
+)
+from .flowai import (
+    FLOWAI_DEFAULT_MODEL,
+    FLOWAI_MODEL_LIMITS,
+    FlowAIImageProvider,
+    flowai_capabilities,
 )
 from .gemini import DEFAULT_IMAGE_MODEL, GeminiImageProvider
 from .openai_api import (
@@ -26,6 +39,15 @@ __all__ = [
     "ImageRequest",
     "ImageResult",
     "ProgressCallback",
+    "CODEX_IMAGE_AGENT",
+    "CODEX_IMAGE_BACKUP_DELAY",
+    "CODEX_IMAGE_MODEL",
+    "CODEX_IMAGE_TIMEOUT",
+    "CodexImageProvider",
+    "FLOWAI_DEFAULT_MODEL",
+    "FLOWAI_MODEL_LIMITS",
+    "FlowAIImageProvider",
+    "flowai_capabilities",
     "DEFAULT_IMAGE_MODEL",
     "GeminiImageProvider",
     "GIF_MODELS",
