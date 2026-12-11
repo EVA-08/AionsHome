@@ -117,12 +117,6 @@
   transition: transform .18s ease;
 }
 .settings-card[open] .summary-chevron { transform: rotate(90deg); }
-.transport-settings-card {
-  margin-top: 28px;
-}
-.transport-settings-card .summary-title strong {
-  color: #ffad8c;
-}
 .card-body {
   padding: 0 18px 18px;
 }
@@ -469,9 +463,6 @@ body[data-theme="light"] .summary-title strong,
 body[data-theme="light"] .route-title {
   color: #24304f;
 }
-body[data-theme="light"] .transport-settings-card .summary-title strong {
-  color: #c85f43;
-}
 body[data-theme="light"] .action-btn.secondary {
   color: rgba(31,42,68,.75);
   background: rgba(255,255,255,.65);
@@ -800,20 +791,6 @@ body[data-theme="light"] .image-preset-badge {
         <div class="section-actions">
           <button class="action-btn add" type="button" onclick="addCustomRoute()">＋ 添加线路</button>
         </div>
-      </div>
-    </details>
-
-    <details class="settings-card transport-settings-card">
-      <summary>
-        <div class="summary-title">
-          <strong>实时聊天传输模式</strong>
-          <span id="modelTransportModeSummary">所有模型统一使用安全实时流式</span>
-        </div>
-        <span class="summary-chevron">›</span>
-      </summary>
-      <div class="card-body">
-        <p class="hint">所有线路（包括新增模型）自动使用实时流式。日常回复最多 3000 字符，小剧场使用独立额度；仅对明显异常或持续的大段重复自动停止，也可以随时手动停止。</p>
-        <div id="modelTransportModeList" class="route-list"></div>
       </div>
     </details>
 
@@ -1193,15 +1170,6 @@ function escAttr(value) {
 
 function makeRouteId() {
   return "custom_route_" + Date.now() + "_" + Math.random().toString(16).slice(2, 8);
-}
-
-function renderModelTransportModes() {
-  var list = $("modelTransportModeList");
-  if (list) list.innerHTML = '<div class="empty-route">已统一启用，无需逐个设置。</div>';
-}
-
-function collectModelTransportModes() {
-  return {}; // Retire historical per-model switches on the next settings save.
 }
 
 function newCustomModel() {
@@ -1834,7 +1802,6 @@ function updateAsrProviderUi(usePreset) {
   $("luckinShopKeywordInput").value = s.luckin_default_shop_keyword || "";
   customModelRoutes = normalizeRoutesForUi(s.custom_model_routes || []);
   renderCustomRoutes();
-  renderModelTransportModes();
   refreshPhoneScreenStatus();
   refreshFloatingChatStatus();
   refreshMediaCacheStatus();
@@ -1928,8 +1895,7 @@ async function saveSettings() {
     luckin_default_longitude: $("luckinLongitudeInput").value.trim(),
     luckin_default_latitude: $("luckinLatitudeInput").value.trim(),
     luckin_default_shop_keyword: $("luckinShopKeywordInput").value.trim(),
-    custom_model_routes: customRoutes,
-    model_transport_modes: collectModelTransportModes()
+    custom_model_routes: customRoutes
   });
   imageGenPresets = normalizeImagePresetsForUi(
     saveRes.image_gen_api_presets || collectedImagePresets.presets,
