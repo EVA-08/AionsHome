@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from ai_providers import build_multimodal_messages, call_aipro, call_custom_openai, call_gemini, call_siliconflow
+from ai_providers import build_multimodal_messages, call_custom_openai, call_gemini
 from routes import chat as chat_routes
 from stream_safety import StreamActivity
 
@@ -89,7 +89,7 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
     async def test_normal_stop_and_final_usage_close_completed_relay_streams(self):
         stop = {'choices': [{'delta': {'content': 'last'}, 'finish_reason': 'stop'}]}
         usage = {'usage': {'prompt_tokens': 5, 'completion_tokens': 2, 'total_tokens': 7}}
-        for provider in ('custom_openai', 'aipro', 'siliconflow'):
+        for provider in ('custom_openai',):
             for frames in ([{**stop, **usage}], [stop, usage]):
                 with self.subTest(provider=provider, frames=len(frames)):
                     try:
@@ -100,7 +100,7 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(meta['total_tokens'], 7)
 
     async def test_intermediate_usage_and_incomplete_stream_still_time_out(self):
-        for provider in ('custom_openai', 'aipro', 'siliconflow'):
+        for provider in ('custom_openai',):
             with self.subTest(provider=provider), self.assertRaises(httpx.ReadTimeout):
                 await self._replay_completion(provider, [
                     {'usage': {'total_tokens': 1}},
@@ -108,7 +108,7 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
                 ])
 
     async def test_reasoning_only_frames_remain_activity_without_meta_requirement(self):
-        for provider in ('custom_openai', 'aipro', 'siliconflow', 'gemini'):
+        for provider in ('custom_openai', 'gemini'):
             with self.subTest(provider=provider):
                 frame = ({'candidates': [{'content': {'parts': [{'thought': True, 'text': 'thinking'}]}}]}
                          if provider == 'gemini' else {'choices': [{'delta': {'reasoning_content': 'thinking'}}]})
@@ -368,7 +368,7 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse("max_tokens" in payload and "max_completion_tokens" in payload)
 
     async def test_chat_providers_ignore_legacy_temperature_and_keep_output_limit(self):
-        for provider in (call_siliconflow, call_aipro, call_gemini):
+        for provider in (call_gemini,):
             with self.subTest(provider=provider.__name__):
                 factory = fake_client_factory(FakeStreamResponse(lines=["data: [DONE]"]))
                 with patch("ai_providers.httpx.AsyncClient", new=factory):
@@ -441,7 +441,7 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(base64.b64decode(audio_part["input_audio"]["data"]), audio_bytes)
 
-    async def test_builtin_aipro_accepts_sse_data_without_space(self):
+    async def test_custom_openai_accepts_sse_data_without_space(self):
         response = FakeStreamResponse(
             status_code=200,
             lines=[
@@ -450,15 +450,12 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
-        with (
-            patch("ai_providers.get_key", return_value="test-key"),
-            patch("ai_providers.httpx.AsyncClient", new=fake_client_factory(response)),
-        ):
+        with patch("ai_providers.httpx.AsyncClient", new=fake_client_factory(response)):
             chunks = [
                 chunk
-                async for chunk in call_aipro(
+                async for chunk in call_custom_openai(
                     [{"role": "user", "content": "hello"}],
-                    "unit-model",
+                    {"base_url": "https://relay.example/v1", "model": "unit-model"},
                 )
             ]
 
@@ -509,19 +506,16 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(chunks, [raw])
 
-    async def test_builtin_aipro_http_error_yields_raw_response_body(self):
+    async def test_custom_openai_relay_http_error_yields_raw_response_body(self):
         raw = '{"error":{"message":"aipro raw failure"},"trace_id":"relay-456"}'
         response = FakeStreamResponse(status_code=500, body=raw.encode("utf-8"))
 
-        with (
-            patch("ai_providers.get_key", return_value="test-key"),
-            patch("ai_providers.httpx.AsyncClient", new=fake_client_factory(response)),
-        ):
+        with patch("ai_providers.httpx.AsyncClient", new=fake_client_factory(response)):
             chunks = [
                 chunk
-                async for chunk in call_aipro(
+                async for chunk in call_custom_openai(
                     [{"role": "user", "content": "hello"}],
-                    "unit-model",
+                    {"base_url": "https://relay.example/v1", "model": "unit-model"},
                 )
             ]
 
