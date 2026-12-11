@@ -322,7 +322,6 @@ def sanitize_filename(name):
 # ── 模型配置 ─────────────────────────────────────
 CUSTOM_OPENAI_PROVIDER = "custom_openai"
 CUSTOM_REASONING_EFFORTS = {"low", "high", "max"}
-MODEL_TRANSPORT_MODES = {"legacy", "safe_live"}
 DEPRECATED_MODEL_PROVIDERS = {"gemini_cli"}
 DEPRECATED_MODEL_KEYS = {"CLI-3.1pro", "AGY-3.1pro"}
 
@@ -396,19 +395,6 @@ if not VERTEX_CREDENTIALS_PATH.is_file():
 
 def _clean_text(value) -> str:
     return str(value or "").strip()
-
-
-def normalize_model_transport_modes(value) -> dict[str, str]:
-    """Keep only explicit, supported per-model transport overrides."""
-    if not isinstance(value, dict):
-        return {}
-    normalized: dict[str, str] = {}
-    for raw_key, raw_mode in value.items():
-        key = _clean_text(raw_key)
-        mode = _clean_text(raw_mode).lower()
-        if key and mode in MODEL_TRANSPORT_MODES:
-            normalized[key] = mode
-    return normalized
 
 
 def normalize_custom_model_routes(value) -> list[dict]:
@@ -532,8 +518,6 @@ def replace_antigravity_models(models: dict, *, persist: bool = False) -> None:
 MODELS = {}
 refresh_custom_models()
 
-DEFAULT_MODEL = "Gemini-3.5-flash"
-
 
 def model_supports_safe_live(model_key: str | None) -> bool:
     """Every registered route uses the same checked text stream."""
@@ -558,6 +542,15 @@ def iter_visible_models():
     for key, cfg in MODELS.items():
         if not is_model_deprecated(key):
             yield key, cfg
+
+
+def _first_visible_model_key() -> str:
+    for key, _cfg in iter_visible_models():
+        return key
+    return ""
+
+
+DEFAULT_MODEL = _first_visible_model_key()
 
 
 def resolve_model_key(model_key: str | None) -> str:

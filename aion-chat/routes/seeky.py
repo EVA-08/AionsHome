@@ -21,7 +21,7 @@ from ws import manager
 
 
 router = APIRouter(prefix="/api/seeky", tags=["seeky"])
-DEFAULT_SEEKY_MODEL = "Gemini-3.1-lite" if "Gemini-3.1-lite" in MODELS else DEFAULT_MODEL
+DEFAULT_SEEKY_MODEL = DEFAULT_MODEL
 
 DEFAULT_SEEKY_PERSONA = """你是 Seeky，一只住在 AionsHome 里的数据小鲸鱼，也是一只独立的桌面宠物。
 你不扮演 Aion 或 Connor，也不读取他们的聊天记录。你的记忆、对话和配置都属于 Seeky 自己。
