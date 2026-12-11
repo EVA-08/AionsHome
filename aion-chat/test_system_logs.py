@@ -118,8 +118,10 @@ class SystemLogTests(unittest.IsolatedAsyncioTestCase):
         client = httpx.AsyncClient(transport=httpx.MockTransport(respond), trust_env=False)
         meta = {}
         with patch("ai_providers.httpx.AsyncClient", return_value=client):
-            chunks = [c async for c in ai_providers.call_siliconflow(
-                [{"role": "user", "content": "wake up"}], "test-model", meta)]
+            chunks = [c async for c in ai_providers.call_custom_openai(
+                [{"role": "user", "content": "wake up"}],
+                {"base_url": "https://relay.example/v1", "model": "test-model"},
+                meta)]
         self.assertEqual(chunks, ["hello"])
         self.assertIn("system_log_id", meta)
         from system_logs import list_logs
@@ -161,7 +163,7 @@ class SystemLogTests(unittest.IsolatedAsyncioTestCase):
         snapshot = dict(enabled=True,epoch=1,items=[],menus=[],proposals=[],preferences={},pending=[],errors=[])
         def generate(messages):
             return ai_providers.stream_ai(messages,"test-model",meta)
-        with patch.dict(ai_providers.MODELS,{"test-model":{"provider":"siliconflow","model":"test"}}), \
+        with patch.dict(ai_providers.MODELS,{"test-model":{"provider":"custom_openai","model":"test","base_url":"https://relay.example/v1"}}), \
              patch.object(ai_providers.httpx,"AsyncClient",side_effect=client), \
              patch.object(ai_providers,"with_current_device_context",side_effect=lambda msgs:msgs+[{"role":"user","content":"当前设备样例"}]), \
              patch.object(kitchen_chat.kitchen,"enabled",return_value=True), \
