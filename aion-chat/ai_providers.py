@@ -16,7 +16,7 @@ import tempfile
 import hashlib
 import io
 
-from config import get_key, MODELS, UPLOADS_DIR, ALBUM_IMAGES_DIR, CODEX_UPLOADS_DIR, SCREENSHOTS_DIR, SETTINGS, get_sentinel_config, DATA_DIR, resolve_model_key, is_model_deprecated
+from config import get_key, MODELS, UPLOADS_DIR, ALBUM_IMAGES_DIR, CODEX_UPLOADS_DIR, SCREENSHOTS_DIR, SETTINGS, get_sentinel_config, DATA_DIR, resolve_model_key, is_model_deprecated, GEMINI_SAFETY_SETTINGS, openai_compatible_url
 from codex_app_server import (
     CodexAppServerEvent,
     build_codex_app_server_command,
@@ -634,14 +634,7 @@ async def call_siliconflow(messages: list, model: str, meta: dict | None = None,
                         pass
 
 
-# ── Gemini 安全设置（全局关闭内容过滤）─────────────
-GEMINI_SAFETY_SETTINGS = [
-    {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"},
-    {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"},
-    {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE"},
-    {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"},
-]
-
+# ── Gemini 安全设置统一在 config.GEMINI_SAFETY_SETTINGS ──
 # ── Gemini ────────────────────────────────────────
 @logged_ai_call("gemini")
 async def call_gemini(
@@ -813,23 +806,12 @@ async def call_aipro(messages: list, model: str, meta: dict | None = None, tempe
                     pass
 
 
-def _openai_chat_completions_url(base_url: str) -> str:
-    base = (base_url or "").strip().rstrip("/")
-    if not base:
-        return ""
-    if base.endswith("/chat/completions"):
-        return base
-    if base.endswith("/v1"):
-        return f"{base}/chat/completions"
-    return f"{base}/v1/chat/completions"
-
-
 # ── 自定义 OpenAI 兼容中转站 ─────────────────────────
 @logged_ai_call("custom_openai")
 async def call_custom_openai(messages: list, cfg: dict, meta: dict | None = None, temperature: float | None = None, max_tokens: int | None = None, request_timeout: float = 120):
     normal_stop_seen = False
     model = (cfg.get("model") or "").strip()
-    url = _openai_chat_completions_url(cfg.get("base_url", ""))
+    url = openai_compatible_url(cfg.get("base_url", ""))
     if not url or not model:
         yield "[自定义中转站错误] 缺少 API 地址或模型名称"
         return

@@ -5,6 +5,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
+import httpx
+
 
 ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
@@ -73,6 +75,56 @@ class SentinelRouteConfigTests(unittest.TestCase):
             self.assertNotIn("api_key", preset)
             self.assertIn("api_key_masked", preset)
         save.assert_called_once()
+
+
+class SentinelOpenAIUrlTests(unittest.TestCase):
+    """Sentinel OpenAI-compatible calls must normalize base URLs exactly once."""
+
+    def _call(self, base_url, call):
+        requests = []
+        real_client = httpx.AsyncClient
+
+        def respond(request):
+            requests.append(request)
+            return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+        def create_client(**kwargs):
+            return real_client(transport=httpx.MockTransport(respond), **kwargs)
+
+        scfg = {
+            "provider": "openai_compatible",
+            "use_openai": True,
+            "base_url": base_url,
+            "api_key": "sentinel-key",
+            "model": "sentinel-model",
+        }
+        with patch.object(memory.httpx, "AsyncClient", side_effect=create_client):
+            result = asyncio.run(call(scfg))
+        return result, requests
+
+    def test_text_base_url_ending_in_v1_is_not_duplicated(self):
+        result, requests = self._call(
+            "https://sentinel.test/v1",
+            lambda scfg: memory._call_sentinel_text(scfg, "prompt"),
+        )
+        self.assertEqual(result, "ok")
+        self.assertEqual(str(requests[-1].url), "https://sentinel.test/v1/chat/completions")
+
+    def test_vision_base_url_ending_in_v1_is_not_duplicated(self):
+        result, requests = self._call(
+            "https://sentinel.test/v1",
+            lambda scfg: memory._call_sentinel_vision(scfg, "prompt", "ZmFrZQ==", "image/jpeg"),
+        )
+        self.assertEqual(result, "ok")
+        self.assertEqual(str(requests[-1].url), "https://sentinel.test/v1/chat/completions")
+
+    def test_text_base_url_ending_in_concrete_endpoint_is_used_as_is(self):
+        result, requests = self._call(
+            "https://sentinel.test/v1/chat/completions",
+            lambda scfg: memory._call_sentinel_text(scfg, "prompt"),
+        )
+        self.assertEqual(result, "ok")
+        self.assertEqual(str(requests[-1].url), "https://sentinel.test/v1/chat/completions")
 
 
 class SentinelLunaDispatchTests(unittest.TestCase):
