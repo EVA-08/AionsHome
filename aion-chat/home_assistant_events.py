@@ -14,11 +14,12 @@ import logging
 import time
 from typing import Any
 
-from config import DATA_DIR, load_worldbook
+from config import DATA_DIR, get_integration, get_secret, load_worldbook
 
 log = logging.getLogger("home_assistant_events")
 
-HA_CONFIG_PATH = DATA_DIR / "home_assistant_mcp.json"
+# Entity rules, cooldown and the event log stay in domain files. The HA
+# url/token and the events switch now come from the config facade (#44).
 EVENT_CONFIG_PATH = DATA_DIR / "home_assistant_events.json"
 EVENT_LOG_PATH = DATA_DIR / "home_assistant_events.jsonl"
 
@@ -38,10 +39,10 @@ class HomeAssistantEventListener:
         if self._task and not self._task.done():
             return
         cfg = self._load_event_config()
-        if not cfg.get("enabled"):
+        ha = self._load_ha_config()
+        if not ha.get("events_enabled"):
             log.info("Home Assistant event listener disabled")
             return
-        ha = self._load_ha_config()
         if not ha.get("ha_url") or not ha.get("ha_token"):
             log.info("Home Assistant event listener skipped: HA config is incomplete")
             return
@@ -463,14 +464,23 @@ class HomeAssistantEventListener:
         return data if isinstance(data, dict) else {"enabled": False}
 
     def _load_ha_config(self) -> dict[str, Any]:
-        if not HA_CONFIG_PATH.exists():
-            return {}
+        """Read HA connection settings from the config facade (#44).
+
+        URL/dry-run/switches come from ``integrations.home_assistant``; the
+        token is the ``integrations.home_assistant.token`` secret. The legacy
+        ``home_assistant_mcp.json`` file is intentionally never read.
+        """
         try:
-            data = json.loads(HA_CONFIG_PATH.read_text(encoding="utf-8-sig"))
+            section = get_integration("home_assistant")
         except Exception as exc:
             log.warning("Failed to read Home Assistant config: %s", exc)
             return {}
-        return data if isinstance(data, dict) else {}
+        return {
+            "ha_url": str(section.get("url") or "").strip(),
+            "ha_token": str(get_secret("integrations.home_assistant.token") or ""),
+            "events_enabled": bool(section.get("events_enabled")),
+            "control_enabled": bool(section.get("control_enabled")),
+        }
 
     def _websocket_url(self, ha_url: str) -> str:
         base = ha_url.rstrip("/")

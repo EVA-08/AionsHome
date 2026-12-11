@@ -2,14 +2,15 @@
 Tiny Home Assistant MCP bridge.
 
 This server talks to Home Assistant's REST API. It is intentionally small:
-configure HA_URL and HA_TOKEN, connect it as a stdio MCP server, then expose a
-few generic tools for listing entities and calling services.
+configure ``integrations.home_assistant`` (or HA_URL/HA_TOKEN), connect it as a
+stdio MCP server, then expose a few generic tools for listing entities and
+calling services. Service calls require ``control_enabled``.
 """
 
 from __future__ import annotations
 
 import json
-import os
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -18,59 +19,41 @@ from mcp.server.fastmcp import FastMCP
 
 
 BASE_DIR = Path(__file__).resolve().parents[1]
+# This file is launched as a standalone stdio process, where only the
+# ``mcp_servers`` directory is on ``sys.path``. Make the project root
+# importable so the shared config facade resolves the same DATA_DIR (#44).
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
 
+import config  # noqa: E402  (path setup must run first)
 
-def _data_dir() -> Path:
-    """Honour the shared data-directory seam when run inside a redirected tree."""
-    override = os.environ.get("AIONSHOME_DATA_DIR", "").strip()
-    return Path(override).expanduser() if override else BASE_DIR / "data"
-
-
-DATA_DIR = _data_dir()
-CONFIG_PATH = DATA_DIR / "home_assistant_mcp.json"
-ALIASES_PATH = DATA_DIR / "home_assistant_aliases.json"
-
-DEFAULT_CONFIG: dict[str, Any] = {
-    "ha_url": "http://homeassistant.local:8123",
-    "ha_token": "",
-    "dry_run": True,
-    "allowed_domains": [
-        "light",
-        "switch",
-        "fan",
-        "cover",
-        "climate",
-        "humidifier",
-        "scene",
-        "script",
-    ],
-}
+# Aliases / domain allowlists stay in domain files; URL, switches, dry-run and
+# the token now come from the config facade (#44).
+ALIASES_PATH = config.DATA_DIR / "home_assistant_aliases.json"
 
 mcp = FastMCP("Home Assistant")
 
 
 def _load_config() -> dict[str, Any]:
-    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    if not CONFIG_PATH.exists():
-        CONFIG_PATH.write_text(
-            json.dumps(DEFAULT_CONFIG, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
-        return dict(DEFAULT_CONFIG)
+    """Read Home Assistant settings from the config facade.
 
+    The legacy ``home_assistant_mcp.json`` file is never read or written;
+    ``integrations.home_assistant`` supplies url/dry-run/domains/switches and
+    ``integrations.home_assistant.token`` supplies the token.
+    """
     try:
-        loaded = json.loads(CONFIG_PATH.read_text(encoding="utf-8-sig"))
+        section = config.get_integration("home_assistant")
     except Exception:
-        loaded = {}
-
-    cfg = dict(DEFAULT_CONFIG)
-    cfg.update(loaded if isinstance(loaded, dict) else {})
-
-    cfg["ha_url"] = os.getenv("HA_URL", cfg.get("ha_url", "")).rstrip("/")
-    cfg["ha_token"] = os.getenv("HA_TOKEN", cfg.get("ha_token", ""))
-    cfg["dry_run"] = _as_bool(os.getenv("HA_DRY_RUN", cfg.get("dry_run", True)))
-
-    if isinstance(cfg.get("allowed_domains"), str):
+        section = {}
+    cfg = {
+        "ha_url": str(section.get("url") or "").strip().rstrip("/"),
+        "ha_token": str(config.get_secret("integrations.home_assistant.token") or ""),
+        "dry_run": bool(section.get("dry_run", True)),
+        "allowed_domains": section.get("allowed_domains") or [],
+        "control_enabled": bool(section.get("control_enabled")),
+        "events_enabled": bool(section.get("events_enabled")),
+    }
+    if isinstance(cfg["allowed_domains"], str):
         cfg["allowed_domains"] = [
             item.strip() for item in cfg["allowed_domains"].split(",") if item.strip()
         ]
@@ -106,12 +89,6 @@ def _load_aliases() -> dict[str, Any]:
         if isinstance(data.get("blocked_aliases"), list)
         else [],
     }
-
-
-def _as_bool(value: Any) -> bool:
-    if isinstance(value, bool):
-        return value
-    return str(value).strip().lower() not in {"0", "false", "no", "off"}
 
 
 def _allowed_entity_ids() -> set[str]:
@@ -162,15 +139,26 @@ def _headers(cfg: dict[str, Any]) -> dict[str, str]:
     }
 
 
+def _control_disabled(cfg: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "ok": False,
+        "configured": _configured(cfg),
+        "message": (
+            "Home Assistant control is disabled. "
+            "Enable integrations.home_assistant.control_enabled to call services."
+        ),
+    }
+
+
 def _friendly_missing_config() -> dict[str, Any]:
     return {
         "ok": False,
         "configured": False,
         "message": (
-            "Home Assistant bridge is installed, but HA token is not configured yet. "
-            f"Edit {CONFIG_PATH} or set HA_URL and HA_TOKEN."
+            "Home Assistant bridge is installed, but HA URL/token is not "
+            "configured yet. Configure integrations.home_assistant or set "
+            "HA_URL and HA_TOKEN."
         ),
-        "config_path": str(CONFIG_PATH),
     }
 
 
@@ -187,6 +175,8 @@ async def _ha_get(path: str) -> Any:
 
 async def _ha_post(path: str, payload: dict[str, Any]) -> Any:
     cfg = _load_config()
+    if not cfg.get("control_enabled"):
+        return _control_disabled(cfg)
     if not _configured(cfg):
         return _friendly_missing_config()
 
@@ -234,7 +224,8 @@ def get_setup_status() -> dict[str, Any]:
         "has_token": bool(cfg.get("ha_token")),
         "dry_run": bool(cfg.get("dry_run", True)),
         "allowed_domains": cfg.get("allowed_domains", []),
-        "config_path": str(CONFIG_PATH),
+        "control_enabled": bool(cfg.get("control_enabled")),
+        "events_enabled": bool(cfg.get("events_enabled")),
         "aliases_path": str(ALIASES_PATH),
     }
 

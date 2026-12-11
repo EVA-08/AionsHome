@@ -1041,6 +1041,12 @@ class StoreState:
     def plain_secrets(self) -> dict[str, str]:
         return {name: value.get_secret_value() for name, value in self._secrets.items()}
 
+    def secret_names(self, prefix: str = "") -> tuple[str, ...]:
+        """Configured secret names, without any values (for hydration)."""
+        return tuple(
+            sorted(name for name in self._secrets if name.startswith(prefix))
+        )
+
     def effective_config(
         self, *, environ: Mapping[str, str] | None = None
     ) -> dict[str, Any]:

@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import sqlite3
 from datetime import datetime
@@ -25,6 +24,8 @@ from pathlib import Path
 from typing import Any, Mapping
 
 import config_store
+from mcp_headers import is_secret_header as _header_is_secret
+from mcp_headers import sanitize_server_id as _sanitize_server_id
 
 SETTINGS_FILENAME = "settings.json"
 LOCATION_FILENAME = "location_config.json"
@@ -111,23 +112,6 @@ _XHS_TARGET_SECRET_KEYS = {"target_xsec_token": "integrations.xhs.target_xsec_to
 
 _HOME_ASSISTANT_KEYS = frozenset({"ha_url", "ha_token", "dry_run", "allowed_domains"})
 
-_AUTH_HEADER_NAMES = frozenset(
-    {
-        "authorization",
-        "proxy-authorization",
-        "auth",
-        "token",
-        "cookie",
-        "set-cookie",
-        "x-api-key",
-        "api-key",
-        "apikey",
-        "x-auth-token",
-        "x-access-token",
-    }
-)
-_AUTH_HEADER_MARKERS = ("auth", "token", "cookie", "secret", "api-key", "apikey", "api_key")
-
 _FUND_KEYS = frozenset({"enabled", "tendency"})
 _TAOBAO_KEYS = {
     "transport": "transport",
@@ -188,26 +172,6 @@ def _set_nested(target: dict[str, Any], path: tuple[str, ...], value: Any) -> No
             cursor[key] = child
         cursor = child
     cursor[path[-1]] = value
-
-
-def _header_is_secret(name: str) -> bool:
-    lowered = name.strip().lower()
-    if lowered in _AUTH_HEADER_NAMES:
-        return True
-    return any(marker in lowered for marker in _AUTH_HEADER_MARKERS)
-
-
-def _sanitize_server_id(raw: Any, index: int, used: set[str]) -> str:
-    candidate = re.sub(r"[^A-Za-z0-9_-]", "_", str(raw or "").strip()).strip("_")
-    if not candidate:
-        candidate = f"server_{index}"
-    base = candidate
-    suffix = 2
-    while candidate in used:
-        candidate = f"{base}_{suffix}"
-        suffix += 1
-    used.add(candidate)
-    return candidate
 
 
 # ── Plan builder ─────────────────────────────────────────────────────────────
