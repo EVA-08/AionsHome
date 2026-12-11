@@ -17,4 +17,5 @@ async def simulate_home():
     save_location_config(cfg)
     print("\n✅ 已恢复回家状态")
 
-asyncio.run(simulate_home())
+if __name__ == "__main__":
+    asyncio.run(simulate_home())
