@@ -80,7 +80,11 @@ if ($LASTEXITCODE -ne 0) {
     exit 2
 }
 
-& $Python -c 'import pytest, pytest_timeout' 2>$null
+& $Python -c 'import sys
+try:
+    import pytest, pytest_timeout
+except Exception:
+    sys.exit(1)'
 if ($LASTEXITCODE -ne 0) {
     Write-Host 'check.ps1: pytest and pytest-timeout are required (see aion-chat/requirements-dev.txt).' -ForegroundColor Red
     exit 2
