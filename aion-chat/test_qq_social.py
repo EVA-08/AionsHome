@@ -182,7 +182,7 @@ class QQProviderTests(unittest.IsolatedAsyncioTestCase):
                   'qq-vertex':{'provider':'vertex','model':'vertex-model'}}
         with patch.dict(ai_providers.MODELS, models), \
              patch('ai_providers.call_antigravity_acp', new=agy), \
-             patch('ai_providers.call_vertex', new=vertex):
+             patch('ai_providers._call_vertex_via_registry', new=vertex):
             for key, expected in [('qq-agy','AGY:agy-model'), ('qq-vertex','Vertex:vertex-model')]:
                 with self.subTest(model=key):
                     self.assertEqual(await call_model([{'role':'user','content':'你好'}], key), expected)

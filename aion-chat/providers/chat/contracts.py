@@ -44,9 +44,13 @@ class ChatPart:
 
 @dataclass(frozen=True)
 class ChatMessage:
-    role: str  # "user" | "assistant"
-    content: str = ""
+    role: str  # "user" | "assistant" | "system" | "tool"
+    content: str | None = ""
     parts: tuple[ChatPart, ...] = ()
+    # Tool-loop fields used by non-streaming OpenAI-compatible completions.
+    tool_call_id: str = ""
+    name: str = ""
+    tool_calls: tuple[Mapping[str, Any], ...] = ()
 
 
 @dataclass
@@ -54,6 +58,8 @@ class ChatRequest:
     model: str
     messages: tuple[ChatMessage, ...]
     system_instruction: tuple[str, ...] = ()
+    model_key: str = ""
+    tools: tuple[Mapping[str, Any], ...] = ()
     max_tokens: int | None = None
     temperature: float | None = None  # accepted for compatibility; adapters ignore it
     include_thoughts: bool = False
@@ -101,6 +107,7 @@ class ToolCallChunk(ChatChunk):
     id: str = ""
     name: str = ""
     arguments: Mapping[str, Any] = field(default_factory=dict)
+    raw: Mapping[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -111,6 +118,7 @@ class ChatResult:
     usage: UsageChunk | None = None
     statuses: tuple[str, ...] = ()
     events: tuple[ChatChunk, ...] = ()
+    raw: Mapping[str, Any] = field(default_factory=dict)
 
 
 @runtime_checkable

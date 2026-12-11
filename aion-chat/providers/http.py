@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import json as _json
 import logging
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -148,6 +149,118 @@ class HttpJsonClient:
                 "调用已取消", provider=provider, capability=capability, model=model
             )
 
+    async def post_json(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: Mapping[str, str] | None = None,
+        json: Any = None,
+        timeout: float | None = None,
+        cancel_event: Any = None,
+        provider: str = "",
+        capability: str = "",
+        model: str = "",
+        retryable: bool = True,
+        secret: str = "",
+    ) -> Any:
+        """Perform one JSON request with the shared retry/error policy.
+
+        Raises a :class:`ProviderError` subclass for transport failures, HTTP
+        errors and bodies that cannot be parsed as JSON.
+        """
+        attempt = 0
+        while True:
+            self._guard_cancel(
+                cancel_event, provider=provider, capability=capability, model=model
+            )
+            try:
+                async with self._make_client(timeout) as client:
+                    if method.upper() == "POST":
+                        response = await client.post(url, headers=headers, json=json)
+                    else:
+                        response = await client.request(
+                            method, url, headers=headers, json=json
+                        )
+                    body = await response.aread()
+                    if response.status_code != 200:
+                        detail = _detail_from_body(body, secret)
+                        retry_after = _retry_after_seconds(
+                            getattr(response, "headers", {}).get("retry-after")
+                        )
+                        if (
+                            retryable
+                            and attempt < self._max_retries
+                            and response.status_code in self._retry_statuses
+                        ):
+                            log.info(
+                                "provider retry provider=%s capability=%s status=%s attempt=%s",
+                                provider, capability, response.status_code, attempt + 1,
+                            )
+                            await self._sleep(self._delay(attempt, retry_after))
+                            attempt += 1
+                            continue
+                        raise error_for_status(
+                            response.status_code,
+                            detail=detail,
+                            retry_after=retry_after,
+                            provider=provider,
+                            capability=capability,
+                            model=model,
+                            raw_body=redact(
+                                (body or b"").decode("utf-8", errors="replace"),
+                                secret,
+                            ),
+                        )
+                try:
+                    return _json.loads(body or b"")
+                except (TypeError, ValueError):
+                    raise UpstreamError(
+                        "Provider 返回内容无法解析",
+                        provider=provider,
+                        capability=capability,
+                        model=model,
+                        detail=redact(
+                            (body or b"").decode("utf-8", errors="replace"), secret
+                        ),
+                        code="invalid_json",
+                        retryable=False,
+                    ) from None
+            except ProviderError:
+                raise
+            except httpx.TimeoutException as exc:
+                if retryable and attempt < self._max_retries:
+                    log.info(
+                        "provider timeout retry provider=%s capability=%s attempt=%s",
+                        provider, capability, attempt + 1,
+                    )
+                    await self._sleep(self._delay(attempt, None))
+                    attempt += 1
+                    continue
+                raise ProviderTimeoutError(
+                    "Provider 请求超时",
+                    provider=provider,
+                    capability=capability,
+                    model=model,
+                    detail=redact(type(exc).__name__, secret),
+                ) from None
+            except httpx.HTTPError as exc:
+                if retryable and attempt < self._max_retries:
+                    log.info(
+                        "provider transport retry provider=%s capability=%s attempt=%s",
+                        provider, capability, attempt + 1,
+                    )
+                    await self._sleep(self._delay(attempt, None))
+                    attempt += 1
+                    continue
+                raise UpstreamError(
+                    "Provider 上游连接失败",
+                    provider=provider,
+                    capability=capability,
+                    model=model,
+                    detail=redact(type(exc).__name__, secret),
+                ) from None
+
     async def iter_sse(
         self,
         method: str,
@@ -182,7 +295,7 @@ class HttpJsonClient:
                             body = await response.aread()
                             detail = _detail_from_body(body, secret)
                             retry_after = _retry_after_seconds(
-                                response.headers.get("retry-after")
+                                getattr(response, "headers", {}).get("retry-after")
                             )
                             if (
                                 retryable
@@ -203,6 +316,10 @@ class HttpJsonClient:
                                 provider=provider,
                                 capability=capability,
                                 model=model,
+                                raw_body=redact(
+                                    (body or b"").decode("utf-8", errors="replace"),
+                                    secret,
+                                ),
                             )
 
                         async for line in response.aiter_lines():

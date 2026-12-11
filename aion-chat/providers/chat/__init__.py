@@ -17,6 +17,8 @@ from .contracts import (
     complete,
 )
 from .gemini import GeminiChatProvider
+from .openai import OpenAICompatibleChatProvider
+from .vertex import VertexChatProvider
 
 __all__ = [
     "ActivityChunk",
@@ -34,4 +36,6 @@ __all__ = [
     "aggregate_events",
     "complete",
     "GeminiChatProvider",
+    "OpenAICompatibleChatProvider",
+    "VertexChatProvider",
 ]

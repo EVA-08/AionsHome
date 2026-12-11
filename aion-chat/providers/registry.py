@@ -8,13 +8,23 @@ imports the root ``config`` module; runtime composition passes a snapshot in.
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from dataclasses import dataclass, replace
 from typing import Any, AsyncIterator, Callable, Mapping
 
 from .catalog import ModelCatalog
-from .chat.contracts import ChatChunk, ChatProvider, ChatRequest, UsageChunk
+from .chat.contracts import (
+    ChatChunk,
+    ChatProvider,
+    ChatRequest,
+    ChatResult,
+    UsageChunk,
+    aggregate_events,
+)
 from .chat.gemini import GeminiChatProvider
+from .chat.openai import OpenAICompatibleChatProvider
+from .chat.vertex import VertexChatProvider
 from .errors import CancelledError as ProviderCancelledError
 from .errors import ConfigError, ProviderError
 from .http import HttpJsonClient
@@ -56,24 +66,69 @@ class BoundChatProvider:
     def provider_id(self) -> str:
         return getattr(self._adapter, "provider_id", "")
 
-    async def stream(self, request: ChatRequest) -> AsyncIterator[ChatChunk]:
-        if not request.model or (
-            request.thinking_level is None and self._thinking_level is not None
+    def _prepare(self, request: ChatRequest) -> ChatRequest:
+        if (
+            not request.model
+            or not request.model_key
+            or (request.thinking_level is None and self._thinking_level is not None)
         ):
             request = replace(
                 request,
                 model=request.model or self._model,
+                model_key=request.model_key or self._model_key,
                 thinking_level=(
                     request.thinking_level
                     if request.thinking_level is not None
                     else self._thinking_level
                 ),
             )
+        return request
+
+    def _record(
+        self,
+        request: ChatRequest,
+        *,
+        started_at: float,
+        outcome: str,
+        error: BaseException | None,
+        usage: UsageChunk | None,
+    ) -> None:
+        finished_at = time.time()
+        category = getattr(error, "category", None)
+        if category is None and outcome == "cancelled":
+            category = "cancelled"
+        elif category is None and error is not None:
+            category = type(error).__name__
+        metadata = {
+            key: value
+            for key, value in (request.metadata or {}).items()
+            if not str(key).startswith("_")
+        }
+        self._sink.record(
+            UsageRecord(
+                capability=self.capability,
+                provider=self.provider_id,
+                model=request.model or self._model,
+                started_at=started_at,
+                finished_at=finished_at,
+                latency_ms=round(max(0.0, finished_at - started_at) * 1000, 3),
+                prompt_tokens=usage.prompt_tokens if usage else 0,
+                completion_tokens=usage.completion_tokens if usage else 0,
+                total_tokens=usage.total_tokens if usage else 0,
+                outcome=outcome,
+                error_category=category,
+                error_message=str(error) if error is not None else None,
+                trace_label=str(metadata.get("trace_label", "") or ""),
+                metadata=metadata,
+            )
+        )
+
+    async def stream(self, request: ChatRequest) -> AsyncIterator[ChatChunk]:
+        request = self._prepare(request)
         started_at = time.time()
         outcome = "success"
         error: BaseException | None = None
         usage: UsageChunk | None = None
-        model = request.model or self._model
         try:
             async for event in self._adapter.stream(request):
                 if isinstance(event, UsageChunk):
@@ -92,29 +147,49 @@ class BoundChatProvider:
             outcome, error = "error", exc
             raise
         finally:
-            finished_at = time.time()
-            category = getattr(error, "category", None)
-            if category is None and outcome == "cancelled":
-                category = "cancelled"
-            elif category is None and error is not None:
-                category = type(error).__name__
-            self._sink.record(
-                UsageRecord(
-                    capability=self.capability,
-                    provider=self.provider_id,
-                    model=model,
-                    started_at=started_at,
-                    finished_at=finished_at,
-                    latency_ms=round(max(0.0, finished_at - started_at) * 1000, 3),
-                    prompt_tokens=usage.prompt_tokens if usage else 0,
-                    completion_tokens=usage.completion_tokens if usage else 0,
-                    total_tokens=usage.total_tokens if usage else 0,
-                    outcome=outcome,
-                    error_category=category,
-                    error_message=str(error) if error is not None else None,
-                    trace_label=str(request.metadata.get("trace_label", "") or ""),
-                    metadata=dict(request.metadata),
-                )
+            self._record(
+                request,
+                started_at=started_at,
+                outcome=outcome,
+                error=error,
+                usage=usage,
+            )
+
+    async def complete(self, request: ChatRequest) -> ChatResult:
+        """Non-streaming call; records exactly one usage entry like ``stream``."""
+        request = self._prepare(request)
+        started_at = time.time()
+        outcome = "success"
+        error: BaseException | None = None
+        usage: UsageChunk | None = None
+        result: ChatResult | None = None
+        try:
+            adapter_complete = getattr(self._adapter, "complete", None)
+            if adapter_complete is not None:
+                result = await adapter_complete(request)
+            else:
+                result = aggregate_events([event async for event in self._adapter.stream(request)])
+            usage = result.usage
+            return result
+        except ProviderCancelledError as exc:
+            outcome, error = "cancelled", exc
+            raise
+        except asyncio.CancelledError:
+            outcome = "cancelled"
+            raise
+        except ProviderError as exc:
+            outcome, error = "error", exc
+            raise
+        except Exception as exc:
+            outcome, error = "error", exc
+            raise
+        finally:
+            self._record(
+                request,
+                started_at=started_at,
+                outcome=outcome,
+                error=error,
+                usage=usage,
             )
 
 
@@ -176,6 +251,34 @@ class ProviderRegistry:
 
     def statuses(self) -> tuple[RegistryStatus, ...]:
         gemini_ready = bool(self._get_secret("gemini_key"))
+
+        models_config = self._config.get("models") or {}
+        vertex_path = str(models_config.get("vertex_credentials_path") or "")
+        path_exists = self._probes.get("path_exists", os.path.isfile)
+        vertex_ready = bool(vertex_path) and bool(path_exists(vertex_path))
+        if not vertex_path:
+            vertex_reason = "未配置 Vertex 凭证路径"
+        elif not vertex_ready:
+            vertex_reason = "缺少 Vertex 凭证文件"
+        else:
+            vertex_reason = ""
+
+        custom_entries = [
+            info
+            for info in self.catalog.iter_entries()
+            if info.provider == "custom_openai"
+        ]
+        custom_enabled = bool(custom_entries)
+        custom_ready = custom_enabled and all(
+            bool(info.raw.get("base_url")) for info in custom_entries
+        )
+        if not custom_enabled:
+            custom_reason = "未配置自定义线路"
+        elif not custom_ready:
+            custom_reason = "自定义线路缺少 API 地址"
+        else:
+            custom_reason = ""
+
         return (
             RegistryStatus(
                 provider="gemini",
@@ -183,6 +286,20 @@ class ProviderRegistry:
                 enabled=True,
                 ready=gemini_ready,
                 reason="" if gemini_ready else "缺少 Gemini 密钥",
+            ),
+            RegistryStatus(
+                provider="vertex",
+                capability="chat",
+                enabled=True,
+                ready=vertex_ready,
+                reason=vertex_reason,
+            ),
+            RegistryStatus(
+                provider="custom_openai",
+                capability="chat",
+                enabled=custom_enabled,
+                ready=custom_ready,
+                reason=custom_reason,
             ),
         )
 
@@ -222,8 +339,24 @@ def build_registry(
         transports = {"http": transports}
     http = _http_client(transports)
     resolved_catalog = catalog or ModelCatalog(models)
+    probe_options = dict(probes or {})
+    models_config = dict(config_snapshot.get("models") or {})
+    vertex_credentials_path = str(
+        models_config.get("vertex_credentials_path") or ""
+    )
     adapters: dict[str, ChatProvider] = {
         "gemini": GeminiChatProvider(get_secret, http=http),
+        "vertex": VertexChatProvider(
+            credentials_path=vertex_credentials_path,
+            http=http,
+            token_provider=probe_options.get("vertex_token_provider"),
+            endpoint_provider=probe_options.get("vertex_endpoint_provider"),
+        ),
+        "custom_openai": OpenAICompatibleChatProvider(
+            get_secret,
+            routes=models,
+            http=http,
+        ),
     }
     return ProviderRegistry(
         catalog=resolved_catalog,
