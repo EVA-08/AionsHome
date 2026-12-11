@@ -76,6 +76,7 @@ from .registry import (
     BoundEmbeddingProvider,
     BoundImageProvider,
     BoundSearchProvider,
+    BoundTtsProvider,
     ProviderRegistry,
     RegistryStatus,
     build_registry,
@@ -89,6 +90,19 @@ from .search import (
     TAVILY_SEARCH_URL,
     TavilySearchProvider,
 )
+from .tts.contracts import (
+    SILICONFLOW_PROVIDER,
+    TTS_PREFIXES,
+    TtsAudio,
+    TtsProvider,
+    TtsRequest,
+    is_valid_edge_voice,
+    split_voice,
+)
+from .tts.edge import EdgeTtsProvider
+from .tts.elevenlabs import ElevenLabsTtsProvider
+from .tts.minimax import MinimaxTtsProvider
+from .tts.siliconflow import SiliconFlowTtsProvider
 from .usage import CollectingUsageSink, NullUsageSink, UsageRecord, UsageSink
 
 __all__ = [
@@ -163,9 +177,21 @@ __all__ = [
     "BoundEmbeddingProvider",
     "BoundImageProvider",
     "BoundSearchProvider",
+    "BoundTtsProvider",
     "ProviderRegistry",
     "RegistryStatus",
     "build_registry",
+    "SILICONFLOW_PROVIDER",
+    "TTS_PREFIXES",
+    "TtsAudio",
+    "TtsProvider",
+    "TtsRequest",
+    "is_valid_edge_voice",
+    "split_voice",
+    "EdgeTtsProvider",
+    "ElevenLabsTtsProvider",
+    "MinimaxTtsProvider",
+    "SiliconFlowTtsProvider",
     "SearchProvider",
     "SearchItem",
     "SearchResult",

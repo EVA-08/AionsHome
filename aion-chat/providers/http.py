@@ -80,6 +80,21 @@ def _retry_after_seconds(value: str | None) -> float | None:
         return None
 
 
+def _header(response: Any, name: str) -> str | None:
+    try:
+        value = response.headers.get(name)
+    except Exception:  # pragma: no cover - defensive for injected fakes
+        return None
+    return value if isinstance(value, str) else None
+
+
+def _body_bytes(response: Any) -> bytes:
+    body = getattr(response, "content", b"")
+    if isinstance(body, (bytes, bytearray)):
+        return bytes(body)
+    return b""
+
+
 def _detail_from_body(body: bytes, secret: str) -> str:
     text = (body or b"").decode("utf-8", errors="replace")
     try:
@@ -135,8 +150,10 @@ class HttpJsonClient:
         sleep: Callable[[float], Any] | None = None,
         retry_statuses: frozenset[int] = _RETRY_STATUSES,
         client: httpx.AsyncClient | None = None,
+        proxy: str | None = None,
     ) -> None:
         self._transport = transport
+        self._proxy = proxy or None
         self._default_timeout = timeout
         self._max_retries = max(0, int(max_retries))
         self._backoff_base = max(0.0, float(backoff_base))
@@ -161,7 +178,13 @@ class HttpJsonClient:
             "timeout": self._default_timeout if timeout is None else timeout,
         }
         if self._transport is not None:
+            # An injected transport is authoritative (tests and fake
+            # backends); never let a system proxy bypass it.
             kwargs["transport"] = self._transport
+        elif self._proxy is not None:
+            # Windows desktop proxies can live in Internet Settings rather
+            # than environment variables; the composition layer resolves one.
+            kwargs["proxy"] = self._proxy
         return httpx.AsyncClient(**kwargs)
 
     def classify_response(
@@ -430,6 +453,104 @@ class HttpJsonClient:
                 # A shared client closed underneath an in-flight call.
                 raise UpstreamError(
                     "Provider 客户端已关闭",
+                    provider=provider,
+                    capability=capability,
+                    model=model,
+                    detail=redact(type(exc).__name__, secret),
+                ) from None
+
+    async def request(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: Mapping[str, str] | None = None,
+        params: Mapping[str, Any] | None = None,
+        json: Any = None,
+        data: Any = None,
+        timeout: float | None = None,
+        cancel_event: Any = None,
+        provider: str = "",
+        capability: str = "",
+        model: str = "",
+        secret: str = "",
+        retryable: bool = False,
+        max_retries: int | None = None,
+        retry_statuses: frozenset[int] | None = None,
+    ) -> httpx.Response:
+        """Perform one non-streaming request and map failures.
+
+        Unlike :meth:`iter_sse` this never inspects the body: binary audio and
+        JSON payloads both come back as the raw ``httpx.Response``.  Retries
+        are opt-in per call because providers such as ElevenLabs bill a lost
+        response and must never replay a synthesis.
+        """
+        retries = self._max_retries if max_retries is None else max(0, int(max_retries))
+        statuses = self._retry_statuses if retry_statuses is None else frozenset(retry_statuses)
+        attempt = 0
+        while True:
+            self._guard_cancel(
+                cancel_event, provider=provider, capability=capability, model=model
+            )
+            try:
+                async with self._make_client(timeout) as client:
+                    verb = getattr(client, method.lower())
+                    response = await verb(
+                        url, headers=headers, params=params, json=json, data=data
+                    )
+                    if response.status_code != 200:
+                        retry_after = _retry_after_seconds(_header(response, "retry-after"))
+                        if (
+                            retryable
+                            and attempt < retries
+                            and response.status_code in statuses
+                        ):
+                            log.info(
+                                "provider retry provider=%s capability=%s status=%s attempt=%s",
+                                provider, capability, response.status_code, attempt + 1,
+                            )
+                            await self._sleep(self._delay(attempt, retry_after))
+                            attempt += 1
+                            continue
+                        detail = _detail_from_body(_body_bytes(response), secret)
+                        raise error_for_status(
+                            response.status_code,
+                            detail=detail,
+                            retry_after=retry_after,
+                            provider=provider,
+                            capability=capability,
+                            model=model,
+                        )
+                    return response
+            except ProviderError:
+                raise
+            except httpx.TimeoutException as exc:
+                if retryable and attempt < retries:
+                    log.info(
+                        "provider timeout retry provider=%s capability=%s attempt=%s",
+                        provider, capability, attempt + 1,
+                    )
+                    await self._sleep(self._delay(attempt, None))
+                    attempt += 1
+                    continue
+                raise ProviderTimeoutError(
+                    "Provider 请求超时",
+                    provider=provider,
+                    capability=capability,
+                    model=model,
+                    detail=redact(type(exc).__name__, secret),
+                ) from None
+            except httpx.HTTPError as exc:
+                if retryable and attempt < retries:
+                    log.info(
+                        "provider transport retry provider=%s capability=%s attempt=%s",
+                        provider, capability, attempt + 1,
+                    )
+                    await self._sleep(self._delay(attempt, None))
+                    attempt += 1
+                    continue
+                raise UpstreamError(
+                    "Provider 上游连接失败",
                     provider=provider,
                     capability=capability,
                     model=model,

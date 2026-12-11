@@ -51,11 +51,18 @@ from .image.openai_api import OpenAIImageProvider
 from .search.base import SearchProvider
 from .search.tavily import TavilySearchProvider
 from .search.types import ExtractResult, SearchResult
+from .tts.contracts import TtsProvider, TtsRequest, split_voice
+from .tts.edge import EdgeTtsProvider
+from .tts.elevenlabs import ElevenLabsTtsProvider
+from .tts.minimax import MinimaxTtsProvider
+from .tts.siliconflow import SiliconFlowTtsProvider
 from .usage import NullUsageSink, UsageRecord, UsageSink
 
 __all__ = [
     "BoundAsrProvider",
+    "BoundChatProvider",
     "BoundSearchProvider",
+    "BoundTtsProvider",
     "ProviderRegistry",
     "RegistryStatus",
     "BoundImageProvider",
@@ -406,6 +413,79 @@ class BoundImageProvider:
             )
 
 
+class BoundTtsProvider:
+    """One TTS adapter resolved for a voice, with the usage boundary attached."""
+
+    capability = "tts"
+
+    def __init__(
+        self,
+        adapter: TtsProvider,
+        *,
+        voice: str,
+        sink: UsageSink,
+    ) -> None:
+        self._adapter = adapter
+        self._voice = voice
+        self._sink = sink
+
+    @property
+    def provider_id(self) -> str:
+        return getattr(self._adapter, "provider_id", "")
+
+    @property
+    def voice(self) -> str:
+        return self._voice
+
+    @property
+    def default_model(self) -> str:
+        return str(getattr(self._adapter, "default_model", "") or "")
+
+    async def synthesize(self, request: TtsRequest):
+        if request.voice != self._voice:
+            request = replace(request, voice=self._voice)
+        started_at = time.time()
+        outcome = "success"
+        error: BaseException | None = None
+        model = request.model or self.default_model
+        try:
+            return await self._adapter.synthesize(request)
+        except ProviderCancelledError as exc:
+            outcome, error = "cancelled", exc
+            raise
+        except (asyncio.CancelledError, GeneratorExit):
+            outcome = "cancelled"
+            raise
+        except ProviderError as exc:
+            outcome, error = "error", exc
+            raise
+        except Exception as exc:  # bubble programming errors, still record the call
+            outcome, error = "error", exc
+            raise
+        finally:
+            finished_at = time.time()
+            category = getattr(error, "category", None)
+            if category is None and outcome == "cancelled":
+                category = "cancelled"
+            elif category is None and error is not None:
+                category = type(error).__name__
+            self._sink.record(
+                UsageRecord(
+                    capability=self.capability,
+                    provider=self.provider_id,
+                    model=model,
+                    started_at=started_at,
+                    finished_at=finished_at,
+                    latency_ms=round(max(0.0, finished_at - started_at) * 1000, 3),
+                    outcome=outcome,
+                    error_category=category,
+                    error_message=str(error) if error is not None else None,
+                    trace_label=str(request.metadata.get("trace_label", "") or ""),
+                    metadata=dict(request.metadata),
+                )
+            )
+
+
 class BoundSearchProvider:
     """One search adapter with the usage boundary attached.
 
@@ -512,6 +592,7 @@ class ProviderRegistry:
         get_secret: Callable[[str], str],
         adapters: Mapping[str, ChatProvider],
         asr_adapters: Mapping[str, AsrProvider] | None = None,
+        tts_adapters: Mapping[str, TtsProvider] | None = None,
         image_adapters: Mapping[str, ImageProvider] | None = None,
         config_snapshot: Mapping[str, Any] | None = None,
         probes: Mapping[str, Any] | None = None,
@@ -525,6 +606,7 @@ class ProviderRegistry:
         self._get_secret = get_secret
         self._adapters = dict(adapters)
         self._asr_adapters = dict(asr_adapters or {})
+        self._tts_adapters = dict(tts_adapters or {})
         self._image_adapters = dict(image_adapters or {})
         self._config = dict(config_snapshot or {})
         self._probes = dict(probes or {})
@@ -567,6 +649,34 @@ class ProviderRegistry:
             model_key=model_key or provider_id,
             sink=self._usage_sink,
         )
+
+    def tts(self, voice: str) -> BoundTtsProvider:
+        """Resolve a voice string to its adapter, preserving prefix routing."""
+        provider_id, provider_voice = split_voice(voice)
+        adapter = self._tts_adapters.get(provider_id)
+        if adapter is None:
+            raise ConfigError(
+                f"Provider 未就绪: {provider_id}",
+                provider=provider_id,
+                capability="tts",
+                model="",
+            )
+        return BoundTtsProvider(
+            adapter,
+            voice=provider_voice,
+            sink=self._usage_sink,
+        )
+
+    def tts_by_provider(self, provider_id: str, *, voice: str = "") -> BoundTtsProvider:
+        adapter = self._tts_adapters.get(provider_id)
+        if adapter is None:
+            raise ConfigError(
+                f"Provider 未就绪: {provider_id}",
+                provider=provider_id,
+                capability="tts",
+                model="",
+            )
+        return BoundTtsProvider(adapter, voice=voice, sink=self._usage_sink)
 
     def asr(self, provider_id: str = "openai") -> BoundAsrProvider:
         adapter = self._asr_adapters.get(provider_id)
@@ -703,6 +813,89 @@ class ProviderRegistry:
                 reason="" if gemini_ready else "缺少 Gemini 密钥",
             )
         )
+
+        def section(*path: str) -> Mapping[str, Any]:
+            value: Any = self._config
+            for key in path:
+                if not isinstance(value, Mapping):
+                    return {}
+                value = value.get(key)
+            return value if isinstance(value, Mapping) else {}
+
+        silicon_ready = bool(self._get_secret("siliconflow_key"))
+        statuses.append(
+            RegistryStatus(
+                provider="siliconflow",
+                capability="tts",
+                enabled=True,
+                ready=silicon_ready,
+                reason="" if silicon_ready else "缺少硅基流动 API Key",
+            )
+        )
+
+        find_spec = self._probes.get("find_spec")
+        edge_ready = True
+        edge_reason = ""
+        if callable(find_spec):
+            try:
+                edge_ready = bool(find_spec("edge_tts"))
+            except Exception:  # pragma: no cover - probe failures stay non-fatal
+                edge_ready = True
+            if not edge_ready:
+                edge_reason = "缺少 edge_tts 依赖"
+        statuses.append(
+            RegistryStatus(
+                provider="edge",
+                capability="tts",
+                enabled=True,
+                ready=edge_ready,
+                reason=edge_reason,
+            )
+        )
+
+        minimax = section("integrations", "minimax_tts")
+        minimax_enabled = bool(minimax.get("enabled", False))
+        minimax_ready = minimax_enabled and bool(self._get_secret("minimax_tts_key"))
+        if not minimax_enabled:
+            minimax_reason = "未开启"
+        elif not minimax_ready:
+            minimax_reason = "缺少 MiniMax API Key"
+        else:
+            minimax_reason = ""
+        statuses.append(
+            RegistryStatus(
+                provider="minimax",
+                capability="tts",
+                enabled=minimax_enabled,
+                ready=minimax_ready,
+                reason=minimax_reason,
+            )
+        )
+
+        elevenlabs = section("integrations", "elevenlabs")
+        elevenlabs_enabled = bool(
+            elevenlabs.get("enabled", False)
+            or elevenlabs.get("expressive_voice_enabled", False)
+        )
+        elevenlabs_ready = elevenlabs_enabled and bool(
+            self._get_secret("elevenlabs_tts_key")
+        )
+        if not elevenlabs_enabled:
+            elevenlabs_reason = "未开启"
+        elif not elevenlabs_ready:
+            elevenlabs_reason = "缺少 ElevenLabs API Key"
+        else:
+            elevenlabs_reason = ""
+        statuses.append(
+            RegistryStatus(
+                provider="elevenlabs",
+                capability="tts",
+                enabled=elevenlabs_enabled,
+                ready=elevenlabs_ready,
+                reason=elevenlabs_reason,
+            )
+        )
+
         statuses.append(
             RegistryStatus(
                 provider="vertex",
@@ -758,6 +951,7 @@ def _http_client(
         backoff_max=float(options.get("backoff_max", 2.0)),
         sleep=options.get("sleep"),
         client=client,
+        proxy=options.get("proxy"),
     )
 
 
@@ -869,6 +1063,25 @@ def build_registry(
         if embedding is not None
         else None
     )
+    sleep = options.get("sleep")
+    tts_adapters: dict[str, TtsProvider] = {
+        "siliconflow": SiliconFlowTtsProvider(get_secret, http=http, sleep=sleep),
+        "edge": EdgeTtsProvider(
+            communicate_factory=options.get("edge_communicate"),
+            timeout=float(options.get("edge_timeout", 45.0)),
+        ),
+        "minimax": MinimaxTtsProvider(
+            get_secret,
+            http=http,
+            snapshot=config_snapshot,
+            sleep=sleep,
+        ),
+        "elevenlabs": ElevenLabsTtsProvider(
+            get_secret,
+            http=http,
+            snapshot=config_snapshot,
+        ),
+    }
     integrations = config_snapshot.get("integrations") if isinstance(config_snapshot, Mapping) else None
     tavily_config = integrations.get("tavily") if isinstance(integrations, Mapping) else None
     # The legacy code default for this integration is on (``default=True``).
@@ -885,6 +1098,7 @@ def build_registry(
         get_secret=get_secret,
         adapters=adapters,
         asr_adapters=asr_adapters,
+        tts_adapters=tts_adapters,
         image_adapters=image_adapters,
         config_snapshot=config_snapshot,
         probes=probes,
