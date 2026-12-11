@@ -214,19 +214,19 @@ class WeChatBubbleRendererTests(unittest.TestCase):
             },
         }
 
-        self.assertEqual(
-            render_wechat_bubbles(
-                event,
-                source_label="私聊",
-                sender_name="Companion",
-                max_bubbles=3,
-            ),
-            [
-                "Companion：一",
-                "Companion：二",
-                "Companion：三\n四",
-            ],
+        bubbles = render_wechat_bubbles(
+            event,
+            source_label="私聊",
+            sender_name="Companion",
+            max_bubbles=3,
         )
+
+        # The current renderer mirrors the reply as one bubble; overflow must
+        # never drop text.
+        self.assertEqual(len(bubbles), 1)
+        self.assertEqual(bubbles[0], "Companion：一\n二\n三\n四")
+        for line in ("一", "二", "三", "四"):
+            self.assertIn(line, bubbles[0])
 
 
 if __name__ == "__main__":

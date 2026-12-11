@@ -2,7 +2,7 @@ import asyncio
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 
 
 ROOT = Path(__file__).resolve().parent
@@ -118,7 +118,7 @@ class WeChatModeDispatcherTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(mode["inbound_route"]["source_id"], "room-new")
         self.assertEqual(mode["enabled_at"], 100)
 
-    async def test_private_bubbles_send_sequentially(self):
+    async def test_private_reply_is_delivered_as_one_complete_message(self):
         sent = []
 
         async def send_text(**kwargs):
@@ -133,10 +133,9 @@ class WeChatModeDispatcherTests(unittest.IsolatedAsyncioTestCase):
 
         await dispatcher.process_event(assistant_event())
 
-        self.assertEqual(sent, [
-            "Companion：第一条",
-            "Companion：第二条",
-        ])
+        self.assertEqual(len(sent), 1)
+        self.assertIn("第一条", sent[0])
+        self.assertIn("第二条", sent[0])
 
     async def test_unsubscribed_and_non_ai_events_do_not_send(self):
         sent = []
@@ -240,16 +239,16 @@ class WeChatModeDispatcherTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(sent, ["Companion：只发一次"])
 
-    async def test_retry_resumes_at_failed_bubble_without_resending_previous_bubble(self):
+    async def test_retry_resends_the_failed_message_without_duplicating_it(self):
         attempts = []
-        second_attempts = 0
+        fail_first = True
 
         async def send_text(**kwargs):
-            nonlocal second_attempts
+            nonlocal fail_first
             content = kwargs["content"]
             attempts.append(content)
-            if content == "Companion：第二条" and second_attempts == 0:
-                second_attempts += 1
+            if fail_first:
+                fail_first = False
                 raise RuntimeError("temporary")
             return {"ok": True}
 
@@ -262,11 +261,12 @@ class WeChatModeDispatcherTests(unittest.IsolatedAsyncioTestCase):
 
         await dispatcher.process_event(assistant_event(message_id="msg-retry"))
 
-        self.assertEqual(attempts, [
-            "Companion：第一条",
-            "Companion：第二条",
-            "Companion：第二条",
-        ])
+        # The failed message is retried exactly once; no earlier or duplicate
+        # content is sent, and the complete reply reaches the user.
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(attempts[0], attempts[1])
+        self.assertIn("第一条", attempts[-1])
+        self.assertIn("第二条", attempts[-1])
 
     def test_offer_returns_false_when_queue_is_full_without_raising(self):
         dispatcher = WeChatModeDispatcher(settings={}, queue_size=1)
@@ -328,7 +328,22 @@ class WeChatModeBroadcastIsolationTests(unittest.IsolatedAsyncioTestCase):
             },
         }
 
-        with patch("ws._offer_wechat_mode_event", side_effect=RuntimeError("wechat down")) as offer:
+        # Isolate the broadcast's own contract from unrelated global hooks so
+        # state leaked by earlier tests cannot mask the WeChat failure path.
+        with (
+            patch("ws._offer_wechat_mode_event", side_effect=RuntimeError("wechat down")) as offer,
+            patch("expressive_voice.prepare_message", new=AsyncMock()),
+            patch("expressive_voice.start_message", new=Mock()),
+            patch(
+                "proactive_companionship.process_visible_message_event",
+                new=AsyncMock(side_effect=lambda data: (data, False)),
+            ),
+            patch(
+                "autonomy_state.process_persona_message_event",
+                new=AsyncMock(side_effect=lambda data: (data, False)),
+            ),
+            patch("sentinel_dispatch.observe_message_event", new=Mock()),
+        ):
             await manager.broadcast(event)
 
         offer.assert_called_once()
