@@ -308,9 +308,13 @@ def apply_settings(
     )
     _STORE_STATE = state
     # Update (do not clear) the compatibility view: expand-phase readers may
-    # still hold keys the new store has not mapped yet. Callers that remove a
-    # secret are responsible for removing it from this view as well.
+    # still hold keys the new store has not mapped yet.
     SETTINGS.update(state.to_flat_settings())
+    # ``update`` cannot remove keys, so explicitly dropped top-level secrets
+    # would otherwise stay readable through the legacy ``SETTINGS`` fallback
+    # in ``get_secret``. Nested clears are covered by the hydrated flat lists.
+    for name in clear_secrets or ():
+        SETTINGS.pop(name, None)
     return state
 
 
