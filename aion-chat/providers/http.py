@@ -134,6 +134,7 @@ class HttpJsonClient:
         backoff_max: float = 2.0,
         sleep: Callable[[float], Any] | None = None,
         retry_statuses: frozenset[int] = _RETRY_STATUSES,
+        client: httpx.AsyncClient | None = None,
     ) -> None:
         self._transport = transport
         self._default_timeout = timeout
@@ -143,6 +144,9 @@ class HttpJsonClient:
         self._sleep = sleep or asyncio.sleep
         self._retry_statuses = retry_statuses
         self._closed = False
+        # Optional long-lived client (embedding keeps one per event loop).
+        # Its owner is responsible for closing it.
+        self._shared_client = client
 
     async def aclose(self) -> None:
         """Mark the client closed for the application lifecycle."""
@@ -265,6 +269,39 @@ class HttpJsonClient:
             )
         return response
 
+    async def _send(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: Mapping[str, str] | None,
+        json: Any,
+        timeout: float | None,
+    ) -> httpx.Response:
+        is_post = method.upper() == "POST"
+
+        def send(client: httpx.AsyncClient, **kwargs: Any) -> Any:
+            # POST uses ``client.post`` so fake clients implementing only that
+            # method keep working; keep the generic path for other verbs.
+            if is_post:
+                return client.post(url, headers=headers, json=json, **kwargs)
+            return client.request(method, url, headers=headers, json=json, **kwargs)
+
+        if self._shared_client is not None:
+            kwargs: dict[str, Any] = {}
+            if timeout is not None:
+                kwargs["timeout"] = timeout
+                async with asyncio.timeout(timeout):
+                    return await send(self._shared_client, **kwargs)
+            return await send(self._shared_client, **kwargs)
+        async with self._make_client(timeout) as client:
+            if timeout is not None:
+                # MockTransport and some adapters do not enforce httpx
+                # timeouts, so apply the caller's deadline explicitly.
+                async with asyncio.timeout(timeout):
+                    return await send(client)
+            return await send(client)
+
     async def post_json(
         self,
         url: str,
@@ -282,8 +319,10 @@ class HttpJsonClient:
     ) -> Any:
         """Perform one JSON request with the shared retry/error policy.
 
-        Raises a :class:`ProviderError` subclass for transport failures, HTTP
-        errors and bodies that cannot be parsed as JSON.
+        Errors are normalized exactly like :meth:`iter_sse`; retries only
+        happen before a response has been accepted, so a non-idempotent
+        request is never replayed after it succeeded once.  An injected
+        ``client`` is reused across calls and never closed here.
         """
         attempt = 0
         while True:
@@ -291,14 +330,10 @@ class HttpJsonClient:
                 cancel_event, provider=provider, capability=capability, model=model
             )
             try:
-                async with self._make_client(timeout) as client:
-                    if method.upper() == "POST":
-                        response = await client.post(url, headers=headers, json=json)
-                    else:
-                        response = await client.request(
-                            method, url, headers=headers, json=json
-                        )
-                    body = await response.aread()
+                response = await self._send(
+                    method, url, headers=headers, json=json, timeout=timeout
+                )
+                body = await response.aread()
                 self._guard_cancel(
                     cancel_event, provider=provider, capability=capability, model=model
                 )
@@ -347,6 +382,18 @@ class HttpJsonClient:
 
             except ProviderError:
                 raise
+            except asyncio.TimeoutError:
+                if retryable and attempt < self._max_retries:
+                    await self._sleep(self._delay(attempt, None))
+                    attempt += 1
+                    continue
+                raise ProviderTimeoutError(
+                    "Provider 请求超时",
+                    provider=provider,
+                    capability=capability,
+                    model=model,
+                    detail="request deadline exceeded",
+                ) from None
             except httpx.TimeoutException as exc:
                 if retryable and attempt < self._max_retries:
                     log.info(
@@ -374,6 +421,15 @@ class HttpJsonClient:
                     continue
                 raise UpstreamError(
                     "Provider 上游连接失败",
+                    provider=provider,
+                    capability=capability,
+                    model=model,
+                    detail=redact(type(exc).__name__, secret),
+                ) from None
+            except RuntimeError as exc:
+                # A shared client closed underneath an in-flight call.
+                raise UpstreamError(
+                    "Provider 客户端已关闭",
                     provider=provider,
                     capability=capability,
                     model=model,

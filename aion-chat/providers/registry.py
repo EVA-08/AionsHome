@@ -13,6 +13,8 @@ import time
 from dataclasses import dataclass, replace
 from typing import Any, AsyncIterator, Callable, Mapping
 
+import httpx
+
 from .asr.types import AsrProvider, AsrRequest
 from .asr.dashscope import DashScopeAsrProvider
 from .asr.openai import OpenAIAsrProvider
@@ -31,6 +33,9 @@ from .chat.gemini import GeminiChatProvider
 from .chat.openai import OpenAICompatibleChatProvider
 from .chat.vertex import VertexChatProvider
 from .cli import CliTransport
+from .embedding.gemini import GeminiEmbeddingProvider
+from .embedding.openai import OpenAIEmbeddingProvider
+from .embedding.types import EmbeddingProvider, EmbeddingRequest, EmbeddingResult
 from .errors import CancelledError as ProviderCancelledError
 from .errors import ConfigError, ProviderError
 from .http import HttpJsonClient
@@ -54,6 +59,7 @@ __all__ = [
     "ProviderRegistry",
     "RegistryStatus",
     "BoundImageProvider",
+    "BoundEmbeddingProvider",
     "build_registry",
 ]
 
@@ -274,6 +280,62 @@ class BoundAsrProvider:
             )
 
 
+class BoundEmbeddingProvider:
+    """One embedding adapter with the single usage record attached."""
+
+    capability = "embedding"
+
+    def __init__(self, adapter: EmbeddingProvider, *, sink: UsageSink) -> None:
+        self._adapter = adapter
+        self._sink = sink
+
+    @property
+    def provider_id(self) -> str:
+        return getattr(self._adapter, "provider_id", "")
+
+    async def embed(self, request: EmbeddingRequest) -> EmbeddingResult:
+        started_at = time.time()
+        outcome = "success"
+        error: BaseException | None = None
+        model = request.model or getattr(self._adapter, "model", "")
+        try:
+            return await self._adapter.embed(request)
+        except ProviderCancelledError as exc:
+            outcome, error = "cancelled", exc
+            raise
+        except asyncio.CancelledError:
+            outcome = "cancelled"
+            raise
+        except ProviderError as exc:
+            outcome, error = "error", exc
+            raise
+        except Exception as exc:  # bubble programming errors, still record the call
+            outcome, error = "error", exc
+            raise
+        finally:
+            finished_at = time.time()
+            category = getattr(error, "category", None)
+            if category is None and outcome == "cancelled":
+                category = "cancelled"
+            elif category is None and error is not None:
+                category = type(error).__name__
+            self._sink.record(
+                UsageRecord(
+                    capability=self.capability,
+                    provider=self.provider_id,
+                    model=model,
+                    started_at=started_at,
+                    finished_at=finished_at,
+                    latency_ms=round(max(0.0, finished_at - started_at) * 1000, 3),
+                    outcome=outcome,
+                    error_category=category,
+                    error_message=str(error) if error is not None else None,
+                    trace_label=str(request.metadata.get("trace_label", "") or ""),
+                    metadata=dict(request.metadata),
+                )
+            )
+
+
 class BoundImageProvider:
     """One image adapter resolved for a route, with the usage boundary attached."""
 
@@ -455,6 +517,7 @@ class ProviderRegistry:
         probes: Mapping[str, Any] | None = None,
         generation: str = "0",
         usage_sink: UsageSink | None = None,
+        embedding_adapter: EmbeddingProvider | None = None,
         search_adapter: SearchProvider | None = None,
     ) -> None:
         self.catalog = catalog
@@ -466,6 +529,7 @@ class ProviderRegistry:
         self._config = dict(config_snapshot or {})
         self._probes = dict(probes or {})
         self._usage_sink = usage_sink or NullUsageSink()
+        self._embedding_adapter = embedding_adapter
         self._search_adapter = search_adapter
 
     def chat(self, model_key: str) -> BoundChatProvider:
@@ -571,6 +635,15 @@ class ProviderRegistry:
             )
         return adapter.capabilities
 
+    def embedding(self) -> BoundEmbeddingProvider:
+        if self._embedding_adapter is None:
+            raise ConfigError(
+                "Embedding Provider 未就绪",
+                provider="",
+                capability="embedding",
+            )
+        return BoundEmbeddingProvider(self._embedding_adapter, sink=self._usage_sink)
+
     def search(self) -> BoundSearchProvider:
         adapter = self._search_adapter
         if adapter is None:
@@ -671,7 +744,11 @@ def _cli_transport(transports: Mapping[str, Any], provider: str) -> CliTransport
     return CliTransport(factory)
 
 
-def _http_client(transports: Mapping[str, Any] | None) -> HttpJsonClient:
+def _http_client(
+    transports: Mapping[str, Any] | None,
+    *,
+    client: httpx.AsyncClient | None = None,
+) -> HttpJsonClient:
     options = dict(transports or {})
     return HttpJsonClient(
         transport=options.get("http"),
@@ -680,7 +757,43 @@ def _http_client(transports: Mapping[str, Any] | None) -> HttpJsonClient:
         backoff_base=float(options.get("backoff_base", 0.25)),
         backoff_max=float(options.get("backoff_max", 2.0)),
         sleep=options.get("sleep"),
+        client=client,
     )
+
+
+def _embedding_secret(
+    config: Mapping[str, Any], get_secret: Callable[[str], str]
+) -> str:
+    """Resolve the effective embedding key, preferring an explicit config value.
+
+    Runtime composition passes the key resolved by ``config.get_embedding_config``.
+    The secret-getter fallbacks let contract tests and future callers omit it.
+    """
+    explicit = str(config.get("api_key") or "").strip()
+    if explicit:
+        return explicit
+    if bool(config.get("use_openai")):
+        return str(get_secret("embedding_api_key") or "").strip()
+    return str(get_secret("gemini_free_key") or get_secret("gemini_key") or "").strip()
+
+
+def _build_embedding_adapter(
+    config: Mapping[str, Any],
+    get_secret: Callable[[str], str],
+    http: HttpJsonClient,
+) -> EmbeddingProvider:
+    key = _embedding_secret(config, get_secret)
+    model = str(config.get("model") or "").strip()
+    if bool(config.get("use_openai")):
+        return OpenAIEmbeddingProvider(
+            key,
+            base_url=str(config.get("base_url") or "").strip(),
+            model=model,
+            http=http,
+        )
+    # Legacy Gemini embeddings ignored ``base_url``; only the custom
+    # OpenAI-compatible branch is URL-configurable.
+    return GeminiEmbeddingProvider(key, model=model, http=http)
 
 
 def build_registry(
@@ -693,6 +806,8 @@ def build_registry(
     catalog: ModelCatalog | None = None,
     generation: str = "0",
     usage_sink: UsageSink | None = None,
+    embedding: Mapping[str, Any] | None = None,
+    embedding_client: httpx.AsyncClient | None = None,
 ) -> ProviderRegistry:
     """Single composition seam used by every provider contract test.
 
@@ -701,11 +816,18 @@ def build_registry(
     ``max_retries``, ``timeout``, ``backoff_base``, ``backoff_max`` and
     ``sleep``.  ``probes`` is accepted for capabilities that need local
     binary/module/path checks; Gemini chat only needs the secret getter.
+
+    ``embedding`` is the effective embedding config (``base_url``, ``api_key``,
+    ``model``, ``use_openai``) resolved by the business layer.  Passing an
+    ``embedding_client`` lets the runtime share one HTTP client across calls;
+    the caller owns and closes it.  Its ``generation`` fingerprint is supplied
+    by the business layer so changed credentials yield a fresh adapter.
     """
     if transports is not None and not isinstance(transports, Mapping):
         transports = {"http": transports}
     options = dict(transports or {})
     http = _http_client(options)
+    embedding_http = _http_client(options, client=embedding_client)
     resolved_catalog = catalog or ModelCatalog(models)
     probe_options = dict(probes or {})
     models_config = dict(config_snapshot.get("models") or {})
@@ -742,6 +864,11 @@ def build_registry(
         "gemini": GeminiImageProvider(get_secret, http=http),
         "openai_api": OpenAIImageProvider(http=http),
     }
+    embedding_adapter = (
+        _build_embedding_adapter(embedding, get_secret, embedding_http)
+        if embedding is not None
+        else None
+    )
     integrations = config_snapshot.get("integrations") if isinstance(config_snapshot, Mapping) else None
     tavily_config = integrations.get("tavily") if isinstance(integrations, Mapping) else None
     # The legacy code default for this integration is on (``default=True``).
@@ -763,5 +890,6 @@ def build_registry(
         probes=probes,
         generation=str(generation),
         usage_sink=usage_sink,
+        embedding_adapter=embedding_adapter,
         search_adapter=search_adapter,
     )

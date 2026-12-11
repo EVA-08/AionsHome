@@ -39,6 +39,9 @@ from .cli import (
     CliTransportError,
     default_cli_stream_factory,
 )
+from .embedding.gemini import GeminiEmbeddingProvider
+from .embedding.openai import OpenAIEmbeddingProvider
+from .embedding.types import EmbeddingProvider, EmbeddingRequest, EmbeddingResult
 from .errors import (
     AuthError,
     BadRequestError,
@@ -70,6 +73,7 @@ from .image.openai_api import (
 from .registry import (
     BoundAsrProvider,
     BoundChatProvider,
+    BoundEmbeddingProvider,
     BoundImageProvider,
     BoundSearchProvider,
     ProviderRegistry,
@@ -124,6 +128,11 @@ __all__ = [
     "CliTransport",
     "CliTransportError",
     "default_cli_stream_factory",
+    "EmbeddingProvider",
+    "EmbeddingRequest",
+    "EmbeddingResult",
+    "GeminiEmbeddingProvider",
+    "OpenAIEmbeddingProvider",
     "AuthError",
     "BadRequestError",
     "CancelledError",
@@ -151,6 +160,7 @@ __all__ = [
     "will_stream_official",
     "BoundChatProvider",
     "BoundAsrProvider",
+    "BoundEmbeddingProvider",
     "BoundImageProvider",
     "BoundSearchProvider",
     "ProviderRegistry",
