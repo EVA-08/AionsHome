@@ -64,8 +64,14 @@ class SentinelRouteConfigTests(unittest.TestCase):
                 settings_routes.SettingsUpdate(sentinel_route="codex_luna")
             ))
 
-        self.assertEqual(result, {"ok": True})
+        self.assertIs(result["ok"], True)
         self.assertEqual(config.SETTINGS["sentinel_route"], "codex_luna")
+        # The preset-bearing response must never leak raw secret material.
+        self.assertNotIn("gemini_key", result)
+        self.assertNotIn("siliconflow_key", result)
+        for preset in result["image_gen_api_presets"]:
+            self.assertNotIn("api_key", preset)
+            self.assertIn("api_key_masked", preset)
         save.assert_called_once()
 
 

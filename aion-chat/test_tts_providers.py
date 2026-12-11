@@ -116,7 +116,13 @@ class TTSProviderTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(settings, "SETTINGS", configured), patch.object(settings, "save_settings"):
             result = await settings.update_settings(update)
 
-        self.assertEqual(result, {"ok": True})
+        self.assertIs(result["ok"], True)
+        # No raw secret fields in the preset-bearing response.
+        self.assertNotIn("siliconflow_key", result)
+        self.assertNotIn("minimax_tts_key", result)
+        for preset in result["image_gen_api_presets"]:
+            self.assertNotIn("api_key", preset)
+            self.assertIn("api_key_masked", preset)
         self.assertEqual(configured["siliconflow_key"], "keep-silicon")
         self.assertEqual(configured["edge_tts_favorites"], ["edge:voice"])
         self.assertEqual(configured["minimax_tts_key"], "sk-cp-plan")

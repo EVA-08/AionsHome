@@ -27,6 +27,7 @@ from image_gen import (
     resolve_openai_image_preset,
     validate_image_gen_base_url,
 )
+from settings_serialization import serialize_settings_response
 
 router = APIRouter()
 
@@ -144,12 +145,61 @@ async def update_home_layout(body: HomeLayoutUpdate):
     save_settings(SETTINGS)
     return {"ok": True, "layout": layout}
 
+def _submitted(body: Any, field: str) -> bool:
+    """True when the client explicitly sent a non-null value for ``field``.
+
+    ``model_fields_set`` distinguishes "absent" from an explicit ``null``; both
+    leave the stored value untouched.
+    """
+    fields_set = getattr(body, "model_fields_set", None)
+    if fields_set is None:
+        fields_set = getattr(body, "__fields_set__", ())
+    return field in fields_set and getattr(body, field) is not None
+
+
+def _hydrate_secret_items(submitted: Any, stored: Any) -> Any:
+    """Copy stored ``api_key`` values into submitted items that omit the key.
+
+    Items are matched by ``id``. Absent/``None`` keys are hydrated (keep); an
+    explicit ``""`` is left alone (clear). An echoed ``api_key_masked`` is
+    ignored so a mask can never be persisted as a real key.
+    """
+    if not isinstance(submitted, list):
+        return submitted
+    stored_keys = {}
+    for item in stored or []:
+        if not isinstance(item, dict):
+            continue
+        item_id = str(item.get("id") or "").strip()
+        if item_id:
+            stored_keys[item_id] = str(item.get("api_key") or "")
+    hydrated = []
+    for item in submitted:
+        if not isinstance(item, dict):
+            hydrated.append(item)
+            continue
+        clone = dict(item)
+        clone.pop("api_key_masked", None)
+        if clone.get("api_key") is None:
+            stored_key = stored_keys.get(str(clone.get("id") or "").strip())
+            if stored_key is not None:
+                clone["api_key"] = stored_key
+        hydrated.append(clone)
+    return hydrated
+
+
+def _preset_response() -> dict:
+    """The shared preset-bearing response shape for the three PUT endpoints."""
+    active_image_preset = resolve_openai_image_preset()
+    return serialize_settings_response({
+        "ok": True,
+        "image_gen_api_presets": get_image_gen_presets(),
+        "image_gen_active_preset_id": active_image_preset["id"] if active_image_preset else "",
+    })
+
+
 @router.get("/api/settings")
 async def get_settings():
-    def mask(k):
-        if not k or len(k) < 8:
-            return k
-        return k[:4] + "*" * (len(k) - 8) + k[-4:]
     try:
         from chatroom import get_chatroom_names
         _user_name, minimax_aion_name, minimax_connor_name = get_chatroom_names()
@@ -157,7 +207,7 @@ async def get_settings():
         minimax_aion_name, minimax_connor_name = "AI", "第二AI"
     image_presets = get_image_gen_presets()
     active_image_preset = resolve_openai_image_preset()
-    return {
+    payload = {
         "gemini_key": SETTINGS.get("gemini_key", ""),
         **{field: SETTINGS.get(field, "openai" if field == "asr_provider" else "") for field in ASR_FIELDS},
         "siliconflow_key": SETTINGS.get("siliconflow_key", ""),
@@ -196,16 +246,8 @@ async def get_settings():
         "luckin_default_shop_keyword": SETTINGS.get("luckin_default_shop_keyword", ""),
         "custom_model_routes": normalize_custom_model_routes(SETTINGS.get("custom_model_routes")),
         "model_transport_modes": normalize_model_transport_modes(SETTINGS.get("model_transport_modes")),
-        "gemini_key_masked": mask(SETTINGS.get("gemini_key", "")),
-        "siliconflow_key_masked": mask(SETTINGS.get("siliconflow_key", "")),
-        "minimax_tts_key_masked": mask(SETTINGS.get("minimax_tts_key", "")),
-        "gemini_free_key_masked": mask(SETTINGS.get("gemini_free_key", "")),
-        "aipro_key_masked": mask(SETTINGS.get("aipro_key", "")),
-        "tavily_api_key_masked": mask(SETTINGS.get("tavily_api_key", "")),
-        "netease_music_u_masked": mask(SETTINGS.get("netease_music_u", "")),
-        "sentinel_api_key_masked": mask(SETTINGS.get("sentinel_api_key", "")),
-        "embedding_api_key_masked": mask(SETTINGS.get("embedding_api_key", "")),
     }
+    return serialize_settings_response(payload)
 
 def _sync_legacy_image_fields(preset: Optional[Dict[str, Any]]):
     if preset:
@@ -221,8 +263,8 @@ def _sync_legacy_image_fields(preset: Optional[Dict[str, Any]]):
 @router.put("/api/settings")
 async def update_settings(body: SettingsUpdate):
     asr_config = {}
-    if any(getattr(body, field) is not None for field in ASR_FIELDS):
-        proposed = {field: getattr(body, field) if getattr(body, field) is not None else SETTINGS.get(field) for field in ASR_FIELDS}
+    if any(_submitted(body, field) for field in ASR_FIELDS):
+        proposed = {field: getattr(body, field) if _submitted(body, field) else SETTINGS.get(field) for field in ASR_FIELDS}
         try:
             asr_config = normalize_asr_settings(proposed)
         except (ValueError, httpx.InvalidURL) as error:
@@ -235,8 +277,11 @@ async def update_settings(body: SettingsUpdate):
     has_preset_update = False
 
     if body.image_gen_api_presets is not None:
+        submitted_presets = _hydrate_secret_items(
+            body.image_gen_api_presets, get_image_gen_presets()
+        )
         try:
-            pending_presets = normalize_image_gen_presets(body.image_gen_api_presets, strict=True)
+            pending_presets = normalize_image_gen_presets(submitted_presets, strict=True)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if not pending_presets:
@@ -270,9 +315,9 @@ async def update_settings(body: SettingsUpdate):
         else:
             raise HTTPException(status_code=400, detail="所选自定义生图线路不存在")
         has_preset_update = True
-    elif any(getattr(body, key) is not None for key in image_fields):
+    elif any(_submitted(body, key) for key in image_fields):
         image_config = {
-            key: (getattr(body, key) if getattr(body, key) is not None else SETTINGS.get(key) or "").strip()
+            key: (getattr(body, key) if _submitted(body, key) else SETTINGS.get(key) or "").strip()
             for key in image_fields
         }
         if any(image_config.values()) and not all(image_config.values()):
@@ -283,15 +328,15 @@ async def update_settings(body: SettingsUpdate):
                 validate_image_gen_base_url(base_url)
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if body.elevenlabs_tts_model is not None and body.elevenlabs_tts_model not in elevenlabs_tts.MODELS:
+    if _submitted(body, "elevenlabs_tts_model") and body.elevenlabs_tts_model not in elevenlabs_tts.MODELS:
         raise HTTPException(400, "ElevenLabs 模型无效")
     for field in ("elevenlabs_aion_voice_id", "elevenlabs_connor_voice_id"):
         value = getattr(body, field)
-        if value is not None and value.strip() and not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", value.strip()):
+        if _submitted(body, field) and value.strip() and not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", value.strip()):
             raise HTTPException(400, "ElevenLabs 音色 ID 格式不正确")
     for field in ("elevenlabs_tts_key", "elevenlabs_tts_model", "elevenlabs_aion_voice_id", "elevenlabs_connor_voice_id"):
         value = getattr(body, field)
-        if value is not None:
+        if _submitted(body, field):
             SETTINGS[field] = value.strip()
     if has_preset_update:
         SETTINGS["image_gen_api_presets"] = pending_presets or []
@@ -332,11 +377,11 @@ async def update_settings(body: SettingsUpdate):
                 else:
                     SETTINGS["image_gen_api_presets"] = []
                     SETTINGS["image_gen_active_preset_id"] = ""
-    if body.image_gen_provider is not None:
+    if _submitted(body, "image_gen_provider"):
         SETTINGS['image_gen_provider'] = body.image_gen_provider
-    if body.flowai_image_model is not None:
+    if _submitted(body, "flowai_image_model"):
         SETTINGS['flowai_image_model'] = body.flowai_image_model
-    if body.minimax_tts_model is not None and body.minimax_tts_model not in MINIMAX_TTS_MODELS:
+    if _submitted(body, "minimax_tts_model") and body.minimax_tts_model not in MINIMAX_TTS_MODELS:
         raise HTTPException(status_code=400, detail="MiniMax 语音模型无效")
     minimax_voice_pattern = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{7,255}$")
     for field, label in (
@@ -344,59 +389,63 @@ async def update_settings(body: SettingsUpdate):
         ("minimax_connor_voice_id", "第二个 MiniMax 音色 ID"),
     ):
         value = getattr(body, field)
-        if value is not None and value.strip() and not minimax_voice_pattern.fullmatch(value.strip()):
+        if _submitted(body, field) and value.strip() and not minimax_voice_pattern.fullmatch(value.strip()):
             raise HTTPException(status_code=400, detail=f"{label}格式不正确")
     luckin_changed = False
-    if body.gemini_key is not None:
+    if _submitted(body, "gemini_key"):
         SETTINGS["gemini_key"] = body.gemini_key
-    if body.siliconflow_key is not None:
+    if _submitted(body, "siliconflow_key"):
         SETTINGS["siliconflow_key"] = body.siliconflow_key
-    if body.minimax_tts_key is not None:
+    if _submitted(body, "minimax_tts_key"):
         SETTINGS["minimax_tts_key"] = body.minimax_tts_key.strip()
-    if body.minimax_tts_model is not None:
+    if _submitted(body, "minimax_tts_model"):
         SETTINGS["minimax_tts_model"] = body.minimax_tts_model
-    if body.minimax_aion_voice_id is not None:
+    if _submitted(body, "minimax_aion_voice_id"):
         SETTINGS["minimax_aion_voice_id"] = body.minimax_aion_voice_id.strip()
-    if body.minimax_connor_voice_id is not None:
+    if _submitted(body, "minimax_connor_voice_id"):
         SETTINGS["minimax_connor_voice_id"] = body.minimax_connor_voice_id.strip()
-    if body.gemini_free_key is not None:
+    if _submitted(body, "gemini_free_key"):
         SETTINGS["gemini_free_key"] = body.gemini_free_key
-    if body.aipro_key is not None:
+    if _submitted(body, "aipro_key"):
         SETTINGS["aipro_key"] = body.aipro_key
-    if body.tavily_api_key is not None:
+    if _submitted(body, "tavily_api_key"):
         SETTINGS["tavily_api_key"] = body.tavily_api_key
-    if body.sentinel_route is not None:
+    if _submitted(body, "sentinel_route"):
         SETTINGS["sentinel_route"] = normalize_sentinel_route(body.sentinel_route)
-    if body.sentinel_base_url is not None:
+    if _submitted(body, "sentinel_base_url"):
         SETTINGS["sentinel_base_url"] = body.sentinel_base_url
-    if body.sentinel_api_key is not None:
+    if _submitted(body, "sentinel_api_key"):
         SETTINGS["sentinel_api_key"] = body.sentinel_api_key
-    if body.sentinel_model is not None:
+    if _submitted(body, "sentinel_model"):
         SETTINGS["sentinel_model"] = body.sentinel_model
-    if body.embedding_base_url is not None:
+    if _submitted(body, "embedding_base_url"):
         SETTINGS["embedding_base_url"] = body.embedding_base_url
-    if body.embedding_api_key is not None:
+    if _submitted(body, "embedding_api_key"):
         SETTINGS["embedding_api_key"] = body.embedding_api_key
-    if body.embedding_model is not None:
+    if _submitted(body, "embedding_model"):
         SETTINGS["embedding_model"] = body.embedding_model
-    if body.luckin_mcp_enabled is not None:
+    if _submitted(body, "luckin_mcp_enabled"):
         luckin_changed = luckin_changed or SETTINGS.get("luckin_mcp_enabled") != body.luckin_mcp_enabled
         SETTINGS["luckin_mcp_enabled"] = body.luckin_mcp_enabled
-    if body.luckin_mcp_token is not None:
+    if _submitted(body, "luckin_mcp_token"):
         luckin_changed = luckin_changed or SETTINGS.get("luckin_mcp_token", "") != body.luckin_mcp_token
         SETTINGS["luckin_mcp_token"] = body.luckin_mcp_token
-    if body.luckin_default_longitude is not None:
+    if _submitted(body, "luckin_default_longitude"):
         SETTINGS["luckin_default_longitude"] = body.luckin_default_longitude
-    if body.luckin_default_latitude is not None:
+    if _submitted(body, "luckin_default_latitude"):
         SETTINGS["luckin_default_latitude"] = body.luckin_default_latitude
-    if body.luckin_default_shop_keyword is not None:
+    if _submitted(body, "luckin_default_shop_keyword"):
         SETTINGS["luckin_default_shop_keyword"] = body.luckin_default_shop_keyword
     if body.custom_model_routes is not None:
-        SETTINGS["custom_model_routes"] = normalize_custom_model_routes(body.custom_model_routes)
+        submitted_routes = _hydrate_secret_items(
+            body.custom_model_routes,
+            normalize_custom_model_routes(SETTINGS.get("custom_model_routes")),
+        )
+        SETTINGS["custom_model_routes"] = normalize_custom_model_routes(submitted_routes)
         refresh_custom_models()
-    if body.model_transport_modes is not None:
+    if _submitted(body, "model_transport_modes"):
         SETTINGS["model_transport_modes"] = normalize_model_transport_modes(body.model_transport_modes)
-    if body.netease_music_u is not None:
+    if _submitted(body, "netease_music_u"):
         old_mu = SETTINGS.get("netease_music_u", "")
         SETTINGS["netease_music_u"] = body.netease_music_u
         if body.netease_music_u != old_mu:
@@ -415,12 +464,7 @@ async def update_settings(body: SettingsUpdate):
             await mcp_manager.disconnect(LUCKIN_SERVER_NAME)
         except Exception:
             pass
-    active_image_preset = resolve_openai_image_preset()
-    return {
-        "ok": True,
-        "image_gen_api_presets": get_image_gen_presets(),
-        "image_gen_active_preset_id": active_image_preset["id"] if active_image_preset else "",
-    }
+    return _preset_response()
 
 # ── 温度设置 ──────────────────────────────────────
 class TempUpdate(BaseModel):
@@ -430,12 +474,7 @@ class TempUpdate(BaseModel):
 async def update_temperature(body: TempUpdate):
     SETTINGS["temperature"] = body.temperature
     save_settings(SETTINGS)
-    active_image_preset = resolve_openai_image_preset()
-    return {
-        "ok": True,
-        "image_gen_api_presets": get_image_gen_presets(),
-        "image_gen_active_preset_id": active_image_preset["id"] if active_image_preset else "",
-    }
+    return _preset_response()
 
 # ── 视频通话开关 ──────────────────────────────────
 @router.get("/api/settings/video-call")
@@ -661,12 +700,7 @@ async def update_worldbook(body: WorldBookUpdate):
     payload = body.model_dump() if hasattr(body, "model_dump") else body.dict()
     current.update(payload)
     save_worldbook(current)
-    active_image_preset = resolve_openai_image_preset()
-    return {
-        "ok": True,
-        "image_gen_api_presets": get_image_gen_presets(),
-        "image_gen_active_preset_id": active_image_preset["id"] if active_image_preset else "",
-    }
+    return _preset_response()
 
 # ── 聊天状态 ──────────────────────────────────────
 @router.get("/api/chat_status")
