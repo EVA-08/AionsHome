@@ -113,6 +113,7 @@ class HttpJsonClient:
         backoff_max: float = 2.0,
         sleep: Callable[[float], Any] | None = None,
         retry_statuses: frozenset[int] = _RETRY_STATUSES,
+        client: httpx.AsyncClient | None = None,
     ) -> None:
         self._transport = transport
         self._default_timeout = timeout
@@ -122,6 +123,9 @@ class HttpJsonClient:
         self._sleep = sleep or asyncio.sleep
         self._retry_statuses = retry_statuses
         self._closed = False
+        # Optional long-lived client (embedding keeps one per event loop).
+        # Its owner is responsible for closing it.
+        self._shared_client = client
 
     async def aclose(self) -> None:
         """Mark the client closed for the application lifecycle."""
@@ -147,6 +151,145 @@ class HttpJsonClient:
             raise CancelledError(
                 "调用已取消", provider=provider, capability=capability, model=model
             )
+
+    async def _send(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: Mapping[str, str] | None,
+        json: Any,
+        timeout: float | None,
+    ) -> httpx.Response:
+        if self._shared_client is not None:
+            kwargs: dict[str, Any] = {}
+            if timeout is not None:
+                kwargs["timeout"] = timeout
+                async with asyncio.timeout(timeout):
+                    return await self._shared_client.request(
+                        method, url, headers=headers, json=json, **kwargs
+                    )
+            return await self._shared_client.request(
+                method, url, headers=headers, json=json, **kwargs
+            )
+        async with self._make_client(timeout) as client:
+            if timeout is not None:
+                # MockTransport and some adapters do not enforce httpx
+                # timeouts, so apply the caller's deadline explicitly.
+                async with asyncio.timeout(timeout):
+                    return await client.request(method, url, headers=headers, json=json)
+            return await client.request(method, url, headers=headers, json=json)
+
+    async def post_json(
+        self,
+        url: str,
+        *,
+        json: Any = None,
+        headers: Mapping[str, str] | None = None,
+        timeout: float | None = None,
+        provider: str = "",
+        capability: str = "",
+        model: str = "",
+        retryable: bool = True,
+        secret: str = "",
+    ) -> Any:
+        """POST JSON and return the decoded response body.
+
+        Non-200 responses become normalized :class:`ProviderError` subclasses,
+        as do transport failures, timeouts and undecodable bodies.  Pass an
+        injected ``client`` to reuse one connection pool across calls; the
+        client is never closed here.
+        """
+        attempt = 0
+        while True:
+            try:
+                response = await self._send(
+                    "POST", url, headers=headers, json=json, timeout=timeout
+                )
+            except ProviderError:
+                raise
+            except asyncio.TimeoutError:
+                if retryable and attempt < self._max_retries:
+                    await self._sleep(self._delay(attempt, None))
+                    attempt += 1
+                    continue
+                raise ProviderTimeoutError(
+                    "Provider 请求超时",
+                    provider=provider,
+                    capability=capability,
+                    model=model,
+                    detail="request deadline exceeded",
+                ) from None
+            except httpx.TimeoutException as exc:
+                if retryable and attempt < self._max_retries:
+                    await self._sleep(self._delay(attempt, None))
+                    attempt += 1
+                    continue
+                raise ProviderTimeoutError(
+                    "Provider 请求超时",
+                    provider=provider,
+                    capability=capability,
+                    model=model,
+                    detail=redact(type(exc).__name__, secret),
+                ) from None
+            except httpx.HTTPError as exc:
+                if retryable and attempt < self._max_retries:
+                    await self._sleep(self._delay(attempt, None))
+                    attempt += 1
+                    continue
+                raise UpstreamError(
+                    "Provider 上游连接失败",
+                    provider=provider,
+                    capability=capability,
+                    model=model,
+                    detail=redact(type(exc).__name__, secret),
+                ) from None
+            except RuntimeError as exc:
+                # A shared client closed underneath an in-flight call.
+                raise UpstreamError(
+                    "Provider 客户端已关闭",
+                    provider=provider,
+                    capability=capability,
+                    model=model,
+                    detail=redact(type(exc).__name__, secret),
+                ) from None
+
+            if response.status_code != 200:
+                detail = _detail_from_body(response.content, secret)
+                retry_after = _retry_after_seconds(response.headers.get("retry-after"))
+                if (
+                    retryable
+                    and attempt < self._max_retries
+                    and response.status_code in self._retry_statuses
+                ):
+                    log.info(
+                        "provider retry provider=%s capability=%s status=%s attempt=%s",
+                        provider, capability, response.status_code, attempt + 1,
+                    )
+                    await self._sleep(self._delay(attempt, retry_after))
+                    attempt += 1
+                    continue
+                raise error_for_status(
+                    response.status_code,
+                    detail=detail,
+                    retry_after=retry_after,
+                    provider=provider,
+                    capability=capability,
+                    model=model,
+                )
+
+            try:
+                return response.json()
+            except ValueError as exc:
+                raise UpstreamError(
+                    "Provider 响应解析失败",
+                    provider=provider,
+                    capability=capability,
+                    model=model,
+                    detail=redact(type(exc).__name__, secret),
+                    code="invalid_json",
+                    retryable=False,
+                ) from None
 
     async def iter_sse(
         self,

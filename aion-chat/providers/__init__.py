@@ -24,6 +24,9 @@ from .chat.contracts import (
     complete,
 )
 from .chat.gemini import DEFAULT_GEMINI_SAFETY_SETTINGS, GeminiChatProvider
+from .embedding.gemini import GeminiEmbeddingProvider
+from .embedding.openai import OpenAIEmbeddingProvider
+from .embedding.types import EmbeddingProvider, EmbeddingRequest, EmbeddingResult
 from .errors import (
     AuthError,
     BadRequestError,
@@ -37,7 +40,13 @@ from .errors import (
     redact,
 )
 from .http import HttpJsonClient, normalize_url, sse_data
-from .registry import BoundChatProvider, ProviderRegistry, RegistryStatus, build_registry
+from .registry import (
+    BoundChatProvider,
+    BoundEmbeddingProvider,
+    ProviderRegistry,
+    RegistryStatus,
+    build_registry,
+)
 from .usage import CollectingUsageSink, NullUsageSink, UsageRecord, UsageSink
 
 __all__ = [
@@ -60,6 +69,11 @@ __all__ = [
     "complete",
     "DEFAULT_GEMINI_SAFETY_SETTINGS",
     "GeminiChatProvider",
+    "EmbeddingProvider",
+    "EmbeddingRequest",
+    "EmbeddingResult",
+    "GeminiEmbeddingProvider",
+    "OpenAIEmbeddingProvider",
     "AuthError",
     "BadRequestError",
     "CancelledError",
@@ -74,6 +88,7 @@ __all__ = [
     "normalize_url",
     "sse_data",
     "BoundChatProvider",
+    "BoundEmbeddingProvider",
     "ProviderRegistry",
     "RegistryStatus",
     "build_registry",
