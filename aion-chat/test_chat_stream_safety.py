@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, patch
 
 import aiosqlite
 import routes.chat as chat_routes
+from message_reactions import intercept_reaction_stream
 from stream_safety import StreamSafetyResult
 
 from routes.chat import _consume_chat_realtime_stream, _consume_chat_stream
@@ -38,7 +39,7 @@ class _TTSProbe:
 
 
 class ChatStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
-    async def test_all_six_route_wrappers_forward_status_as_activity(self):
+    async def test_all_seven_route_wrappers_forward_status_as_activity(self):
         import ast
         from pathlib import Path
         from types import SimpleNamespace
@@ -48,6 +49,9 @@ class ChatStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
             yield StreamActivity()
             yield CLI_STATUS_PREFIX + 'progress'
             yield 'reply'
+
+        async def _on_stream_emoji(_emoji):
+            pass
 
         checked = 0
         for filename in ('chat.py', 'chatroom.py'):
@@ -63,7 +67,12 @@ class ChatStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
                        '_q': queue, 'history': [], 'model_key': 'test', 'usage_meta': {},
                        'body': SimpleNamespace(max_tokens=None, content=''), 'cancel_event': None,
                        'temperature': None, 'max_tokens': None, 'connor_messages': [],
-                       'connor_history': [], 'aion_history': [], 'connor_model_key': 'test'}
+                       'connor_history': [], 'aion_history': [], 'connor_model_key': 'test',
+                       'intercept_reaction_stream': intercept_reaction_stream,
+                       'allow_emoji': False, 'allow_no_reply': False, 'regen_allow_emoji': False,
+                       '_on_stream_emoji': _on_stream_emoji,
+                       'stamp_notice': '',
+                       'peer_reply': SimpleNamespace(public_stream=lambda stream: stream, has_private=False)}
                 factory = ast.parse('def factory():\n    has_reply = False\n    pass\n    return content_stream\n')
                 factory.body[0].body[1] = fn
                 ast.fix_missing_locations(factory)
@@ -75,7 +84,7 @@ class ChatStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(''.join(chunks), 'reply')
                     self.assertEqual(queue.qsize(), 1)
                 checked += 1
-        self.assertEqual(checked, 6)
+        self.assertEqual(checked, 7)
 
     async def test_stopped_reply_is_saved_with_checked_prefix_and_reason(self):
         async with aiosqlite.connect(":memory:") as db:

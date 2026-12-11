@@ -38,6 +38,10 @@ global.escHtml = value => String(value ?? '');
 global.showToast = () => {};
 global.requestAnimationFrame = callback => callback();
 global.setTimeout = () => 0;
+// activity-logs.html installs a top-level repeating timer; without a stub it keeps
+// Node's event loop alive forever and the subprocess never exits.
+global.setInterval = () => 0;
+global.clearInterval = () => {};
 vm.runInThisContext(blocks.at(-1));
 const items = autonomousVisitTimelineItems(
   {

@@ -18,8 +18,17 @@ from mcp.server.fastmcp import FastMCP
 
 
 BASE_DIR = Path(__file__).resolve().parents[1]
-CONFIG_PATH = BASE_DIR / "data" / "home_assistant_mcp.json"
-ALIASES_PATH = BASE_DIR / "data" / "home_assistant_aliases.json"
+
+
+def _data_dir() -> Path:
+    """Honour the shared data-directory seam when run inside a redirected tree."""
+    override = os.environ.get("AIONSHOME_DATA_DIR", "").strip()
+    return Path(override).expanduser() if override else BASE_DIR / "data"
+
+
+DATA_DIR = _data_dir()
+CONFIG_PATH = DATA_DIR / "home_assistant_mcp.json"
+ALIASES_PATH = DATA_DIR / "home_assistant_aliases.json"
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "ha_url": "http://homeassistant.local:8123",

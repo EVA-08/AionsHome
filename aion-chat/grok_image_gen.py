@@ -12,8 +12,9 @@ import uuid
 from album import MAX_IMAGE_BYTES, save_generated_image
 from generation_control import own_process, terminate_process_tree
 from grok_cli import find_binary, chat_environment, _stderr_tail
+from config import DATA_DIR
 
-IMAGE_WORKSPACE = Path(__file__).parent / 'data' / 'grok-images'
+IMAGE_WORKSPACE = DATA_DIR / 'grok-images'
 IMAGE_MODEL = 'grok/imagine'
 REFERENCE_LIMIT = 5
 _requests = asyncio.Semaphore(1)

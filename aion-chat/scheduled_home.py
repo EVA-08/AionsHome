@@ -29,9 +29,16 @@ def other_home_running(main_path):
     return False
 
 
+def _data_dir(main_path):
+    override = os.environ.get("AIONSHOME_DATA_DIR", "").strip()
+    if override:
+        return Path(override).expanduser()
+    return Path(main_path).parent / "data"
+
+
 def run(main_path):
-    data = main_path.parent / "data"
-    data.mkdir(exist_ok=True)
+    data = _data_dir(main_path)
+    data.mkdir(parents=True, exist_ok=True)
 
     def record(result):
         with (data / "home-recovery.log").open("a", encoding="utf-8") as log:
