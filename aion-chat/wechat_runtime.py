@@ -64,8 +64,13 @@ def reload() -> dict[str, Any]:
         return _STATE
 
 
-def save() -> None:
-    """Atomically persist the live runtime dict."""
+def save(*_args: Any, **_kwargs: Any) -> None:
+    """Atomically persist the live runtime dict.
+
+    Extra positional/keyword arguments are accepted and ignored so the
+    ``save_settings(settings)`` seam used by the OpenClaw runtime keeps working
+    when it falls back to this module for persistence.
+    """
     global _STATE, _STATE_ROOT
     path = _runtime_path()
     with _LOCK:

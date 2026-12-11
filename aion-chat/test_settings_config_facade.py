@@ -317,6 +317,9 @@ def test_wechat_runtime_state_persists_outside_config_json(isolated_data_dir):
     state["wechat_bridge_last_send"] = {"ok": True}
     state["wechat_mode_sessions"] = {"[]": {"enabled": True}}
     wechat_runtime.save()
+    # The OpenClaw runtime still calls the legacy ``save_settings(settings)``
+    # seam; the fallback persistence callable must tolerate the argument.
+    wechat_runtime.save(state)
 
     assert Path(config.WECHAT_RUNTIME_PATH).exists()
 
