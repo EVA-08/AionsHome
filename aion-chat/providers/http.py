@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import json as _json
 import logging
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -161,24 +162,29 @@ class HttpJsonClient:
         json: Any,
         timeout: float | None,
     ) -> httpx.Response:
+        is_post = method.upper() == "POST"
+
+        def send(client: httpx.AsyncClient, **kwargs: Any) -> Any:
+            # POST uses ``client.post`` so fake clients implementing only that
+            # method keep working; keep the generic path for other verbs.
+            if is_post:
+                return client.post(url, headers=headers, json=json, **kwargs)
+            return client.request(method, url, headers=headers, json=json, **kwargs)
+
         if self._shared_client is not None:
             kwargs: dict[str, Any] = {}
             if timeout is not None:
                 kwargs["timeout"] = timeout
                 async with asyncio.timeout(timeout):
-                    return await self._shared_client.request(
-                        method, url, headers=headers, json=json, **kwargs
-                    )
-            return await self._shared_client.request(
-                method, url, headers=headers, json=json, **kwargs
-            )
+                    return await send(self._shared_client, **kwargs)
+            return await send(self._shared_client, **kwargs)
         async with self._make_client(timeout) as client:
             if timeout is not None:
                 # MockTransport and some adapters do not enforce httpx
                 # timeouts, so apply the caller's deadline explicitly.
                 async with asyncio.timeout(timeout):
-                    return await client.request(method, url, headers=headers, json=json)
-            return await client.request(method, url, headers=headers, json=json)
+                    return await send(client)
+            return await send(client)
 
     async def post_json(
         self,
@@ -195,7 +201,7 @@ class HttpJsonClient:
         retryable: bool = True,
         secret: str = "",
     ) -> Any:
-        """POST a JSON body and return the decoded JSON response.
+        """Perform one JSON request with the shared retry/error policy.
 
         Errors are normalized exactly like :meth:`iter_sse`; retries only
         happen before a response has been accepted, so a non-idempotent
@@ -211,12 +217,15 @@ class HttpJsonClient:
                 response = await self._send(
                     method, url, headers=headers, json=json, timeout=timeout
                 )
+                body = await response.aread()
                 self._guard_cancel(
                     cancel_event, provider=provider, capability=capability, model=model
                 )
                 if response.status_code != 200:
-                    detail = _detail_from_body(response.content, secret)
-                    retry_after = _retry_after_seconds(response.headers.get("retry-after"))
+                    detail = _detail_from_body(body, secret)
+                    retry_after = _retry_after_seconds(
+                        getattr(response, "headers", {}).get("retry-after")
+                    )
                     if (
                         retryable
                         and attempt < self._max_retries
@@ -236,19 +245,25 @@ class HttpJsonClient:
                         provider=provider,
                         capability=capability,
                         model=model,
+                        raw_body=redact(
+                            (body or b"").decode("utf-8", errors="replace"), secret
+                        ),
                     )
                 try:
-                    return response.json()
-                except ValueError:
+                    return _json.loads(body or b"")
+                except (TypeError, ValueError):
                     raise UpstreamError(
-                        "Provider 返回了非 JSON 响应",
+                        "Provider 返回内容无法解析",
                         provider=provider,
                         capability=capability,
                         model=model,
-                        detail=redact(response.text[:200], secret),
+                        detail=redact(
+                            (body or b"").decode("utf-8", errors="replace"), secret
+                        ),
                         code="invalid_json",
                         retryable=False,
                     ) from None
+
             except ProviderError:
                 raise
             except asyncio.TimeoutError:
@@ -339,7 +354,7 @@ class HttpJsonClient:
                             body = await response.aread()
                             detail = _detail_from_body(body, secret)
                             retry_after = _retry_after_seconds(
-                                response.headers.get("retry-after")
+                                getattr(response, "headers", {}).get("retry-after")
                             )
                             if (
                                 retryable
@@ -360,6 +375,10 @@ class HttpJsonClient:
                                 provider=provider,
                                 capability=capability,
                                 model=model,
+                                raw_body=redact(
+                                    (body or b"").decode("utf-8", errors="replace"),
+                                    secret,
+                                ),
                             )
 
                         async for line in response.aiter_lines():
