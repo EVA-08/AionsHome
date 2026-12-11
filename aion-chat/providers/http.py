@@ -151,9 +151,9 @@ class HttpJsonClient:
 
     async def post_json(
         self,
-        method: str,
         url: str,
         *,
+        method: str = "POST",
         headers: Mapping[str, str] | None = None,
         json: Any = None,
         timeout: float | None = None,
@@ -183,35 +183,37 @@ class HttpJsonClient:
                             method, url, headers=headers, json=json
                         )
                     body = await response.aread()
-                    if response.status_code != 200:
-                        detail = _detail_from_body(body, secret)
-                        retry_after = _retry_after_seconds(
-                            getattr(response, "headers", {}).get("retry-after")
+                self._guard_cancel(
+                    cancel_event, provider=provider, capability=capability, model=model
+                )
+                if response.status_code != 200:
+                    detail = _detail_from_body(body, secret)
+                    retry_after = _retry_after_seconds(
+                        getattr(response, "headers", {}).get("retry-after")
+                    )
+                    if (
+                        retryable
+                        and attempt < self._max_retries
+                        and response.status_code in self._retry_statuses
+                    ):
+                        log.info(
+                            "provider retry provider=%s capability=%s status=%s attempt=%s",
+                            provider, capability, response.status_code, attempt + 1,
                         )
-                        if (
-                            retryable
-                            and attempt < self._max_retries
-                            and response.status_code in self._retry_statuses
-                        ):
-                            log.info(
-                                "provider retry provider=%s capability=%s status=%s attempt=%s",
-                                provider, capability, response.status_code, attempt + 1,
-                            )
-                            await self._sleep(self._delay(attempt, retry_after))
-                            attempt += 1
-                            continue
-                        raise error_for_status(
-                            response.status_code,
-                            detail=detail,
-                            retry_after=retry_after,
-                            provider=provider,
-                            capability=capability,
-                            model=model,
-                            raw_body=redact(
-                                (body or b"").decode("utf-8", errors="replace"),
-                                secret,
-                            ),
-                        )
+                        await self._sleep(self._delay(attempt, retry_after))
+                        attempt += 1
+                        continue
+                    raise error_for_status(
+                        response.status_code,
+                        detail=detail,
+                        retry_after=retry_after,
+                        provider=provider,
+                        capability=capability,
+                        model=model,
+                        raw_body=redact(
+                            (body or b"").decode("utf-8", errors="replace"), secret
+                        ),
+                    )
                 try:
                     return _json.loads(body or b"")
                 except (TypeError, ValueError):
@@ -226,6 +228,7 @@ class HttpJsonClient:
                         code="invalid_json",
                         retryable=False,
                     ) from None
+
             except ProviderError:
                 raise
             except httpx.TimeoutException as exc:

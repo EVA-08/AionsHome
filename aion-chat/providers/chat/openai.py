@@ -265,8 +265,8 @@ class OpenAICompatibleChatProvider:
         payload = self._payload(request, model=model, url=url, route=route, stream=False)
 
         data = await self._http.post_json(
-            "POST",
             url,
+            method="POST",
             headers=headers,
             json=payload,
             timeout=request.timeout,
