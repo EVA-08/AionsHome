@@ -637,9 +637,6 @@ async def call_custom_openai(messages: list, cfg: dict, meta: dict | None = None
         raise
 
 
-def _find_antigravity_binary() -> str | None:
-    return antigravity_cli.find_binary()
-
 
 def _strip_replacement_chars(text: str) -> str:
     """Drop U+FFFD replacement chars introduced by lossy console capture.
@@ -831,61 +828,7 @@ def _collect_cli_media_paths(messages: list, mime_prefix: str) -> tuple[str, ...
     return tuple(found.values())
 
 
-# ── Antigravity CLI ───────────────────────────────
-
-@logged_ai_call("antigravity_cli")
-async def call_antigravity_cli(messages: list, model: str, meta: dict | None = None,
-                               temperature: float | None = None, max_tokens: int | None = None):
-    """Use the official stream with scoped image/audio attachment access."""
-    binary = _find_antigravity_binary()
-    if not binary:
-        yield "[AntigravityCLI错误] 未找到 agy CLI，请先安装官方 Antigravity CLI"
-        return
-    system_identity, stripped_messages = antigravity_cli.extract_persona_identity_core(messages)
-    image_paths = _collect_cli_image_paths(stripped_messages)
-    audio_paths = _collect_cli_media_paths(stripped_messages, "audio/") if antigravity_model_supports_audio(model) else ()
-    image_numbers = {path: index for index, path in enumerate(image_paths, 1)}
-    audio_numbers = {path: index for index, path in enumerate(audio_paths, 1)}
-    prompt_messages = []
-    for message in stripped_messages:
-        paths = _collect_cli_image_paths([message])
-        if paths:
-            labels = "、".join(f"图片{image_numbers[path]}" for path in paths)
-            message = {**message, "content": (message.get("content") or "") + f"\n（图片附件：{labels}）"}
-        paths = _collect_cli_media_paths([message], "audio/") if audio_paths else ()
-        if paths:
-            labels = "、".join(f"音频{audio_numbers[path]}" for path in paths)
-            message = {**message, "content": (message.get("content") or "") + f"\n（语音附件：{labels}）"}
-        prompt_messages.append(message)
-    prompt = _build_cli_prompt(prompt_messages, include_image_refs=False, include_audio_refs=False)
-    yield f"{CLI_STATUS_PREFIX}正在回复🚀…"
-    try:
-        stream_kwargs = {
-            "timeout": _antigravity_print_timeout(meta),
-            "image_paths": image_paths,
-            "audio_paths": audio_paths,
-        }
-        if system_identity:
-            stream_kwargs["system_identity"] = system_identity
-        async for event in antigravity_cli.stream_chat(
-            binary, prompt, model, **stream_kwargs,
-        ):
-            if event["kind"] == "text":
-                yield event["text"]
-            else:
-                if event["kind"] == "completed" and meta is not None:
-                    usage = event.get("usage", {})
-                    meta["prompt_tokens"] = usage.get("input_tokens", 0)
-                    meta["completion_tokens"] = usage.get("output_tokens", 0)
-                    meta["total_tokens"] = usage.get("total_tokens", 0)
-                    meta["raw"] = {
-                        "prompt_tokens_details": {"cached_tokens": usage.get("cache_read_tokens", 0)},
-                        "completion_tokens_details": {"reasoning_tokens": usage.get("thinking_tokens", 0)},
-                    }
-                yield StreamActivity()
-    except (antigravity_cli.AntigravityError, OSError) as error:
-        yield f"[AntigravityCLI错误] {error}"
-
+# ── Antigravity ACP ───────────────────────────────
 
 @logged_ai_call("antigravity_acp")
 async def call_antigravity_acp(messages, model, meta=None):
@@ -1629,9 +1572,6 @@ async def stream_ai(messages: list, model_key: str, meta: dict | None = None, te
                 yield chunk
         elif cfg["provider"] == "custom_openai":
             async for chunk in call_custom_openai(normalized, cfg, meta, temperature, max_tokens, request_timeout=request_timeout):
-                yield chunk
-        elif cfg["provider"] == "antigravity_cli":
-            async for chunk in call_antigravity_cli(normalized, cfg["model"], meta, temperature, max_tokens):
                 yield chunk
         elif cfg["provider"] == "antigravity_acp":
             async for chunk in call_antigravity_acp(normalized, cfg["model"], meta):

@@ -9,15 +9,10 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from PIL import Image
 
 import antigravity_cli as agy
 import antigravity_image_hook
 
-
-def make_image(path):
-    Image.new('RGB', (64, 48), (200, 40, 60)).save(path)
-    return path.read_bytes()
 
 
 class AntigravityProfileTests(unittest.TestCase):
@@ -38,43 +33,6 @@ class AntigravityProfileTests(unittest.TestCase):
                 with self.subTest(expected=expected):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(json.loads(result.stdout)['decision'], expected)
-
-    def test_staging_recovers_cmyk_jpeg_as_readable_rgb_png(self):
-        with tempfile.TemporaryDirectory() as directory:
-            source = Path(directory) / 'upload.jpg'
-            Image.new('CMYK', (64, 48), (0, 200, 180, 0)).save(source)
-            source.write_bytes(source.read_bytes()[:-2])
-            staged = agy._stage_image(source, Path(directory) / 'image.jpg')
-            with Image.open(staged) as image:
-                image.load()
-                self.assertEqual(image.mode, 'RGB')
-
-    def test_staging_repairs_truncated_jpeg_without_changing_original(self):
-        with tempfile.TemporaryDirectory() as directory:
-            source = Path(directory) / 'upload.jpg'
-            original = make_image(source)[:-2]  # Missing JPEG EOI marker.
-            source.write_bytes(original)
-            with Image.open(source) as damaged:
-                with self.assertRaises(OSError):
-                    damaged.load()
-            staged = agy._stage_image(source, Path(directory) / 'image-1.jpg')
-            with Image.open(staged) as repaired:
-                repaired.load()
-                self.assertEqual(repaired.format, 'PNG')
-                self.assertEqual(repaired.size, (64, 48))
-                self.assertGreater(repaired.getpixel((6, 4))[0], 190)
-            self.assertEqual(staged.suffix, '.png')
-            self.assertEqual(source.read_bytes(), original)
-
-    def test_staging_preserves_valid_images_and_rejects_unrecoverable_data(self):
-        with tempfile.TemporaryDirectory() as directory:
-            source = Path(directory) / 'upload.jpg'
-            original = make_image(source)
-            target = Path(directory) / 'image-1.jpg'
-            self.assertEqual(agy._stage_image(source, target).read_bytes(), original)
-            source.write_bytes(b'not an image')
-            with self.assertRaisesRegex(agy.AntigravityError, '图片'):
-                agy._stage_image(source, Path(directory) / 'image-2.jpg')
 
     def test_image_hook_only_grants_the_current_image_paths(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -198,15 +156,6 @@ class AntigravityProfileTests(unittest.TestCase):
         identity5, stripped5 = agy.extract_persona_identity_core(non_persona)
         self.assertEqual(identity5, '')
         self.assertEqual(stripped5, non_persona)
-
-    def test_command_pins_model_and_uses_official_stdin_stream_without_permission_bypass(self):
-        command = agy.build_chat_command('agy.exe', 'gemini-3.1-pro-high', '90s')
-        self.assertEqual(command[command.index('--model') + 1], 'gemini-3.1-pro-high')
-        self.assertEqual(command[command.index('--agent') + 1], 'home-companion')
-        self.assertEqual(command[command.index('--input-format') + 1], 'stream-json')
-        self.assertEqual(command[command.index('--output-format') + 1], 'stream-json')
-        self.assertNotIn('--dangerously-skip-permissions', command)
-        self.assertNotIn('--continue', command)
 
     def test_catalog_uses_cli_model_slugs_and_skips_unavailable_models(self):
         catalog = agy.parse_model_catalog(json.dumps({'models': [
@@ -350,18 +299,6 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
             {'sessionId': 's', 'configId': 'thought_level', 'value': 'low'},
         ])
 
-    async def test_response_progress_without_text_is_forwarded(self):
-        process = FakeProcess([
-            {'event': 'init', 'init': {'agent': agy.AGENT_NAME}},
-            {'event': 'step_update', 'step_update': {'step_type': 'agent_response', 'text_delta': ''}},
-            {'event': 'result', 'result': {'status': 'SUCCESS', 'response': 'done'}},
-        ])
-        with tempfile.TemporaryDirectory() as directory, patch.object(
-            agy.asyncio, 'create_subprocess_exec', AsyncMock(return_value=process)
-        ):
-            events = [event async for event in agy.stream_chat('fake', 'hello', '', Path(directory))]
-        self.assertEqual([e['kind'] for e in events], ['activity', 'activity', 'text', 'completed'])
-
     async def test_chat_waits_for_agy_retry_in_both_stream_modes_only(self):
         import ai_providers
         from dataclasses import replace
@@ -416,88 +353,6 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
                 result = await consume('private', 'safe_live', 'test-agy')
                 self.assertIsNotNone(result.stop_reason)
                 self.assertEqual(result.committed_text, '')
-
-    async def test_cancel_during_silent_agy_wait_still_cleans_up(self):
-        process = FakeProcess([])
-        process.stdout = asyncio.StreamReader()
-        process.stderr = asyncio.StreamReader()
-        process.returncode = None
-        started = asyncio.Event()
-        async def spawn(*args, **kwargs):
-            started.set()
-            return process
-        async def collect(directory):
-            return [e async for e in agy.stream_chat('fake', 'hello', '', Path(directory))]
-        with tempfile.TemporaryDirectory() as directory, patch.object(
-            agy.asyncio, 'create_subprocess_exec', spawn
-        ), patch('generation_control.terminate_process_tree', new_callable=AsyncMock) as cleanup:
-            task = asyncio.create_task(collect(directory))
-            await started.wait()
-            task.cancel()
-            with self.assertRaises(asyncio.CancelledError):
-                await task
-        cleanup.assert_awaited_once_with(process)
-
-    async def test_success_finishes_without_waiting_for_pipe_eof_and_cleans_up(self):
-        process = FakeProcess([])
-        process.stdout = asyncio.StreamReader()
-        for event in [
-            {'event': 'init', 'init': {'agent': agy.AGENT_NAME}},
-            {'event': 'result', 'result': {'status': 'SUCCESS', 'response': 'done', 'usage': {'output_tokens': 4}}},
-        ]:
-            process.stdout.feed_data((json.dumps(event) + '\n').encode())
-        process.stderr = asyncio.StreamReader()  # Neither pipe closes after result.
-        process.returncode = None
-        events = []
-        async def collect(directory):
-            async for event in agy.stream_chat('fake', 'hello', '', Path(directory)):
-                events.append(event)
-        with tempfile.TemporaryDirectory() as directory, patch.object(
-            agy.asyncio, 'create_subprocess_exec', AsyncMock(return_value=process)
-        ), patch('generation_control.terminate_process_tree', new_callable=AsyncMock) as cleanup:
-            try:
-                await asyncio.wait_for(collect(directory), .3)
-            except TimeoutError:
-                self.fail('SUCCESS must finish without waiting for stdout/stderr EOF')
-        self.assertEqual(events[-1]['kind'], 'completed')
-        self.assertEqual(events[-1]['usage']['output_tokens'], 4)
-        cleanup.assert_awaited_once_with(process)
-
-    async def test_browser_login_fallback_is_stopped_and_retried_once(self):
-        def login_process():
-            process = FakeProcess([])
-            process.stdout = asyncio.StreamReader()
-            process.stderr = asyncio.StreamReader()
-            process.stderr.feed_data(b'Waiting for authentication (timeout 60s)...\n')
-            process.returncode = None
-
-            def kill():
-                process.returncode = 1
-                process.stdout.feed_eof()
-                process.stderr.feed_eof()
-            process.kill = kill
-            return process
-
-        success = FakeProcess([
-            {'event': 'init', 'init': {'agent': agy.AGENT_NAME}},
-            {'event': 'result', 'result': {'status': 'SUCCESS', 'response': 'done'}},
-        ])
-        for processes, expected in [([login_process(), success], 'done'), ([login_process(), login_process()], None)]:
-            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as directory, patch.object(
-                agy.asyncio, 'create_subprocess_exec', AsyncMock(side_effect=processes)
-            ) as spawn, patch('generation_control.terminate_process_tree', new_callable=AsyncMock):
-                stream = agy.stream_chat('agy.exe', 'hello', '', Path(directory))
-                if expected:
-                    events = await asyncio.wait_for(self._collect(stream), 1)
-                    self.assertEqual(''.join(e.get('text', '') for e in events), expected)
-                else:
-                    with self.assertRaisesRegex(agy.AntigravityError, '登录令牌'):
-                        await asyncio.wait_for(self._collect(stream), 1)
-                self.assertEqual(spawn.await_count, 2)
-
-    @staticmethod
-    async def _collect(stream):
-        return [event async for event in stream]
 
     async def test_agy_runs_without_its_windowed_updater(self):
         options = agy._process_options(NO_COLOR='1')
@@ -564,28 +419,6 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(agy, '_catalog_checked', recent), patch.object(agy, '_catalog', []):
             self.assertTrue(agy.catalog_due())
 
-    async def test_existing_provider_forwards_model_and_usage_to_home(self):
-        import ai_providers
-        from stream_safety import StreamActivity
-
-        async def stream(*args, **kwargs):
-            self.assertEqual(args[2], 'gemini-3.1-pro-high')
-            self.assertIn('[User]\n你好', args[1])
-            yield {'kind': 'text', 'text': '自然回复'}
-            yield {'kind': 'completed', 'usage': {'input_tokens': 20, 'output_tokens': 4, 'cache_read_tokens': 10}}
-
-        meta = {}
-        with patch.object(ai_providers, '_find_antigravity_binary', return_value='agy.exe'), patch.object(
-            agy, 'stream_chat', stream
-        ):
-            chunks = [chunk async for chunk in ai_providers.call_antigravity_cli(
-                [{'role': 'user', 'content': '你好'}], 'gemini-3.1-pro-high', meta
-            )]
-        self.assertEqual([chunk for chunk in chunks if chunk and not chunk.startswith(ai_providers.CLI_STATUS_PREFIX)], ['自然回复'])
-        self.assertEqual(meta['prompt_tokens'], 20)
-        self.assertEqual(meta['completion_tokens'], 4)
-        self.assertTrue(any(isinstance(chunk, StreamActivity) for chunk in chunks))
-
     @pytest.mark.requires_cli  # needs AGY CLI / Gemini credentials
     async def test_model_selection_refreshes_runtime_catalog_and_stays_visible(self):
         import config
@@ -638,205 +471,6 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
         finally:
             if hasattr(config, 'replace_antigravity_models'):
                 config.replace_antigravity_models(before)
-
-    async def test_stream_preserves_chinese_deltas_without_repeating_final_response(self):
-        process = FakeProcess([
-            {'event': 'init', 'init': {'agent': agy.AGENT_NAME, 'tools': ['run_command', 'manage_task']}},
-            {'event': 'step_update', 'step_update': {'step_type': 'agent_response', 'text_delta': '你'}},
-            {'event': 'step_update', 'step_update': {'step_type': 'agent_response', 'text_delta': '好🌙'}},
-            {'event': 'result', 'result': {'status': 'SUCCESS', 'response': '你好🌙', 'usage': {'input_tokens': 12}}},
-        ])
-        with tempfile.TemporaryDirectory() as directory, patch.object(
-            agy.asyncio, 'create_subprocess_exec', AsyncMock(return_value=process)
-        ) as spawn:
-            events = [event async for event in agy.stream_chat('agy.exe', '你好', 'test-model', Path(directory))]
-        deltas = [event['text'] for event in events if event['kind'] == 'text']
-        self.assertEqual(deltas, ['你', '好🌙'])
-        self.assertEqual(events[-1]['usage']['input_tokens'], 12)
-        payload = json.loads(process.stdin.write.call_args.args[0])
-        self.assertEqual(payload['message']['content'], '你好')
-        self.assertEqual(spawn.call_args.kwargs['cwd'], str(Path(directory)))
-
-    async def test_provider_keeps_image_association_and_forwards_local_files(self):
-        import ai_providers
-
-        with tempfile.TemporaryDirectory() as directory:
-            image = Path(directory) / 'photo.png'
-            image.write_bytes(b'image data')
-
-            async def stream(*args, **kwargs):
-                self.assertEqual(kwargs['image_paths'], (str(image.resolve()),))
-                self.assertIn('第一张\n（图片附件：图片1）', args[1])
-                self.assertNotIn('@' + str(image), args[1])
-                yield {'kind': 'text', 'text': '看到了'}
-
-            with patch.object(ai_providers, 'UPLOADS_DIR', Path(directory)), patch.object(
-                ai_providers, '_find_antigravity_binary', return_value='agy.exe'
-            ), patch.object(agy, 'stream_chat', stream):
-                chunks = [chunk async for chunk in ai_providers.call_antigravity_cli([
-                    {'role': 'user', 'content': '第一张', 'attachments': '["/uploads/photo.png"]'},
-                    {'role': 'user', 'content': '还是这张', 'attachments': ['/uploads/photo.png']},
-                ], 'gemini-3.8-flash-high')]
-        self.assertIn('看到了', chunks)
-
-    async def test_image_turn_stages_files_allows_view_file_and_cleans_up(self):
-        with tempfile.TemporaryDirectory() as directory:
-            workspace = Path(directory) / 'workspace'
-            source = Path(directory) / '原图.png'
-            original = make_image(source)
-
-            async def spawn(*command, **kwargs):
-                staged = next((workspace / 'images').rglob('*.png'))
-                self.assertEqual(staged.read_bytes(), original)
-                self.assertEqual(command[command.index('--agent') + 1], 'home-companion-vision')
-                profile = workspace / '.agents/agents/home-companion-vision.md'
-                self.assertIn('tools: [view_file]', profile.read_text(encoding='utf-8'))
-                self.assertEqual(json.loads((workspace / '.agents/image-input.json').read_text(encoding='utf-8')), [str(staged)])
-                process = FakeProcess([
-                    {'event': 'init', 'init': {'agent': 'home-companion-vision'}},
-                    {'event': 'step_update', 'step_update': {'step_type': 'tool', 'tool_name': 'view_file',
-                        'tool_info': {'name': 'view_file', 'parameters': {'AbsolutePath': str(staged)}, 'output': 'image'}}},
-                    {'event': 'result', 'result': {'status': 'SUCCESS', 'response': '红色圆形'}},
-                ])
-                processes.append((process, staged))
-                return process
-
-            processes = []
-            with patch.object(agy.asyncio, 'create_subprocess_exec', spawn):
-                events = [event async for event in agy.stream_chat(
-                    'agy.exe', '这张是什么？', 'test-model', workspace, image_paths=(str(source),))]
-            process, staged = processes[0]
-            payload = json.loads(process.stdin.write.call_args.args[0])
-            self.assertIn('图片1：' + str(staged), payload['message']['content'])
-            self.assertEqual(events[-2]['text'], '红色圆形')
-            self.assertFalse(staged.exists())
-            self.assertFalse((workspace / '.agents/image-input.json').exists())
-            self.assertTrue(source.exists())
-
-    async def test_two_image_read_file_turn_keeps_exact_attachment_scope(self):
-        with tempfile.TemporaryDirectory() as directory:
-            workspace = Path(directory) / 'workspace'
-            sources = [Path(directory) / f'photo-{index}.png' for index in (1, 2)]
-            for source in sources:
-                make_image(source)
-            for outside in (False, True):
-                async def spawn(*command, **kwargs):
-                    paths = json.loads((workspace / '.agents/image-input.json').read_text(encoding='utf-8'))
-                    self.assertEqual(len(paths), 2)
-                    reads = [paths[0], str(sources[1]) if outside else paths[1]]
-                    return FakeProcess([
-                        {'event': 'init', 'init': {'agent': agy.VISION_AGENT_NAME}},
-                        *[{'event': 'step_update', 'step_update': {
-                            'step_type': 'tool', 'tool_name': 'read_file',
-                            'tool_info': {'name': 'read_file', 'parameters': {'Path': path}},
-                        }} for path in reads],
-                        {'event': 'result', 'result': {'status': 'SUCCESS', 'response': '两张都看到了'}},
-                    ])
-
-                with self.subTest(outside=outside), patch.object(agy.asyncio, 'create_subprocess_exec', spawn):
-                    async def collect():
-                        return [event async for event in agy.stream_chat(
-                            'agy.exe', '看看两张图', 'test-model', workspace,
-                            image_paths=tuple(map(str, sources)))]
-                    if outside:
-                        with self.assertRaisesRegex(agy.AntigravityError, '未授权'):
-                            await collect()
-                    else:
-                        events = await collect()
-                        self.assertEqual(events[-2]['text'], '两张都看到了')
-                        self.assertEqual(events[-1]['kind'], 'completed')
-                self.assertFalse((workspace / '.agents/image-input.json').exists())
-                self.assertEqual(list((workspace / 'images').iterdir()), [])
-            self.assertTrue(all(source.exists() for source in sources))
-
-    async def test_voice_files_reach_only_gemini_with_message_association(self):
-        import ai_providers
-
-        with tempfile.TemporaryDirectory() as directory:
-            audio = Path(directory) / 'voice.wav'
-            audio.write_bytes(b'RIFF-test-audio')
-            for model, expected in [('gemini-3.8-flash-high', (str(audio.resolve()),)),
-                                    ('claude-opus-5-5-medium', ())]:
-                async def stream(*args, **kwargs):
-                    self.assertEqual(kwargs.get('audio_paths', ()), expected)
-                    self.assertNotIn('@' + str(audio).replace('\\', '/'), args[1])
-                    self.assertIn('转写内容', args[1])
-                    if expected:
-                        self.assertIn('语音附件：音频1', args[1])
-                        self.assertIn('再听一次\n（语音附件：音频1）', args[1])
-                    yield {'kind': 'text', 'text': '收到'}
-
-                with self.subTest(model=model), patch.object(ai_providers, 'UPLOADS_DIR', Path(directory)), patch.object(
-                    ai_providers, '_find_antigravity_binary', return_value='agy.exe'
-                ), patch.object(agy, 'stream_chat', stream):
-                    chunks = [chunk async for chunk in ai_providers.call_antigravity_cli([
-                        {'role': 'user', 'content': '转写内容', 'attachments': [
-                            {'type': 'voice', 'url': '/uploads/voice.wav', 'transcript': '转写内容'}]},
-                        {'role': 'user', 'content': '再听一次', 'attachments': '["/uploads/voice.wav"]'},
-                    ], model)]
-                    self.assertIn('收到', chunks)
-
-    async def test_audio_and_image_share_exact_read_allowlist_and_cleanup(self):
-        with tempfile.TemporaryDirectory() as directory:
-            workspace = Path(directory) / 'workspace'
-            source = Path(directory) / 'voice.wav'
-            source.write_bytes(b'RIFF-test-audio')
-            photo = Path(directory) / 'photo.png'
-            make_image(photo)
-            staged_paths = []
-
-            async def spawn(*command, **kwargs):
-                paths = json.loads((workspace / '.agents/image-input.json').read_text(encoding='utf-8'))
-                self.assertEqual(len(paths), 2)
-                staged_paths.extend(map(Path, paths))
-                audio = next(path for path in staged_paths if path.suffix == '.wav')
-                self.assertEqual(audio.read_bytes(), source.read_bytes())
-                for path, expected in [(str(audio), 'allow'), (str(source), 'deny')]:
-                    call = {'toolCall': {'name': 'view_file', 'args': {'AbsolutePath': path}}}
-                    self.assertEqual(antigravity_image_hook.image_permission_decision(call, paths)['decision'], expected)
-                return FakeProcess([
-                    {'event': 'init', 'init': {'agent': agy.VISION_AGENT_NAME}},
-                    {'event': 'step_update', 'step_update': {'step_type': 'tool', 'tool_name': 'view_file',
-                        'tool_info': {'parameters': {'AbsolutePath': str(audio)}, 'output': 'audio'}}},
-                    {'event': 'result', 'result': {'status': 'SUCCESS', 'response': '听到了'}},
-                ])
-
-            with patch.object(agy.asyncio, 'create_subprocess_exec', spawn):
-                events = [event async for event in agy.stream_chat(
-                    'agy.exe', '听音看图', 'gemini-3.8-flash-high', workspace,
-                    image_paths=(str(photo),), audio_paths=(str(source),))]
-            self.assertEqual(events[-2]['text'], '听到了')
-            self.assertTrue(all(not path.exists() for path in staged_paths))
-            self.assertFalse((workspace / '.agents/image-input.json').exists())
-            self.assertTrue(source.exists())
-
-    async def test_browser_voice_survives_history_and_model_dispatch(self):
-        import ai_providers
-        from routes.chat import _process_voice_attachments_in_history
-        from routes.chatroom import _process_voice_attachments
-
-        with tempfile.TemporaryDirectory() as directory:
-            audio = Path(directory) / 'voice.webm'
-            audio.write_bytes(b'webm-audio')
-            for processor in (_process_voice_attachments_in_history, _process_voice_attachments):
-                for model, enabled in [('gemini-3.8-flash-high', True), ('claude-opus-5-5-medium', False)]:
-                    history = [{'role': 'user', 'content': '', 'attachments': [
-                        {'type': 'voice', 'url': '/uploads/voice.webm', 'transcript': '浏览器录音'}]}]
-                    processor(history)
-
-                    async def stream(*args, **kwargs):
-                        self.assertEqual(kwargs['audio_paths'], (str(audio.resolve()),) if enabled else ())
-                        self.assertIn('浏览器录音', args[1])
-                        yield {'kind': 'text', 'text': '收到'}
-
-                    with self.subTest(processor=processor.__name__, model=model), patch.dict(ai_providers.MODELS, {
-                        'audio-test': {'provider': 'antigravity_cli', 'model': model, 'audio': enabled}
-                    }), patch.object(ai_providers, 'UPLOADS_DIR', Path(directory)), patch.object(
-                        ai_providers, '_find_antigravity_binary', return_value='agy.exe'
-                    ), patch.object(agy, 'stream_chat', stream):
-                        chunks = [chunk async for chunk in ai_providers.stream_ai(
-                            history, 'audio-test', include_device_context=False)]
-                        self.assertIn('收到', chunks)
 
     @pytest.mark.requires_cli  # needs AGY CLI / Gemini credentials
     async def test_acp_route_passes_gemini_voice_and_labels_it(self):
@@ -938,50 +572,6 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
         ) as sentinel, patch.object(moments, '_messages_have_images', return_value=True):
             self.assertEqual(await moments._prepare_moment_messages_for_model(messages, 'vision-test'), messages)
         sentinel.assert_not_awaited()
-
-    async def test_image_launch_failure_cleans_manifest_and_staged_files(self):
-        with tempfile.TemporaryDirectory() as directory:
-            workspace = Path(directory) / 'workspace'
-            image = Path(directory) / 'source.png'
-            make_image(image)
-            for error in (OSError('launch failed'), asyncio.CancelledError()):
-                with self.subTest(error=type(error).__name__), patch.object(
-                    agy.asyncio, 'create_subprocess_exec', AsyncMock(side_effect=error)
-                ):
-                    with self.assertRaises(type(error)):
-                        _ = [event async for event in agy.stream_chat(
-                            'agy.exe', 'look', 'test-model', workspace, image_paths=(str(image),))]
-                self.assertFalse((workspace / '.agents/image-input.json').exists())
-                self.assertEqual(list((workspace / 'images').iterdir()), [])
-
-    async def test_response_only_and_structured_failure_are_not_silently_lost(self):
-        for result, expected in [
-            ({'status': 'SUCCESS', 'response': '完整回复'}, '完整回复'),
-            ({'status': 'ERROR', 'error': 'quota exhausted', 'response': ''}, 'quota exhausted'),
-        ]:
-            process = FakeProcess([{'event': 'init', 'init': {'agent': agy.AGENT_NAME, 'tools': []}}, {'event': 'result', 'result': result}])
-            with tempfile.TemporaryDirectory() as directory, patch.object(
-                agy.asyncio, 'create_subprocess_exec', AsyncMock(return_value=process)
-            ):
-                if result['status'] == 'SUCCESS':
-                    events = [event async for event in agy.stream_chat('agy.exe', 'hello', '', Path(directory))]
-                    self.assertEqual(events[-2]['text'], expected)
-                else:
-                    with self.assertRaisesRegex(agy.AntigravityError, expected):
-                        _ = [event async for event in agy.stream_chat('agy.exe', 'hello', '', Path(directory))]
-
-    async def test_wrong_agent_and_actual_tool_steps_are_rejected(self):
-        for events, error in [
-            ([{'event': 'init', 'init': {'agent': 'default'}}], '陪伴配置'),
-            ([{'event': 'init', 'init': {'agent': agy.AGENT_NAME}},
-              {'event': 'step_update', 'step_update': {'step_type': 'tool', 'tool_name': 'manage_task'}}], '工具'),
-        ]:
-            process = FakeProcess(events)
-            with tempfile.TemporaryDirectory() as directory, patch.object(
-                agy.asyncio, 'create_subprocess_exec', AsyncMock(return_value=process)
-            ):
-                with self.assertRaisesRegex(agy.AntigravityError, error):
-                    _ = [event async for event in agy.stream_chat('agy.exe', 'hello', '', Path(directory))]
 
 
 class LiveAcpProcess:
