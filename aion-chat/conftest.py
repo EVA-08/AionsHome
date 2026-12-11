@@ -134,3 +134,161 @@ def app_client(isolated_data_dir: Path):
         yield client
     finally:
         client.close()
+
+
+# ── Main-path smoke (#19) ────────────────────────────────────────────────────
+#
+# All external provider entry points used by the smoke are replaced here. When
+# P3 introduces a provider registry, only these patch targets need to move.
+
+SMOKE_TOP_LEVEL_SECRET = "SMOKE_GEMINI_SECRET_1234567890"
+SMOKE_SHORT_SECRET = "zq1"
+SMOKE_IMAGE_SECRET = "SMOKE_IMAGE_SECRET_1234567890"
+SMOKE_ROUTE_SECRET = "SMOKE_ROUTE_SECRET_1234567890"
+
+SMOKE_REPLY_CHUNKS = ("这是", "一次", "冒烟测试回复。")
+SMOKE_TTS_BYTES = b"ID3SMOKE-MP3-BYTES"
+SMOKE_IMAGE_FILENAME = "album/smoke.png"
+
+
+def smoke_settings_seed() -> dict:
+    """Known settings written into the isolated data root for the smoke.
+
+    Ticket #20 (settings masking) extends the smoke assertions for these
+    values; keeping the seed here means the raw secrets and the structures
+    that carry them never have to be duplicated in the test.
+    """
+    return {
+        "gemini_key": SMOKE_TOP_LEVEL_SECRET,
+        # Short secret: the mask must hide it too instead of echoing it.
+        "aipro_key": SMOKE_SHORT_SECRET,
+        "image_gen_provider": "existing",
+        "image_gen_api_presets": [
+            {
+                "id": "smoke",
+                "name": "Smoke",
+                "base_url": "https://img.invalid/v1",
+                "api_key": SMOKE_IMAGE_SECRET,
+                "model": "smoke-image",
+            }
+        ],
+        "image_gen_active_preset_id": "smoke",
+        "custom_model_routes": [
+            {
+                "id": "smoke_route",
+                "name": "Smoke",
+                "base_url": "https://relay.invalid/v1",
+                "api_key": SMOKE_ROUTE_SECRET,
+                "models": [{"key": "Smoke Model", "model": "smoke-model"}],
+            }
+        ],
+    }
+
+
+@pytest.fixture
+def smoke_settings(isolated_data_dir: Path) -> dict:
+    """Seed known settings (including secrets) into the isolated data root."""
+    import config
+
+    values = smoke_settings_seed()
+    config.save_settings(values)
+    # Mutate in place: project modules imported ``SETTINGS`` from config, and
+    # the per-test rebind already points them at this same dict object.
+    config.SETTINGS.clear()
+    config.SETTINGS.update(values)
+    return values
+
+
+class SmokeFakeProviders:
+    """Deterministic fakes plus call counters for the main-path smoke."""
+
+    def __init__(self) -> None:
+        self.chat_calls = 0
+        self.tts_calls = 0
+        self.image_calls = 0
+        self.embedding_calls = 0
+        self.reply_chunks = SMOKE_REPLY_CHUNKS
+        self.tts_bytes = SMOKE_TTS_BYTES
+        self.image_filename = SMOKE_IMAGE_FILENAME
+
+    @property
+    def reply_text(self) -> str:
+        return "".join(self.reply_chunks)
+
+
+@pytest.fixture
+def smoke_fake_providers(
+    isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> SmokeFakeProviders:
+    """Replace every external provider with a deterministic fake.
+
+    Centralised patch points (P3 changes only these):
+      * ``routes.chat.stream_ai``              - chat model stream
+      * ``routes.settings._request_tts_audio`` - TTS synthesis
+      * ``image_gen.generate_chat_image``      - image generation
+      * ``routes.memories.get_embedding``      - memory embeddings
+    """
+    import image_gen
+    from routes import chat as chat_routes
+    from routes import memories as memory_routes
+    from routes import settings as settings_routes
+
+    fakes = SmokeFakeProviders()
+
+    async def fake_stream_ai(
+        messages,
+        model_key,
+        meta=None,
+        temperature=None,
+        max_tokens=None,
+        cancel_event=None,
+        **kwargs,
+    ):
+        fakes.chat_calls += 1
+        for chunk in fakes.reply_chunks:
+            yield chunk
+
+    async def fake_tts(text, voice, *, seq=None):
+        fakes.tts_calls += 1
+        return fakes.tts_bytes
+
+    async def fake_generate_chat_image(
+        prompt,
+        is_selfie=False,
+        source_identity="",
+        *,
+        on_prepared=None,
+        user_references=None,
+    ):
+        fakes.image_calls += 1
+        return fakes.image_filename
+
+    async def fake_get_embedding(text):
+        fakes.embedding_calls += 1
+        return None
+
+    # Centralised provider patch points: P3 only retargets these four lines.
+    monkeypatch.setattr(chat_routes, "stream_ai", fake_stream_ai)
+    monkeypatch.setattr(settings_routes, "_request_tts_audio", fake_tts)
+    monkeypatch.setattr(image_gen, "generate_chat_image", fake_generate_chat_image)
+    monkeypatch.setattr(memory_routes, "get_embedding", fake_get_embedding)
+    return fakes
+
+
+@pytest.fixture
+def smoke_app(isolated_data_dir: Path, smoke_settings: dict):
+    """The real app at the HTTP boundary: explicit schema, no lifespan."""
+    import asyncio
+
+    import database
+    from fastapi.testclient import TestClient
+
+    asyncio.run(database.init_db())
+
+    from main import app
+
+    client = TestClient(app)
+    try:
+        yield client
+    finally:
+        client.close()
