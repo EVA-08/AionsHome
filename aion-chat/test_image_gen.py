@@ -727,6 +727,7 @@ class ChatroomImageGenerationTests(unittest.IsolatedAsyncioTestCase):
 
     def test_settings_api_migrates_legacy_and_switches_presets(self):
         from fastapi.testclient import TestClient
+        import config
         import main
         from routes import settings as settings_routes
 
@@ -736,59 +737,68 @@ class ChatroomImageGenerationTests(unittest.IsolatedAsyncioTestCase):
             'image_gen_api_key': 'legacy-key',
             'image_gen_model': 'gpt-image-2.5-flare',
         }
-        with (
-            patch.dict(image_gen.SETTINGS, shared_settings, clear=True),
-            patch.object(settings_routes, 'SETTINGS', image_gen.SETTINGS),
-            patch('routes.settings.save_settings'),
-        ):
-            client = TestClient(main.app)
-            got = client.get('/api/settings')
-            self.assertEqual(got.status_code, 200)
-            data = got.json()
-            self.assertEqual(len(data['image_gen_api_presets']), 1)
-            self.assertEqual(data['image_gen_active_preset_id'], 'default')
-            self.assertEqual(data['image_gen_api_presets'][0]['model'], 'gpt-image-2.5-flare')
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with (
+                patch.object(config, 'DATA_DIR', root),
+                patch.object(config, 'CONFIG_PATH', root / 'config.json'),
+                patch.object(config, 'SECRETS_PATH', root / 'secrets.json'),
+                patch.object(config, 'SETTINGS_PATH', root / 'settings.json'),
+                patch.dict(image_gen.SETTINGS, shared_settings, clear=True),
+                patch.object(settings_routes, 'SETTINGS', image_gen.SETTINGS),
+            ):
+                config.save_settings(shared_settings)
+                client = TestClient(main.app)
+                got = client.get('/api/settings')
+                self.assertEqual(got.status_code, 200)
+                data = got.json()
+                self.assertEqual(len(data['image_gen_api_presets']), 1)
+                self.assertEqual(data['image_gen_active_preset_id'], 'default')
+                self.assertEqual(data['image_gen_api_presets'][0]['model'], 'gpt-image-2.5-flare')
 
-            put_res = client.put('/api/settings', json={
-                'image_gen_provider': 'existing',
-                'image_gen_api_presets': [
-                    {
-                        'id': 'mm',
-                        'name': 'MiniMax',
-                        'base_url': 'https://api.minimax.cn/v1',
-                        'api_key': 'mm-key',
-                        'model': 'MiniMax-H3-Image',
-                    },
-                    {
-                        'id': 'relay',
-                        'name': '中转',
-                        'base_url': 'https://relay.invalid/v1',
-                        'api_key': 'relay-key',
-                        'model': 'gpt-image-2.6-flare',
-                    },
-                ],
-                'image_gen_active_preset_id': 'mm',
-            })
-            self.assertEqual(put_res.status_code, 200)
-            self.assertEqual(put_res.json()['image_gen_active_preset_id'], 'mm')
-            self.assertEqual(image_gen.SETTINGS['image_gen_model'], 'MiniMax-H3-Image')
+                put_res = client.put('/api/settings', json={
+                    'image_gen_provider': 'existing',
+                    'image_gen_api_presets': [
+                        {
+                            'id': 'mm',
+                            'name': 'MiniMax',
+                            'base_url': 'https://api.minimax.cn/v1',
+                            'api_key': 'mm-key',
+                            'model': 'MiniMax-H3-Image',
+                        },
+                        {
+                            'id': 'relay',
+                            'name': '中转',
+                            'base_url': 'https://relay.invalid/v1',
+                            'api_key': 'relay-key',
+                            'model': 'gpt-image-2.6-flare',
+                        },
+                    ],
+                    'image_gen_active_preset_id': 'mm',
+                })
+                self.assertEqual(put_res.status_code, 200)
+                self.assertEqual(put_res.json()['image_gen_active_preset_id'], 'mm')
+                self.assertEqual(image_gen.SETTINGS['image_gen_model'], 'MiniMax-H3-Image')
 
-            switch_res = client.put('/api/settings', json={'image_gen_active_preset_id': 'relay'})
-            self.assertEqual(switch_res.status_code, 200)
-            self.assertEqual(switch_res.json()['image_gen_active_preset_id'], 'relay')
-            self.assertEqual(image_gen.SETTINGS['image_gen_base_url'], 'https://relay.invalid/v1')
-            self.assertEqual(image_gen.SETTINGS['image_gen_model'], 'gpt-image-2.6-flare')
+                switch_res = client.put('/api/settings', json={'image_gen_active_preset_id': 'relay'})
+                self.assertEqual(switch_res.status_code, 200)
+                self.assertEqual(switch_res.json()['image_gen_active_preset_id'], 'relay')
+                self.assertEqual(image_gen.SETTINGS['image_gen_base_url'], 'https://relay.invalid/v1')
+                self.assertEqual(image_gen.SETTINGS['image_gen_model'], 'gpt-image-2.6-flare')
 
-            bad_incomplete = client.put('/api/settings', json={
-                'image_gen_api_presets': [{'id': 'bad', 'name': 'Bad', 'base_url': 'https://a.com/v1', 'api_key': '', 'model': 'm'}]
-            })
-            self.assertEqual(bad_incomplete.status_code, 400)
+                bad_incomplete = client.put('/api/settings', json={
+                    'image_gen_api_presets': [{'id': 'bad', 'name': 'Bad', 'base_url': 'https://a.com/v1', 'api_key': '', 'model': 'm'}]
+                })
+                self.assertEqual(bad_incomplete.status_code, 400)
 
-            bad_url = client.put('/api/settings', json={
-                'image_gen_api_presets': [{'id': 'bad', 'name': 'Bad', 'base_url': 'ftp://a.com/v1', 'api_key': 'k', 'model': 'm'}]
-            })
-            self.assertEqual(bad_url.status_code, 400)
-            self.assertNotIn('grok_models', data)
+                bad_url = client.put('/api/settings', json={
+                    'image_gen_api_presets': [{'id': 'bad', 'name': 'Bad', 'base_url': 'ftp://a.com/v1', 'api_key': 'k', 'model': 'm'}]
+                })
+                self.assertEqual(bad_url.status_code, 400)
+                self.assertNotIn('grok_models', data)
+
+        config.SETTINGS.clear()
+        config.SETTINGS.update(config.load_settings())
 
     def test_grok_channel_removed_from_models_and_image_routes(self):
         import config

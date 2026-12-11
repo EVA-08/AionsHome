@@ -1,5 +1,6 @@
 import asyncio
 import sys
+import tempfile
 import tomllib
 import unittest
 from pathlib import Path
@@ -61,20 +62,30 @@ class SentinelRouteConfigTests(unittest.TestCase):
         self.assertTrue(sentinel["ready"])
 
     def test_settings_endpoint_persists_selected_route(self):
-        with patch.object(settings_routes, "save_settings") as save:
-            result = asyncio.run(settings_routes.update_settings(
-                settings_routes.SettingsUpdate(sentinel_route="codex_luna")
-            ))
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with patch.object(config, "DATA_DIR", root), \
+                    patch.object(config, "CONFIG_PATH", root / "config.json"), \
+                    patch.object(config, "SECRETS_PATH", root / "secrets.json"), \
+                    patch.object(config, "SETTINGS_PATH", root / "settings.json"):
+                result = asyncio.run(settings_routes.update_settings(
+                    settings_routes.SettingsUpdate(sentinel_route="codex_luna")
+                ))
 
-        self.assertIs(result["ok"], True)
-        self.assertEqual(config.SETTINGS["sentinel_route"], "codex_luna")
-        # The preset-bearing response must never leak raw secret material.
-        self.assertNotIn("gemini_key", result)
-        self.assertNotIn("siliconflow_key", result)
-        for preset in result["image_gen_api_presets"]:
-            self.assertNotIn("api_key", preset)
-            self.assertIn("api_key_masked", preset)
-        save.assert_called_once()
+                self.assertIs(result["ok"], True)
+                self.assertEqual(
+                    config.config_snapshot()["models"]["sentinel"]["route"],
+                    "codex_luna",
+                )
+                # The preset-bearing response must never leak raw secret material.
+                self.assertNotIn("gemini_key", result)
+                self.assertNotIn("siliconflow_key", result)
+                for preset in result["image_gen_api_presets"]:
+                    self.assertNotIn("api_key", preset)
+                    self.assertIn("api_key_masked", preset)
+
+        config.SETTINGS.clear()
+        config.SETTINGS.update(config.load_settings())
 
 
 class SentinelOpenAIUrlTests(unittest.TestCase):

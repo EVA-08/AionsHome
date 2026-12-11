@@ -1,13 +1,14 @@
-"""Settings secret masking and PUT three-state (ticket #20).
+"""Settings API contract for the new config store (#38).
 
-All assertions run at the HTTP boundary or against the one shared mask helper,
-so they describe observable response shape and storage semantics rather than
+All assertions run at the HTTP boundary or against the shared mask helper, so
+they describe observable response shape and storage semantics rather than
 implementation details.
 """
 
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -22,6 +23,7 @@ ELEVEN_SECRET = "ELEVEN_SECRET_1234567890"
 LUCKIN_SECRET = "LUCKIN_SECRET_1234567890"
 # Exactly 8 characters: first4 + last4 would reproduce the raw value.
 EIGHT_SECRET = "8CHARSEC"
+ENV_TAVILY_SECRET = "ENV_TAVILY_SECRET_1234567890"
 
 ALL_IMPLANTED = (
     TOP_SECRET,
@@ -33,6 +35,7 @@ ALL_IMPLANTED = (
     ASR_SECRET,
     ELEVEN_SECRET,
     LUCKIN_SECRET,
+    ENV_TAVILY_SECRET,
 )
 
 
@@ -46,6 +49,8 @@ def seed_values() -> dict:
         "gemini_key": TOP_SECRET,
         # Short secret: mask must hide it, never echo plaintext.
         "siliconflow_key": SHORT_SECRET,
+        "asr_base_url": "https://asr.invalid/v1",
+        "asr_model": "asr-model",
         "asr_api_key": ASR_SECRET,
         "elevenlabs_tts_key": ELEVEN_SECRET,
         "luckin_mcp_token": LUCKIN_SECRET,
@@ -81,21 +86,14 @@ def seed_values() -> dict:
 
 
 @pytest.fixture
-def pinned_settings(app_client, monkeypatch) -> dict:
-    """Seed known secrets into the settings dicts the endpoint modules read.
-
-    ``isolated_data_dir`` rebinds modules imported before it runs; modules
-    imported later (here: the app imports ``routes.settings``/``image_gen``)
-    keep whichever dict they first imported. Point every settings consumer at
-    the same seeded dict so HTTP handlers, helpers and assertions agree.
-    """
+def store_settings(isolated_data_dir):
+    """Seed the real store (config.json/secrets.json) for one test."""
     import config
-    import image_gen
-    from routes import settings as settings_routes
 
     values = seed_values()
-    for module in (config, image_gen, settings_routes):
-        monkeypatch.setattr(module, "SETTINGS", values)
+    config.save_settings(values)
+    config.SETTINGS.clear()
+    config.SETTINGS.update(config.load_settings())
     return values
 
 
@@ -114,6 +112,11 @@ def _assert_no_plaintext(payload, raws=ALL_IMPLANTED) -> str:
     return text
 
 
+def _read_bytes(root: Path, name: str) -> bytes:
+    path = Path(root) / name
+    return path.read_bytes() if path.exists() else b""
+
+
 def test_mask_secret_rules():
     from settings_serialization import mask_secret
 
@@ -128,7 +131,16 @@ def test_mask_secret_rules():
     assert mask_secret(TOP_SECRET) == expected_mask(TOP_SECRET)
 
 
-def test_get_settings_hides_every_secret_shape(pinned_settings, app_client):
+def test_secret_fields_derive_from_the_store_model():
+    import config_store
+    import settings_serialization
+
+    assert tuple(settings_serialization.SECRET_FIELDS) == tuple(
+        config_store.TOP_LEVEL_SECRET_NAMES
+    )
+
+
+def test_get_settings_hides_every_secret_shape(store_settings, app_client):
     response = app_client.get("/api/settings")
     assert response.status_code == 200
     body = response.json()
@@ -169,9 +181,45 @@ def test_get_settings_hides_every_secret_shape(pinned_settings, app_client):
     assert "api_key" not in routes["route1"]
     assert routes["route1"]["api_key_masked"] == expected_mask(ROUTE_SECRET)
 
+    # New metadata for the settings page: configured/source state.
+    assert body["config_schema_version"] == 1
+    assert body["legacy_import_detected"] is False
+    assert body["secrets_configured"]["gemini_key"] is True
+    assert body["secrets_configured"]["gemini_free_key"] is False
+    assert body["secret_sources"]["gemini_key"] == "file"
+    assert body["secret_sources"]["tavily_api_key"] == "file"
+    assert body["secret_sources"]["gemini_free_key"] == "none"
+
+
+def test_get_settings_marks_env_sources_without_leaking_values(
+    store_settings, app_client, monkeypatch
+):
+    monkeypatch.setenv("TAVILY_API_KEY", ENV_TAVILY_SECRET)
+
+    body = app_client.get("/api/settings").json()
+
+    _assert_no_plaintext(body)
+    assert body["secrets_configured"]["tavily_api_key"] is True
+    assert body["secret_sources"]["tavily_api_key"] == "env"
+    assert body["tavily_api_key_masked"] == expected_mask(ENV_TAVILY_SECRET)
+
+
+def test_legacy_import_detected_only_when_config_json_is_missing(
+    app_client, isolated_data_dir
+):
+    import config
+
+    # The isolation fixture leaves a legacy settings.json but no config.json.
+    body = app_client.get("/api/settings").json()
+    assert body["legacy_import_detected"] is True
+
+    config.save_settings({})
+    body = app_client.get("/api/settings").json()
+    assert body["legacy_import_detected"] is False
+
 
 def test_put_three_state_keeps_absent_and_null_writes_and_clears(
-    pinned_settings, app_client
+    store_settings, app_client
 ):
     import config
 
@@ -179,29 +227,29 @@ def test_put_three_state_keeps_absent_and_null_writes_and_clears(
     response = app_client.put("/api/settings", json={})
     assert response.status_code == 200
     assert response.json()["ok"] is True
-    assert config.SETTINGS["gemini_key"] == TOP_SECRET
+    assert config.get_secret("gemini_key") == TOP_SECRET
     _assert_no_plaintext(response.json())
 
     # Explicit null: keep.
     response = app_client.put("/api/settings", json={"gemini_key": None})
     assert response.status_code == 200
-    assert config.SETTINGS["gemini_key"] == TOP_SECRET
+    assert config.get_secret("gemini_key") == TOP_SECRET
 
     # Non-empty string: write.
     replacement = "REPLACEMENT_GEMINI_SECRET_0987654321"
     response = app_client.put("/api/settings", json={"gemini_key": replacement})
     assert response.status_code == 200
-    assert config.SETTINGS["gemini_key"] == replacement
+    assert config.get_secret("gemini_key") == replacement
     assert replacement not in json.dumps(response.json(), ensure_ascii=False)
 
     # Empty string: clear.
     response = app_client.put("/api/settings", json={"gemini_key": ""})
     assert response.status_code == 200
-    assert config.SETTINGS["gemini_key"] == ""
+    assert config.get_secret("gemini_key") == ""
 
 
 def test_nested_image_presets_merge_by_id_and_hydrate_stored_keys(
-    pinned_settings, app_client
+    store_settings, app_client
 ):
     import config
 
@@ -232,9 +280,10 @@ def test_nested_image_presets_merge_by_id_and_hydrate_stored_keys(
     )
 
     assert response.status_code == 200
-    stored = _presets_by_id(config.SETTINGS["image_gen_api_presets"])
-    assert stored["img1"]["api_key"] == IMAGE_SECRET
-    assert stored["img2"]["api_key"] == updated_key
+    assert config.get_secret("image_gen_api_presets.img1.api_key") == IMAGE_SECRET
+    assert (
+        config.get_secret("image_gen_api_presets.img2.api_key") == updated_key
+    )
 
     body = response.json()
     _assert_no_plaintext(body)
@@ -243,11 +292,21 @@ def test_nested_image_presets_merge_by_id_and_hydrate_stored_keys(
     assert returned["img1"]["api_key_masked"] == expected_mask(IMAGE_SECRET)
     assert returned["img2"]["api_key_masked"] == expected_mask(updated_key)
 
+    # The mask echoed by the client was never persisted as the key.
+    disk = Path(config.DATA_DIR)
+    assert expected_mask(IMAGE_SECRET).encode() not in _read_bytes(disk, "secrets.json")
+    assert IMAGE_SECRET.encode() in _read_bytes(disk, "secrets.json")
 
-def test_new_image_preset_without_key_is_rejected(pinned_settings, app_client):
+
+def test_new_image_preset_without_key_is_rejected_without_writing(
+    store_settings, app_client
+):
     import config
 
-    before = _presets_by_id(config.SETTINGS["image_gen_api_presets"])
+    root = Path(config.DATA_DIR)
+    config_before = _read_bytes(root, "config.json")
+    secrets_before = _read_bytes(root, "secrets.json")
+
     response = app_client.put(
         "/api/settings",
         json={
@@ -264,12 +323,12 @@ def test_new_image_preset_without_key_is_rejected(pinned_settings, app_client):
     )
 
     assert response.status_code == 400
-    after = _presets_by_id(config.SETTINGS["image_gen_api_presets"])
-    assert after["img1"]["api_key"] == before["img1"]["api_key"]
-    assert "brand-new" not in after
+    assert config.get_secret("image_gen_api_presets.brand-new.api_key") == ""
+    assert _read_bytes(root, "config.json") == config_before
+    assert _read_bytes(root, "secrets.json") == secrets_before
 
 
-def test_clearing_existing_image_preset_key_is_rejected(pinned_settings, app_client):
+def test_clearing_existing_image_preset_key_is_rejected(store_settings, app_client):
     import config
 
     response = app_client.put(
@@ -289,12 +348,11 @@ def test_clearing_existing_image_preset_key_is_rejected(pinned_settings, app_cli
     )
 
     assert response.status_code == 400
-    stored = _presets_by_id(config.SETTINGS["image_gen_api_presets"])
-    assert stored["img1"]["api_key"] == IMAGE_SECRET
+    assert config.get_secret("image_gen_api_presets.img1.api_key") == IMAGE_SECRET
 
 
 def test_custom_route_hydrates_absent_key_and_allows_empty_key(
-    pinned_settings, app_client
+    store_settings, app_client
 ):
     import config
 
@@ -317,8 +375,7 @@ def test_custom_route_hydrates_absent_key_and_allows_empty_key(
             },
         )
         assert response.status_code == 200
-        routes = _routes_by_id(config.SETTINGS["custom_model_routes"])
-        assert routes["route1"]["api_key"] == ROUTE_SECRET
+        assert config.get_secret("custom_model_routes.route1.api_key") == ROUTE_SECRET
         _assert_no_plaintext(response.json())
 
         # Explicit empty string: clearing a custom-route key is allowed.
@@ -339,15 +396,165 @@ def test_custom_route_hydrates_absent_key_and_allows_empty_key(
             },
         )
         assert response.status_code == 200
-        routes = _routes_by_id(config.SETTINGS["custom_model_routes"])
-        assert routes["route1"]["api_key"] == ""
+        assert config.get_secret("custom_model_routes.route1.api_key") == ""
     finally:
         config.MODELS.clear()
         config.MODELS.update(models_before)
 
 
+def test_new_custom_route_without_key_is_rejected(store_settings, app_client):
+    import config
+
+    response = app_client.put(
+        "/api/settings",
+        json={
+            "custom_model_routes": [
+                {
+                    "id": "brand-new-route",
+                    "name": "Brand New",
+                    "base_url": "https://brand-new.invalid/v1",
+                    "models": [{"key": "Brand Model", "model": "brand-model"}],
+                }
+            ]
+        },
+    )
+
+    assert response.status_code == 400
+    assert config.get_secret("custom_model_routes.brand-new-route.api_key") == ""
+
+
+def test_clear_secrets_clears_values_and_rejects_unknown_names(
+    store_settings, app_client
+):
+    import config
+
+    response = app_client.put(
+        "/api/settings", json={"clear_secrets": ["gemini_key"]}
+    )
+    assert response.status_code == 200
+    assert config.get_secret("gemini_key") == ""
+
+    body = app_client.get("/api/settings").json()
+    assert body["secrets_configured"]["gemini_key"] is False
+    assert body["secret_sources"]["gemini_key"] == "none"
+    assert body["gemini_key_masked"] == ""
+
+    root = Path(config.DATA_DIR)
+    config_before = _read_bytes(root, "config.json")
+    secrets_before = _read_bytes(root, "secrets.json")
+
+    response = app_client.put(
+        "/api/settings", json={"clear_secrets": ["no_such_secret"]}
+    )
+    assert response.status_code == 400
+    assert _read_bytes(root, "config.json") == config_before
+    assert _read_bytes(root, "secrets.json") == secrets_before
+
+
+def test_clearing_an_env_provided_secret_keeps_the_env_source(
+    store_settings, app_client, monkeypatch
+):
+    import config
+
+    monkeypatch.setenv("TAVILY_API_KEY", ENV_TAVILY_SECRET)
+
+    response = app_client.put(
+        "/api/settings", json={"clear_secrets": ["tavily_api_key"]}
+    )
+    assert response.status_code == 200
+    assert config.get_secret("tavily_api_key") == ENV_TAVILY_SECRET
+
+    body = app_client.get("/api/settings").json()
+    _assert_no_plaintext(body)
+    assert body["secrets_configured"]["tavily_api_key"] is True
+    assert body["secret_sources"]["tavily_api_key"] == "env"
+
+    # Clearing removed the file value; only the environment still supplies it.
+    monkeypatch.delenv("TAVILY_API_KEY")
+    assert config.get_secret("tavily_api_key") == ""
+
+
+def test_validation_failure_leaves_disk_and_memory_unchanged(
+    store_settings, app_client
+):
+    import config
+
+    root = Path(config.DATA_DIR)
+    config_before = _read_bytes(root, "config.json")
+    secrets_before = _read_bytes(root, "secrets.json")
+    replacement = "SHOULD_NOT_PERSIST_SECRET_1234567890"
+
+    response = app_client.put(
+        "/api/settings",
+        json={"gemini_key": replacement, "elevenlabs_tts_model": "unsupported"},
+    )
+
+    assert response.status_code == 400
+    assert config.get_secret("gemini_key") == TOP_SECRET
+    assert _read_bytes(root, "config.json") == config_before
+    assert _read_bytes(root, "secrets.json") == secrets_before
+
+
+def test_unknown_config_field_is_rejected_with_400(store_settings, app_client):
+    response = app_client.put("/api/settings", json={"no_such_field": 1})
+    assert response.status_code == 400
+
+
+def test_core_endpoints_persist_through_the_store(
+    store_settings, app_client, monkeypatch
+):
+    import config
+    from routes import settings as settings_routes
+
+    # Any remaining SETTINGS[...] = ... + save_settings path would explode.
+    def fail_save(_settings):
+        raise AssertionError("core endpoints must use the store update API")
+
+    monkeypatch.setattr(settings_routes, "save_settings", fail_save)
+
+    response = app_client.put(
+        "/api/settings/temperature", json={"temperature": 0.55}
+    )
+    assert response.status_code == 200
+    assert response.json()["ok"] is True
+    assert config.config_snapshot()["core"]["temperature"] == 0.55
+
+    response = app_client.put(
+        "/api/settings/video-call", json={"enabled": False}
+    )
+    assert response.status_code == 200
+    assert response.json() == {"ok": True, "video_call_enabled": False}
+    assert config.config_snapshot()["core"]["video_call_enabled"] is False
+
+    response = app_client.put("/api/settings/pet", json={"enabled": True})
+    assert response.status_code == 200
+    assert response.json() == {"ok": True, "pet_enabled": True}
+    assert config.config_snapshot()["core"]["pet_enabled"] is True
+
+    response = app_client.put(
+        "/api/settings/health-share", json={"enabled": True}
+    )
+    assert response.status_code == 200
+    assert response.json() == {"ok": True, "health_share_enabled": True}
+    assert config.config_snapshot()["core"]["health_share_enabled"] is True
+
+    layout = {"version": 2, "positions": {"app.weather": 3}}
+    response = app_client.put("/api/home/layout", json=layout)
+    assert response.status_code == 200
+    assert response.json() == {"ok": True, "layout": layout}
+    assert config.config_snapshot()["core"]["home_layout"] == layout
+
+    disk = json.loads((Path(config.DATA_DIR) / "config.json").read_text("utf-8"))
+    assert disk["core"]["temperature"] == 0.55
+    assert disk["core"]["video_call_enabled"] is False
+    assert disk["core"]["pet_enabled"] is True
+    assert disk["core"]["health_share_enabled"] is True
+    # config.json stores overrides only, so a default version is not repeated.
+    assert disk["core"]["home_layout"]["positions"] == layout["positions"]
+
+
 def test_put_settings_temperature_and_worldbook_responses_hide_secrets(
-    pinned_settings, app_client
+    store_settings, app_client
 ):
     calls = (
         ("/api/settings", {}),

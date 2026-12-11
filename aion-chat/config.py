@@ -123,6 +123,34 @@ THEATER_TTS_SEGMENT_DELETE_DELAY_SECONDS = 2 * 60 * 60
 
 # ── Settings ─────────────────────────────────────
 RETIRED_FLOWAI_MODELS = config_store.RETIRED_FLOWAI_MODELS
+CONFIG_SCHEMA_VERSION = config_store.SCHEMA_VERSION
+TOP_LEVEL_SECRET_NAMES = config_store.TOP_LEVEL_SECRET_NAMES
+ConfigValidationError = config_store.ConfigValidationError
+ConfigLockTimeout = config_store.ConfigLockTimeout
+
+# Legacy files that signal "run the one-time import" while config.json is
+# absent. Detection only checks existence; values are never read.
+_LEGACY_CONFIG_FILENAMES = (
+    "settings.json",
+    "location_config.json",
+    "xhs_lite_config.json",
+    "home_assistant_mcp.json",
+    "mcp_servers.json",
+)
+_LEGACY_QQ_CREDENTIALS = Path("qq_social") / "credentials.json"
+
+
+def is_known_secret_name(name: str) -> bool:
+    return config_store.is_known_secret_name(name)
+
+
+def legacy_import_detected() -> bool:
+    """True when config.json is missing but any legacy config file exists."""
+    if CONFIG_PATH.exists():
+        return False
+    if any((DATA_DIR / name).exists() for name in _LEGACY_CONFIG_FILENAMES):
+        return True
+    return (DATA_DIR / _LEGACY_QQ_CREDENTIALS).exists()
 
 
 def validate_flowai_model(model: str) -> str:
@@ -222,6 +250,11 @@ def config_snapshot() -> dict:
     return _STORE_STATE.effective_config(environ=os.environ)
 
 
+def config_snapshot_flat() -> dict:
+    """Effective non-secret config expressed as flat settings-page keys."""
+    return config_store.effective_flat_config(config_snapshot())
+
+
 def secrets_configured() -> dict[str, bool]:
     """Top-level secret names mapped to whether a value is effectively set."""
     return {
@@ -254,6 +287,31 @@ def update_config(updates: dict) -> None:
     )
     SETTINGS.clear()
     SETTINGS.update(_STORE_STATE.to_flat_settings())
+
+
+def apply_settings(
+    updates: dict, *, clear_secrets: "list[str] | tuple[str, ...] | None" = None
+) -> config_store.StoreState:
+    """Validate and persist a combined settings request in one store write.
+
+    Used by ``PUT /api/settings`` and the small settings toggles so both
+    config.json and secrets.json change together or not at all. The in-memory
+    flat view is swapped only after the write succeeds.
+    """
+    global _STORE_STATE
+    state = config_store.apply_settings(
+        DATA_DIR,
+        updates,
+        clear_secrets=clear_secrets,
+        environ=os.environ,
+        legacy_settings_path=SETTINGS_PATH,
+    )
+    _STORE_STATE = state
+    # Update (do not clear) the compatibility view: expand-phase readers may
+    # still hold keys the new store has not mapped yet. Callers that remove a
+    # secret are responsible for removing it from this view as well.
+    SETTINGS.update(state.to_flat_settings())
+    return state
 
 
 def set_secret(name: str, value: str) -> None:

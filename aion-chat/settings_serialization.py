@@ -15,24 +15,13 @@ from __future__ import annotations
 
 from typing import Any, Iterable, Mapping
 
+import config_store
+
 
 # Top-level settings keys whose values must never leave the process in clear.
-# Keep the existing ``<field>_masked`` names for UI compatibility and add the
-# ones that were previously only exposed in plaintext.
-SECRET_FIELDS: tuple[str, ...] = (
-    "gemini_key",
-    "gemini_free_key",
-    "siliconflow_key",
-    "minimax_tts_key",
-    "elevenlabs_tts_key",
-    "tavily_api_key",
-    "netease_music_u",
-    "sentinel_api_key",
-    "embedding_api_key",
-    "asr_api_key",
-    "image_gen_api_key",
-    "luckin_mcp_token",
-)
+# Derived from the secret model so adding a secret only updates one place.
+SECRET_FIELDS: tuple[str, ...] = config_store.TOP_LEVEL_SECRET_NAMES
+
 
 # Collections whose items carry a nested ``api_key``.
 NESTED_SECRET_FIELDS: tuple[str, ...] = (
