@@ -1,16 +1,14 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from typing import Any
 
-import httpx
-
 import config
 from expressive_voice_markup import LEGACY_OPEN, OPEN, VOICE_SPAN
-
-
-TAVILY_SEARCH_URL = "https://api.tavily.com/search"
-TAVILY_EXTRACT_URL = "https://api.tavily.com/extract"
+from providers import ProviderError, build_registry
+from providers.search.tavily import TAVILY_EXTRACT_URL, TAVILY_SEARCH_URL
 WEB_SEARCH_CMD_PATTERN = re.compile(r"\[WEB_SEARCH\s*[：:]\s*([^\]]+)\]", re.IGNORECASE)
 WEB_EXTRACT_CMD_PATTERN = re.compile(r"\[WEB_EXTRACT\s*[：:]\s*([^\]]+)\]", re.IGNORECASE)
 _WEB_CMD_START_RE = re.compile(
@@ -26,8 +24,10 @@ _MAX_QUERIES = 3
 _MAX_EXTRACT_URLS = 3
 
 
-class TavilyError(RuntimeError):
-    pass
+# Public compatibility exception.  Provider failures keep their precise
+# category (Config/Auth/RateLimit/Timeout/Upstream/Cancelled) and every one is
+# also an instance of this alias, so existing callers can keep catching it.
+TavilyError = ProviderError
 
 
 def tavily_api_key() -> str:
@@ -111,44 +111,45 @@ def format_web_system_message(actor_name: str, searches: list[str], extracts: li
     return f"{actor_name}发起了联网搜索：{action}"
 
 
+_RUNTIME_REGISTRY = None
+_RUNTIME_REGISTRY_GENERATION = None
+
+
+def _runtime_registry():
+    """Build/cache the search registry from the current config generation.
+
+    ``providers`` never imports config; this business module passes a
+    read-only snapshot plus the shared secret accessor at call time.
+    """
+    global _RUNTIME_REGISTRY, _RUNTIME_REGISTRY_GENERATION
+
+    snapshot = config.config_snapshot()
+    secret = config.get_secret("tavily_api_key")
+    generation = hashlib.sha256(
+        json.dumps([snapshot, secret], sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()
+    if _RUNTIME_REGISTRY is None or _RUNTIME_REGISTRY_GENERATION != generation:
+        _RUNTIME_REGISTRY = build_registry(
+            snapshot,
+            config.get_secret,
+            generation=generation,
+        )
+        _RUNTIME_REGISTRY_GENERATION = generation
+    return _RUNTIME_REGISTRY
+
+
 async def tavily_search(query: str, *, max_results: int = 5, timeout: float = 30.0) -> dict[str, Any]:
-    query = query.strip()
-    if not query:
-        raise TavilyError("搜索内容为空")
-    key = tavily_api_key()
-    if not key:
-        raise TavilyError("未配置 Tavily API key")
-    payload = {
-        "query": query,
-        "search_depth": "basic",
-        "max_results": max(1, min(8, int(max_results or 5))),
-        "include_answer": False,
-        "include_raw_content": False,
-        "include_images": False,
-        "include_usage": True,
-    }
-    return await _post_tavily(TAVILY_SEARCH_URL, key, payload, timeout=timeout)
+    result = await _runtime_registry().search().search(
+        query, max_results=max_results, timeout=timeout
+    )
+    return dict(result.raw)
 
 
 async def tavily_extract(url: str, *, query: str = "", timeout: float = 30.0) -> dict[str, Any]:
-    url = url.strip()
-    if not url:
-        raise TavilyError("网页地址为空")
-    key = tavily_api_key()
-    if not key:
-        raise TavilyError("未配置 Tavily API key")
-    payload: dict[str, Any] = {
-        "urls": [url],
-        "extract_depth": "basic",
-        "format": "markdown",
-        "include_images": False,
-        "include_usage": True,
-        "timeout": min(max(timeout, 1.0), 60.0),
-    }
-    if query.strip():
-        payload["query"] = query.strip()
-        payload["chunks_per_source"] = 3
-    return await _post_tavily(TAVILY_EXTRACT_URL, key, payload, timeout=timeout + 5)
+    result = await _runtime_registry().search().extract(
+        url, query=query, timeout=timeout
+    )
+    return dict(result.raw)
 
 
 async def run_web_commands(searches: list[str], extracts: list[str]) -> list[str]:
@@ -219,22 +220,6 @@ class WebCommandStreamFilter:
             self._in_command = False
             return ""
         return pending
-
-
-async def _post_tavily(url: str, key: str, payload: dict[str, Any], *, timeout: float) -> dict[str, Any]:
-    headers = {
-        "Authorization": f"Bearer {key}",
-        "Content-Type": "application/json",
-    }
-    async with httpx.AsyncClient(timeout=timeout) as client:
-        resp = await client.post(url, json=payload, headers=headers)
-    if resp.status_code >= 400:
-        detail = resp.text[:300]
-        raise TavilyError(f"Tavily 请求失败 [{resp.status_code}]: {detail}")
-    data = resp.json()
-    if not isinstance(data, dict):
-        raise TavilyError("Tavily 返回了非 JSON 对象")
-    return data
 
 
 def _clean_text(value: Any) -> str:
