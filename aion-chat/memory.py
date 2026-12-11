@@ -3,12 +3,13 @@
 """
 
 from reply_timing import timed
-import json, time, struct, math, asyncio, re
+import base64, hashlib, json, time, struct, math, asyncio, re
 from datetime import datetime, timedelta
 
 import aiosqlite, httpx
 
-from config import get_embedding_config, load_worldbook, load_digest_anchor, save_digest_anchor, DEFAULT_MODEL, GEMINI_SAFETY_SETTINGS, openai_compatible_url
+from config import get_embedding_config, load_worldbook, load_digest_anchor, save_digest_anchor, DEFAULT_MODEL
+from providers import EmbeddingRequest, build_registry
 from database import get_db
 from model_json import extract_json_object
 from ws import manager
@@ -209,58 +210,93 @@ def cosine_similarity(a: list[float], b: list[float]) -> float:
 
 
 _embedding_client: httpx.AsyncClient | None = None
+_EMBEDDING_REGISTRY = None
+_EMBEDDING_REGISTRY_GENERATION: str | None = None
 
 
 def _get_embedding_client() -> httpx.AsyncClient:
     global _embedding_client
     if _embedding_client is None or _embedding_client.is_closed:
-        # 在应用事件循环内按需创建；认证和模型仍逐次从配置读取。
+        # 在应用事件循环内按需创建。配置变更时由 _embedding_runtime 轮换适配器，
+        # 共享客户端本身保留以复用连接，直到 close_embedding_client()。
         _embedding_client = httpx.AsyncClient(
             timeout=30, limits=httpx.Limits(keepalive_expiry=60),
         )
     return _embedding_client
 
 
+def _embedding_generation(ecfg: dict) -> str:
+    """Fingerprint the effective embedding config (including credentials).
+
+    A changed base URL/key/model must select a fresh adapter on the next call
+    so no stale Authorization header can survive a settings save.
+    """
+    return hashlib.sha256(
+        json.dumps(ecfg, sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()
+
+
+def _embedding_runtime(ecfg: dict):
+    """Build/cache the embedding registry for the current config generation.
+
+    The shared HTTP client is owned here (one per event loop); only the
+    adapter is rotated when the generation changes.
+    """
+    global _EMBEDDING_REGISTRY, _EMBEDDING_REGISTRY_GENERATION
+    generation = _embedding_generation(ecfg)
+    if _EMBEDDING_REGISTRY is None or _EMBEDDING_REGISTRY_GENERATION != generation:
+        _EMBEDDING_REGISTRY = build_registry(
+            {
+                "embedding": {
+                    key: value for key, value in ecfg.items() if key != "api_key"
+                }
+            },
+            lambda name: (
+                ecfg.get("api_key", "")
+                if name in ("embedding_api_key", "gemini_key", "gemini_free_key")
+                else ""
+            ),
+            embedding=dict(ecfg),
+            embedding_client=_get_embedding_client(),
+            generation=generation,
+        )
+        _EMBEDDING_REGISTRY_GENERATION = generation
+    return _EMBEDDING_REGISTRY
+
+
 async def close_embedding_client() -> None:
-    global _embedding_client
+    global _embedding_client, _EMBEDDING_REGISTRY, _EMBEDDING_REGISTRY_GENERATION
     client, _embedding_client = _embedding_client, None
+    _EMBEDDING_REGISTRY = None
+    _EMBEDDING_REGISTRY_GENERATION = None
     if client is not None:
         await client.aclose()
 
 
 @timed("embedding")
 async def get_embedding(text: str, *, timeout: float | None = None) -> list[float] | None:
-    """聊天召回可指定总等待上限；后台写入沿用客户端的 30 秒超时。"""
+    """聊天召回可指定总等待上限；后台写入沿用客户端的 30 秒超时。
+
+    Thin delegate through the Provider Registry.  The legacy surface is kept:
+    missing key, non-200, upstream failures and timeouts all return ``None``;
+    cancellation still propagates.
+    """
     ecfg = get_embedding_config()
     if not ecfg["api_key"]:
         return None
-    if ecfg["use_openai"]:
-        # OpenAI 兼容格式（硅基流动等）
-        url = openai_compatible_url(ecfg["base_url"], "/embeddings")
-        headers = {"Authorization": f"Bearer {ecfg['api_key']}", "Content-Type": "application/json"}
-        body = {"model": ecfg["model"], "input": text}
-        try:
-            async with asyncio.timeout(timeout):
-                resp = await _get_embedding_client().post(url, json=body, headers=headers)
-            if resp.status_code != 200:
-                print(f"[Embedding] OpenAI 兼容调用失败 {resp.status_code}: {resp.text[:300]}")
-                return None
-            return resp.json()["data"][0]["embedding"]
-        except Exception as e:
-            print(f"[Embedding] 调用异常: {type(e).__name__}: {e}")
-            return None
-    else:
-        # Gemini 原生格式
-        model = ecfg["model"]
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:embedContent?key={ecfg['api_key']}"
-        body = {"content": {"parts": [{"text": text}]}}
-        try:
-            async with asyncio.timeout(timeout):
-                resp = await _get_embedding_client().post(url, json=body)
-            resp.raise_for_status()
-            return resp.json()["embedding"]["values"]
-        except Exception:
-            return None
+    try:
+        result = await _embedding_runtime(ecfg).embedding().embed(
+            EmbeddingRequest(
+                texts=(text,),
+                model=ecfg.get("model", ""),
+                timeout=timeout,
+            )
+        )
+    except Exception:
+        return None
+    if not result.vectors:
+        return None
+    return list(result.vectors[0])
 
 
 # ── 关键词匹配辅助 ──────────────────────
@@ -551,101 +587,71 @@ async def build_surfacing_memories(topic: str = "", keywords: list[str] = None,
 
 
 # ── 哨兵/前置模型统一调用 ────────────────────────
-def _extract_gemini_final_text(data: dict) -> str:
-    """Return visible Gemini output while skipping Gemma thinking parts."""
-    parts = data["candidates"][0]["content"].get("parts", [])
-    visible = [
-        part.get("text", "")
-        for part in parts
-        if part.get("text") and not part.get("thought")
-    ]
-    if not visible:
-        visible = [part.get("text", "") for part in parts if part.get("text")]
-    return "\n".join(text.strip() for text in visible if text.strip()).strip()
+def _sentinel_registry():
+    """Compatibility seam: the runtime registry lives in ``ai_providers``."""
+    from ai_providers import _runtime_registry
+    return _runtime_registry()
+
+
+async def _sentinel_call(
+    scfg: dict,
+    prompt: str,
+    *,
+    img_b64: str | None = None,
+    mime_type: str = "image/jpeg",
+    timeout: int = 60,
+) -> str:
+    """Resolve the configured sentinel route through the Registry and call it.
+
+    Route selection (Codex Luna / custom OpenAI-compatible / Gemini fallback)
+    and error classification live in the provider layer; callers only pass
+    their ``get_sentinel_config()`` mapping.
+    """
+    from providers import ChatMessage, ChatPart, ChatRequest
+
+    route = _sentinel_registry().sentinel(scfg)
+    if img_b64:
+        message = ChatMessage(
+            role="user",
+            content=prompt,
+            parts=(
+                ChatPart(kind="text", text=prompt),
+                ChatPart(
+                    kind="image",
+                    data=base64.b64decode(img_b64),
+                    mime_type=mime_type or "image/jpeg",
+                ),
+            ),
+        )
+    else:
+        message = ChatMessage(role="user", content=prompt)
+    request = ChatRequest(
+        model=route.model,
+        messages=(message,),
+        max_tokens=route.max_tokens,
+        timeout=timeout,
+        metadata=dict(route.metadata),
+    )
+    result = await route.provider.complete(request)
+    return (result.text or "").strip()
 
 
 @logged_ai_call("sentinel_text")
 async def _call_sentinel_text(scfg: dict, prompt: str, timeout: int = 60) -> str | None:
-    """统一调用哨兵模型（纯文本），支持 Gemini 原生和 OpenAI 兼容格式"""
-    if scfg.get("provider") == "codex":
-        from ai_providers import call_codex_sentinel
-        return await call_codex_sentinel(
-            prompt,
-            model=scfg.get("model") or "gpt-6-luna",
-            timeout=timeout,
-        )
-    if scfg.get("use_openai"):
-        url = openai_compatible_url(scfg["base_url"])
-        headers = {"Authorization": f"Bearer {scfg['api_key']}", "Content-Type": "application/json"}
-        payload = {
-            "model": scfg["model"],
-            "messages": [{"role": "user", "content": prompt}],
-            "max_tokens": 4096,
-            "enable_thinking": False,
-        }
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            resp = await client.post(url, json=payload, headers=headers)
-            if resp.status_code != 200:
-                print(f"[Sentinel] OpenAI 兼容调用失败 {resp.status_code}: {resp.text[:500]}")
-                raise Exception(f"Sentinel API {resp.status_code}: {resp.text[:200]}")
-            data = resp.json()
-            return data["choices"][0]["message"]["content"].strip()
-    else:
-        model = scfg["model"]
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={scfg['api_key']}"
-        contents = [{"role": "user", "parts": [{"text": prompt}]}]
-        safety_settings = GEMINI_SAFETY_SETTINGS
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            resp = await client.post(url, json={"contents": contents, "safetySettings": safety_settings})
-            resp.raise_for_status()
-            data = resp.json()
-            return _extract_gemini_final_text(data)
+    """统一调用哨兵模型（纯文本），线路由 Registry 解析。"""
+    return await _sentinel_call(scfg, prompt, timeout=timeout)
 
 
 @logged_ai_call("sentinel_vision")
 async def _call_sentinel_vision(scfg: dict, prompt: str, img_b64: str, mime_type: str = "image/jpeg", timeout: int = 60) -> str | None:
-    """统一调用哨兵模型（带图片），支持 Gemini 原生和 OpenAI 兼容格式"""
-    if scfg.get("provider") == "codex":
-        from ai_providers import call_codex_sentinel
-        return await call_codex_sentinel(
-            prompt,
-            model=scfg.get("model") or "gpt-6-luna",
-            image_b64=img_b64,
-            mime_type=mime_type,
-            timeout=timeout,
-        )
-    if scfg.get("use_openai"):
-        url = openai_compatible_url(scfg["base_url"])
-        headers = {"Authorization": f"Bearer {scfg['api_key']}", "Content-Type": "application/json"}
-        payload = {
-            "model": scfg["model"],
-            "messages": [{"role": "user", "content": [
-                {"type": "text", "text": prompt},
-                {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{img_b64}"}}
-            ]}],
-            "max_tokens": 4096,
-            "enable_thinking": False,
-        }
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            resp = await client.post(url, json=payload, headers=headers)
-            if resp.status_code != 200:
-                print(f"[Sentinel] OpenAI 兼容 Vision 调用失败 {resp.status_code}: {resp.text[:500]}")
-                raise Exception(f"Sentinel Vision API {resp.status_code}: {resp.text[:200]}")
-            data = resp.json()
-            return data["choices"][0]["message"]["content"].strip()
-    else:
-        model = scfg["model"]
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={scfg['api_key']}"
-        contents = [{"role": "user", "parts": [
-            {"text": prompt},
-            {"inline_data": {"mime_type": mime_type, "data": img_b64}}
-        ]}]
-        safety_settings = GEMINI_SAFETY_SETTINGS
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            resp = await client.post(url, json={"contents": contents, "safetySettings": safety_settings})
-            resp.raise_for_status()
-            data = resp.json()
-            return _extract_gemini_final_text(data)
+    """统一调用哨兵模型（带图片），线路由 Registry 解析。"""
+    return await _sentinel_call(
+        scfg,
+        prompt,
+        img_b64=img_b64,
+        mime_type=mime_type,
+        timeout=timeout,
+    )
 
 
 # ── 本地前置路由：每次用户发消息后触发（不调用模型） ────

@@ -9,6 +9,9 @@ never imports ``ai_providers`` or ``config``.
 from __future__ import annotations
 
 import asyncio
+import mimetypes
+import tempfile
+from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 
@@ -62,6 +65,16 @@ def _as_int(value: Any) -> int:
         return 0
 
 
+@asynccontextmanager
+async def _timeout_scope(seconds: float | None):
+    """Enforce one sentinel/CLI call deadline (legacy used ``wait_for``)."""
+    if not seconds:
+        yield
+        return
+    async with asyncio.timeout(seconds):
+        yield
+
+
 def _default_command(
     node: str,
     script: str,
@@ -93,6 +106,7 @@ class CodexChatProvider:
         reasoning_summary_provider: Callable[[], str] | None = None,
         semaphore_factory: Callable[[], Any] | None = None,
         max_concurrency: int = 2,
+        temp_workspace: bool = False,
     ) -> None:
         self._transport = transport
         self._script_provider = script_provider
@@ -120,6 +134,7 @@ class CodexChatProvider:
         self._max_concurrency = max(1, int(max_concurrency))
         self._semaphore: asyncio.Semaphore | None = None
         self._semaphore_loop: Any = None
+        self._temp_workspace = bool(temp_workspace)
 
     def _slot(self) -> Any:
         if self._semaphore_factory is not None:
@@ -193,51 +208,101 @@ class CodexChatProvider:
                 model=request.model,
             )
 
-        prompt, instructions_file, prepared = self._prepare(request)
-        cli_request = CliRequest(
-            provider=self.provider_id,
-            model=request.model,
-            prompt=prompt,
-            command=prepared["command"],
-            env=prepared["env"],
-            cwd=prepared["workspace"],
-            image_paths=prepared["image_paths"],
-            developer_instructions=prepared["developer"],
-            reasoning_summary=prepared["reasoning_summary"],
-            cancel_event=request.cancel_event,
-            metadata=request.metadata,
-        )
+        metadata = request.metadata or {}
+        image_parts = [
+            part
+            for message in request.messages
+            for part in message.parts
+            if part.kind == "image" and part.data
+        ]
+        temp: tempfile.TemporaryDirectory | None = None
+        try:
+            staged_images: tuple[str, ...] = ()
+            if self._temp_workspace or image_parts:
+                temp = tempfile.TemporaryDirectory(prefix="aionshome-sentinel-")
+                if image_parts:
+                    staged_images = self._write_image_parts(image_parts, temp.name)
 
-        async with self._slot():
-            if self._record_prompt is not None:
-                await self._record_prompt(
-                    prompt,
-                    instructions_file=instructions_file,
-                    developer=prepared["developer"],
-                    images=prepared["image_paths"],
+            prompt, instructions_file, prepared = self._prepare(request)
+            if temp is not None:
+                prepared["workspace"] = temp.name
+            if staged_images:
+                prepared["image_paths"] = (
+                    tuple(prepared["image_paths"]) + staged_images
                 )
-            async for event in iter_validated_events(
-                self._transport, cli_request, provider=self.provider_id
-            ):
-                if event.kind == "text_delta" and event.text:
-                    yield TextChunk(event.text)
-                elif event.kind == "reasoning_delta" and event.text:
-                    yield ReasoningChunk(event.text)
-                elif event.kind == "usage":
-                    usage = normalize_codex_usage(event.usage)
-                    if not event.usage:
-                        yield ActivityChunk()
-                        continue
-                    input_tokens = _as_int(usage["input_tokens"])
-                    output_tokens = _as_int(usage["output_tokens"])
-                    total_tokens = _as_int(usage["total_tokens"]) or (
-                        input_tokens + output_tokens
-                    )
-                    yield UsageChunk(
-                        prompt_tokens=input_tokens,
-                        completion_tokens=output_tokens,
-                        total_tokens=total_tokens,
-                        raw=usage,
-                    )
-                elif event.kind == "activity":
-                    yield ActivityChunk()
+            cli_request = CliRequest(
+                provider=self.provider_id,
+                model=request.model,
+                prompt=prompt,
+                command=prepared["command"],
+                env=prepared["env"],
+                cwd=prepared["workspace"],
+                image_paths=prepared["image_paths"],
+                developer_instructions=prepared["developer"],
+                reasoning_summary=prepared["reasoning_summary"],
+                cancel_event=request.cancel_event,
+                metadata=request.metadata,
+            )
+
+            slot = (
+                self._slot()
+                if metadata.get("_cli_use_chat_slot", True)
+                else nullcontext()
+            )
+            try:
+                async with _timeout_scope(request.timeout):
+                    async with slot:
+                        if self._record_prompt is not None:
+                            await self._record_prompt(
+                                prompt,
+                                instructions_file=instructions_file,
+                                developer=prepared["developer"],
+                                images=prepared["image_paths"],
+                            )
+                        async for event in iter_validated_events(
+                            self._transport, cli_request, provider=self.provider_id
+                        ):
+                            if event.kind == "text_delta" and event.text:
+                                yield TextChunk(event.text)
+                            elif event.kind == "reasoning_delta" and event.text:
+                                yield ReasoningChunk(event.text)
+                            elif event.kind == "usage":
+                                usage = normalize_codex_usage(event.usage)
+                                if not event.usage:
+                                    yield ActivityChunk()
+                                    continue
+                                input_tokens = _as_int(usage["input_tokens"])
+                                output_tokens = _as_int(usage["output_tokens"])
+                                total_tokens = _as_int(
+                                    usage["total_tokens"]
+                                ) or (input_tokens + output_tokens)
+                                yield UsageChunk(
+                                    prompt_tokens=input_tokens,
+                                    completion_tokens=output_tokens,
+                                    total_tokens=total_tokens,
+                                    raw=usage,
+                                )
+                            elif event.kind == "activity":
+                                yield ActivityChunk()
+            except TimeoutError as error:
+                from ..errors import TimeoutError as ProviderTimeoutError
+
+                raise ProviderTimeoutError(
+                    f"CLI 调用超过 {request.timeout} 秒",
+                    provider=self.provider_id,
+                    capability="chat",
+                    model=request.model,
+                ) from error
+        finally:
+            if temp is not None:
+                temp.cleanup()
+
+    @staticmethod
+    def _write_image_parts(parts: Sequence[Any], directory: str) -> tuple[str, ...]:
+        paths: list[str] = []
+        for index, part in enumerate(parts):
+            suffix = mimetypes.guess_extension(part.mime_type or "") or ".jpg"
+            path = Path(directory) / f"input_{index}{suffix}"
+            path.write_bytes(part.data or b"")
+            paths.append(str(path))
+        return tuple(paths)

@@ -39,6 +39,9 @@ from .cli import (
     CliTransportError,
     default_cli_stream_factory,
 )
+from .embedding.gemini import GeminiEmbeddingProvider
+from .embedding.openai import OpenAIEmbeddingProvider
+from .embedding.types import EmbeddingProvider, EmbeddingRequest, EmbeddingResult
 from .errors import (
     AuthError,
     BadRequestError,
@@ -72,10 +75,13 @@ from .image.openai_api import (
 from .registry import (
     BoundAsrProvider,
     BoundChatProvider,
+    BoundEmbeddingProvider,
     BoundImageProvider,
     BoundSearchProvider,
+    BoundTtsProvider,
     ProviderRegistry,
     RegistryStatus,
+    SentinelRoute,
     build_registry,
 )
 from .search import (
@@ -87,6 +93,19 @@ from .search import (
     TAVILY_SEARCH_URL,
     TavilySearchProvider,
 )
+from .tts.contracts import (
+    SILICONFLOW_PROVIDER,
+    TTS_PREFIXES,
+    TtsAudio,
+    TtsProvider,
+    TtsRequest,
+    is_valid_edge_voice,
+    split_voice,
+)
+from .tts.edge import EdgeTtsProvider
+from .tts.elevenlabs import ElevenLabsTtsProvider
+from .tts.minimax import MinimaxTtsProvider
+from .tts.siliconflow import SiliconFlowTtsProvider
 from .usage import CollectingUsageSink, NullUsageSink, UsageRecord, UsageSink
 
 __all__ = [
@@ -126,6 +145,11 @@ __all__ = [
     "CliTransport",
     "CliTransportError",
     "default_cli_stream_factory",
+    "EmbeddingProvider",
+    "EmbeddingRequest",
+    "EmbeddingResult",
+    "GeminiEmbeddingProvider",
+    "OpenAIEmbeddingProvider",
     "AuthError",
     "BadRequestError",
     "CancelledError",
@@ -156,11 +180,25 @@ __all__ = [
     "will_stream_official",
     "BoundChatProvider",
     "BoundAsrProvider",
+    "BoundEmbeddingProvider",
     "BoundImageProvider",
     "BoundSearchProvider",
+    "BoundTtsProvider",
     "ProviderRegistry",
     "RegistryStatus",
+    "SentinelRoute",
     "build_registry",
+    "SILICONFLOW_PROVIDER",
+    "TTS_PREFIXES",
+    "TtsAudio",
+    "TtsProvider",
+    "TtsRequest",
+    "is_valid_edge_voice",
+    "split_voice",
+    "EdgeTtsProvider",
+    "ElevenLabsTtsProvider",
+    "MinimaxTtsProvider",
+    "SiliconFlowTtsProvider",
     "SearchProvider",
     "SearchItem",
     "SearchResult",

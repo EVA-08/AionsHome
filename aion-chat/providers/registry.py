@@ -10,8 +10,10 @@ from __future__ import annotations
 import asyncio
 import os
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, AsyncIterator, Callable, Mapping
+
+import httpx
 
 from .asr.types import AsrProvider, AsrRequest
 from .asr.dashscope import DashScopeAsrProvider
@@ -31,6 +33,9 @@ from .chat.gemini import GeminiChatProvider
 from .chat.openai import OpenAICompatibleChatProvider
 from .chat.vertex import VertexChatProvider
 from .cli import CliTransport
+from .embedding.gemini import GeminiEmbeddingProvider
+from .embedding.openai import OpenAIEmbeddingProvider
+from .embedding.types import EmbeddingProvider, EmbeddingRequest, EmbeddingResult
 from .errors import CancelledError as ProviderCancelledError
 from .errors import ConfigError, ProviderError
 from .http import HttpJsonClient
@@ -48,14 +53,23 @@ from .image.openai_api import OpenAIImageProvider
 from .search.base import SearchProvider
 from .search.tavily import TavilySearchProvider
 from .search.types import ExtractResult, SearchResult
+from .tts.contracts import TtsProvider, TtsRequest, split_voice
+from .tts.edge import EdgeTtsProvider
+from .tts.elevenlabs import ElevenLabsTtsProvider
+from .tts.minimax import MinimaxTtsProvider
+from .tts.siliconflow import SiliconFlowTtsProvider
 from .usage import NullUsageSink, UsageRecord, UsageSink
 
 __all__ = [
     "BoundAsrProvider",
+    "BoundChatProvider",
+    "BoundEmbeddingProvider",
+    "BoundImageProvider",
     "BoundSearchProvider",
+    "BoundTtsProvider",
     "ProviderRegistry",
     "RegistryStatus",
-    "BoundImageProvider",
+    "SentinelRoute",
     "build_registry",
 ]
 
@@ -67,6 +81,22 @@ class RegistryStatus:
     enabled: bool
     ready: bool
     reason: str = ""
+
+
+@dataclass(frozen=True)
+class SentinelRoute:
+    """One sentinel turn resolved by the registry, with request metadata.
+
+    The business layer only passes its ``get_sentinel_config()`` mapping in;
+    it never has to branch on the route itself.  ``metadata`` carries the
+    per-request route details (base URL, key, scheduling) that adapters
+    consume, and ``max_tokens`` keeps the legacy OpenAI relay limit.
+    """
+
+    provider: BoundChatProvider
+    model: str
+    metadata: Mapping[str, Any] = field(default_factory=dict)
+    max_tokens: int | None = None
 
 
 class BoundChatProvider:
@@ -276,6 +306,62 @@ class BoundAsrProvider:
             )
 
 
+class BoundEmbeddingProvider:
+    """One embedding adapter with the single usage record attached."""
+
+    capability = "embedding"
+
+    def __init__(self, adapter: EmbeddingProvider, *, sink: UsageSink) -> None:
+        self._adapter = adapter
+        self._sink = sink
+
+    @property
+    def provider_id(self) -> str:
+        return getattr(self._adapter, "provider_id", "")
+
+    async def embed(self, request: EmbeddingRequest) -> EmbeddingResult:
+        started_at = time.time()
+        outcome = "success"
+        error: BaseException | None = None
+        model = request.model or getattr(self._adapter, "model", "")
+        try:
+            return await self._adapter.embed(request)
+        except ProviderCancelledError as exc:
+            outcome, error = "cancelled", exc
+            raise
+        except asyncio.CancelledError:
+            outcome = "cancelled"
+            raise
+        except ProviderError as exc:
+            outcome, error = "error", exc
+            raise
+        except Exception as exc:  # bubble programming errors, still record the call
+            outcome, error = "error", exc
+            raise
+        finally:
+            finished_at = time.time()
+            category = getattr(error, "category", None)
+            if category is None and outcome == "cancelled":
+                category = "cancelled"
+            elif category is None and error is not None:
+                category = type(error).__name__
+            self._sink.record(
+                UsageRecord(
+                    capability=self.capability,
+                    provider=self.provider_id,
+                    model=model,
+                    started_at=started_at,
+                    finished_at=finished_at,
+                    latency_ms=round(max(0.0, finished_at - started_at) * 1000, 3),
+                    outcome=outcome,
+                    error_category=category,
+                    error_message=str(error) if error is not None else None,
+                    trace_label=str(request.metadata.get("trace_label", "") or ""),
+                    metadata=dict(request.metadata),
+                )
+            )
+
+
 class BoundImageProvider:
     """One image adapter resolved for a route, with the usage boundary attached."""
 
@@ -351,6 +437,79 @@ class BoundImageProvider:
                     error_message=str(error) if error is not None else None,
                     trace_label=str(metadata.get("trace_label", "") or ""),
                     metadata=metadata,
+                )
+            )
+
+
+class BoundTtsProvider:
+    """One TTS adapter resolved for a voice, with the usage boundary attached."""
+
+    capability = "tts"
+
+    def __init__(
+        self,
+        adapter: TtsProvider,
+        *,
+        voice: str,
+        sink: UsageSink,
+    ) -> None:
+        self._adapter = adapter
+        self._voice = voice
+        self._sink = sink
+
+    @property
+    def provider_id(self) -> str:
+        return getattr(self._adapter, "provider_id", "")
+
+    @property
+    def voice(self) -> str:
+        return self._voice
+
+    @property
+    def default_model(self) -> str:
+        return str(getattr(self._adapter, "default_model", "") or "")
+
+    async def synthesize(self, request: TtsRequest):
+        if request.voice != self._voice:
+            request = replace(request, voice=self._voice)
+        started_at = time.time()
+        outcome = "success"
+        error: BaseException | None = None
+        model = request.model or self.default_model
+        try:
+            return await self._adapter.synthesize(request)
+        except ProviderCancelledError as exc:
+            outcome, error = "cancelled", exc
+            raise
+        except (asyncio.CancelledError, GeneratorExit):
+            outcome = "cancelled"
+            raise
+        except ProviderError as exc:
+            outcome, error = "error", exc
+            raise
+        except Exception as exc:  # bubble programming errors, still record the call
+            outcome, error = "error", exc
+            raise
+        finally:
+            finished_at = time.time()
+            category = getattr(error, "category", None)
+            if category is None and outcome == "cancelled":
+                category = "cancelled"
+            elif category is None and error is not None:
+                category = type(error).__name__
+            self._sink.record(
+                UsageRecord(
+                    capability=self.capability,
+                    provider=self.provider_id,
+                    model=model,
+                    started_at=started_at,
+                    finished_at=finished_at,
+                    latency_ms=round(max(0.0, finished_at - started_at) * 1000, 3),
+                    outcome=outcome,
+                    error_category=category,
+                    error_message=str(error) if error is not None else None,
+                    trace_label=str(request.metadata.get("trace_label", "") or ""),
+                    metadata=dict(request.metadata),
                 )
             )
 
@@ -461,46 +620,40 @@ class ProviderRegistry:
         get_secret: Callable[[str], str],
         adapters: Mapping[str, ChatProvider],
         asr_adapters: Mapping[str, AsrProvider] | None = None,
+        tts_adapters: Mapping[str, TtsProvider] | None = None,
         image_adapters: Mapping[str, ImageProvider] | None = None,
         config_snapshot: Mapping[str, Any] | None = None,
         probes: Mapping[str, Any] | None = None,
         generation: str = "0",
         usage_sink: UsageSink | None = None,
+        embedding_adapter: EmbeddingProvider | None = None,
         search_adapter: SearchProvider | None = None,
+        sentinel_adapters: Mapping[str, ChatProvider] | None = None,
     ) -> None:
         self.catalog = catalog
         self.generation = generation
         self._get_secret = get_secret
         self._adapters = dict(adapters)
+        self._sentinel_adapters = dict(sentinel_adapters or {})
         self._asr_adapters = dict(asr_adapters or {})
+        self._tts_adapters = dict(tts_adapters or {})
         self._image_adapters = dict(image_adapters or {})
         self._config = dict(config_snapshot or {})
         self._probes = dict(probes or {})
         self._usage_sink = usage_sink or NullUsageSink()
+        self._embedding_adapter = embedding_adapter
         self._search_adapter = search_adapter
 
-    def chat(self, model_key: str) -> BoundChatProvider:
-        info = self.catalog.resolve(model_key)
-        adapter = self._adapters.get(info.provider)
-        if adapter is None:
-            raise ConfigError(
-                f"Provider 未就绪: {info.provider}",
-                provider=info.provider,
-                capability="chat",
-                model=info.model,
-            )
-        return BoundChatProvider(
-            adapter,
-            model=info.model,
-            model_key=model_key,
-            sink=self._usage_sink,
-            thinking_level=info.thinking_level,
-        )
-
-    def chat_by_provider(
-        self, provider_id: str, *, model: str = "", model_key: str = ""
+    def _bind(
+        self,
+        provider_id: str,
+        *,
+        model: str,
+        model_key: str,
+        adapter: ChatProvider | None = None,
+        thinking_level: str | None = None,
     ) -> BoundChatProvider:
-        adapter = self._adapters.get(provider_id)
+        adapter = adapter or self._adapters.get(provider_id)
         if adapter is None:
             raise ConfigError(
                 f"Provider 未就绪: {provider_id}",
@@ -513,7 +666,109 @@ class ProviderRegistry:
             model=model,
             model_key=model_key or provider_id,
             sink=self._usage_sink,
+            thinking_level=thinking_level,
         )
+
+    def chat(self, model_key: str) -> BoundChatProvider:
+        info = self.catalog.resolve(model_key)
+        return self._bind(
+            info.provider,
+            model=info.model,
+            model_key=model_key,
+            thinking_level=info.thinking_level,
+        )
+
+    def chat_by_provider(
+        self, provider_id: str, *, model: str = "", model_key: str = ""
+    ) -> BoundChatProvider:
+        return self._bind(provider_id, model=model, model_key=model_key or provider_id)
+
+    def sentinel(self, scfg: Mapping[str, Any]) -> SentinelRoute:
+        """Resolve one ``get_sentinel_config()`` mapping to a Chat provider.
+
+        ``codex_luna`` uses the sentinel-configured Codex adapter (temp
+        workspace, tool-free command); ``original`` with a custom relay uses
+        the OpenAI-compatible adapter; ``original`` without one falls back to
+        the Gemini adapter with the supplied gemini-free key.
+        """
+        provider_id = str(scfg.get("provider") or "")
+        model = str(scfg.get("model") or "")
+        if provider_id == "codex":
+            adapter = self._sentinel_adapters.get("codex") or self._adapters.get(
+                "codex_cli"
+            )
+            return SentinelRoute(
+                self._bind(
+                    "codex_cli",
+                    model=model,
+                    model_key="sentinel:codex_luna",
+                    adapter=adapter,
+                ),
+                model=model,
+                metadata={
+                    "_cli_use_chat_slot": bool(scfg.get("use_chat_slot", True)),
+                },
+            )
+        if bool(scfg.get("use_openai")) or provider_id == "openai_compatible":
+            return SentinelRoute(
+                self._bind(
+                    "custom_openai",
+                    model=model,
+                    model_key="sentinel:original",
+                ),
+                model=model,
+                metadata={
+                    "_route": {
+                        "base_url": str(scfg.get("base_url") or ""),
+                        "model": model,
+                        "enable_thinking": False,
+                    },
+                    "_api_key": str(scfg.get("api_key") or ""),
+                },
+                # Matches the legacy sentinel relay payload.
+                max_tokens=4096,
+            )
+        if provider_id in ("", "gemini"):
+            return SentinelRoute(
+                self._bind("gemini", model=model, model_key="sentinel:original"),
+                model=model,
+                metadata={"_api_key": str(scfg.get("api_key") or "")},
+            )
+        raise ConfigError(
+            f"未知哨兵线路: {provider_id}",
+            provider=provider_id,
+            capability="chat",
+            model=model,
+            code="unknown_sentinel_route",
+        )
+
+    def tts(self, voice: str) -> BoundTtsProvider:
+        """Resolve a voice string to its adapter, preserving prefix routing."""
+        provider_id, provider_voice = split_voice(voice)
+        adapter = self._tts_adapters.get(provider_id)
+        if adapter is None:
+            raise ConfigError(
+                f"Provider 未就绪: {provider_id}",
+                provider=provider_id,
+                capability="tts",
+                model="",
+            )
+        return BoundTtsProvider(
+            adapter,
+            voice=provider_voice,
+            sink=self._usage_sink,
+        )
+
+    def tts_by_provider(self, provider_id: str, *, voice: str = "") -> BoundTtsProvider:
+        adapter = self._tts_adapters.get(provider_id)
+        if adapter is None:
+            raise ConfigError(
+                f"Provider 未就绪: {provider_id}",
+                provider=provider_id,
+                capability="tts",
+                model="",
+            )
+        return BoundTtsProvider(adapter, voice=voice, sink=self._usage_sink)
 
     def asr(self, provider_id: str = "openai") -> BoundAsrProvider:
         adapter = self._asr_adapters.get(provider_id)
@@ -582,6 +837,15 @@ class ProviderRegistry:
             )
         return adapter.capabilities
 
+    def embedding(self) -> BoundEmbeddingProvider:
+        if self._embedding_adapter is None:
+            raise ConfigError(
+                "Embedding Provider 未就绪",
+                provider="",
+                capability="embedding",
+            )
+        return BoundEmbeddingProvider(self._embedding_adapter, sink=self._usage_sink)
+
     def search(self) -> BoundSearchProvider:
         adapter = self._search_adapter
         if adapter is None:
@@ -641,6 +905,89 @@ class ProviderRegistry:
                 reason="" if gemini_ready else "缺少 Gemini 密钥",
             )
         )
+
+        def section(*path: str) -> Mapping[str, Any]:
+            value: Any = self._config
+            for key in path:
+                if not isinstance(value, Mapping):
+                    return {}
+                value = value.get(key)
+            return value if isinstance(value, Mapping) else {}
+
+        silicon_ready = bool(self._get_secret("siliconflow_key"))
+        statuses.append(
+            RegistryStatus(
+                provider="siliconflow",
+                capability="tts",
+                enabled=True,
+                ready=silicon_ready,
+                reason="" if silicon_ready else "缺少硅基流动 API Key",
+            )
+        )
+
+        find_spec = self._probes.get("find_spec")
+        edge_ready = True
+        edge_reason = ""
+        if callable(find_spec):
+            try:
+                edge_ready = bool(find_spec("edge_tts"))
+            except Exception:  # pragma: no cover - probe failures stay non-fatal
+                edge_ready = True
+            if not edge_ready:
+                edge_reason = "缺少 edge_tts 依赖"
+        statuses.append(
+            RegistryStatus(
+                provider="edge",
+                capability="tts",
+                enabled=True,
+                ready=edge_ready,
+                reason=edge_reason,
+            )
+        )
+
+        minimax = section("integrations", "minimax_tts")
+        minimax_enabled = bool(minimax.get("enabled", False))
+        minimax_ready = minimax_enabled and bool(self._get_secret("minimax_tts_key"))
+        if not minimax_enabled:
+            minimax_reason = "未开启"
+        elif not minimax_ready:
+            minimax_reason = "缺少 MiniMax API Key"
+        else:
+            minimax_reason = ""
+        statuses.append(
+            RegistryStatus(
+                provider="minimax",
+                capability="tts",
+                enabled=minimax_enabled,
+                ready=minimax_ready,
+                reason=minimax_reason,
+            )
+        )
+
+        elevenlabs = section("integrations", "elevenlabs")
+        elevenlabs_enabled = bool(
+            elevenlabs.get("enabled", False)
+            or elevenlabs.get("expressive_voice_enabled", False)
+        )
+        elevenlabs_ready = elevenlabs_enabled and bool(
+            self._get_secret("elevenlabs_tts_key")
+        )
+        if not elevenlabs_enabled:
+            elevenlabs_reason = "未开启"
+        elif not elevenlabs_ready:
+            elevenlabs_reason = "缺少 ElevenLabs API Key"
+        else:
+            elevenlabs_reason = ""
+        statuses.append(
+            RegistryStatus(
+                provider="elevenlabs",
+                capability="tts",
+                enabled=elevenlabs_enabled,
+                ready=elevenlabs_ready,
+                reason=elevenlabs_reason,
+            )
+        )
+
         statuses.append(
             RegistryStatus(
                 provider="vertex",
@@ -676,13 +1023,17 @@ class ProviderRegistry:
 def _cli_transport(transports: Mapping[str, Any], provider: str) -> CliTransport:
     factory = transports.get("cli")
     if isinstance(factory, Mapping):
-        factory = factory.get(provider)
+        factory = factory.get(provider, factory.get("default"))
     if isinstance(factory, CliTransport):
         return factory
     return CliTransport(factory)
 
 
-def _http_client(transports: Mapping[str, Any] | None) -> HttpJsonClient:
+def _http_client(
+    transports: Mapping[str, Any] | None,
+    *,
+    client: httpx.AsyncClient | None = None,
+) -> HttpJsonClient:
     options = dict(transports or {})
     return HttpJsonClient(
         transport=options.get("http"),
@@ -691,7 +1042,44 @@ def _http_client(transports: Mapping[str, Any] | None) -> HttpJsonClient:
         backoff_base=float(options.get("backoff_base", 0.25)),
         backoff_max=float(options.get("backoff_max", 2.0)),
         sleep=options.get("sleep"),
+        client=client,
+        proxy=options.get("proxy"),
     )
+
+
+def _embedding_secret(
+    config: Mapping[str, Any], get_secret: Callable[[str], str]
+) -> str:
+    """Resolve the effective embedding key, preferring an explicit config value.
+
+    Runtime composition passes the key resolved by ``config.get_embedding_config``.
+    The secret-getter fallbacks let contract tests and future callers omit it.
+    """
+    explicit = str(config.get("api_key") or "").strip()
+    if explicit:
+        return explicit
+    if bool(config.get("use_openai")):
+        return str(get_secret("embedding_api_key") or "").strip()
+    return str(get_secret("gemini_free_key") or get_secret("gemini_key") or "").strip()
+
+
+def _build_embedding_adapter(
+    config: Mapping[str, Any],
+    get_secret: Callable[[str], str],
+    http: HttpJsonClient,
+) -> EmbeddingProvider:
+    key = _embedding_secret(config, get_secret)
+    model = str(config.get("model") or "").strip()
+    if bool(config.get("use_openai")):
+        return OpenAIEmbeddingProvider(
+            key,
+            base_url=str(config.get("base_url") or "").strip(),
+            model=model,
+            http=http,
+        )
+    # Legacy Gemini embeddings ignored ``base_url``; only the custom
+    # OpenAI-compatible branch is URL-configurable.
+    return GeminiEmbeddingProvider(key, model=model, http=http)
 
 
 def build_registry(
@@ -704,6 +1092,8 @@ def build_registry(
     catalog: ModelCatalog | None = None,
     generation: str = "0",
     usage_sink: UsageSink | None = None,
+    embedding: Mapping[str, Any] | None = None,
+    embedding_client: httpx.AsyncClient | None = None,
 ) -> ProviderRegistry:
     """Single composition seam used by every provider contract test.
 
@@ -712,11 +1102,18 @@ def build_registry(
     ``max_retries``, ``timeout``, ``backoff_base``, ``backoff_max`` and
     ``sleep``.  ``probes`` is accepted for capabilities that need local
     binary/module/path checks; Gemini chat only needs the secret getter.
+
+    ``embedding`` is the effective embedding config (``base_url``, ``api_key``,
+    ``model``, ``use_openai``) resolved by the business layer.  Passing an
+    ``embedding_client`` lets the runtime share one HTTP client across calls;
+    the caller owns and closes it.  Its ``generation`` fingerprint is supplied
+    by the business layer so changed credentials yield a fresh adapter.
     """
     if transports is not None and not isinstance(transports, Mapping):
         transports = {"http": transports}
     options = dict(transports or {})
     http = _http_client(options)
+    embedding_http = _http_client(options, client=embedding_client)
     resolved_catalog = catalog or ModelCatalog(models)
     probe_options = dict(probes or {})
     models_config = dict(config_snapshot.get("models") or {})
@@ -743,6 +1140,17 @@ def build_registry(
         "antigravity_acp": AcpChatProvider(
             _cli_transport(options, "antigravity_acp"),
             **dict(options.get("acp") or {}),
+        ),
+    }
+    # The sentinel Codex profile needs its own workspace/lifecycle (temporary
+    # workspace, tool-free command, background scheduling).  It is still a
+    # regular Codex chat adapter; only its injected options differ.
+    sentinel_codex_options = {"temp_workspace": True}
+    sentinel_codex_options.update(dict(options.get("codex_sentinel") or {}))
+    sentinel_adapters: dict[str, ChatProvider] = {
+        "codex": CodexChatProvider(
+            _cli_transport(options, "codex_sentinel"),
+            **sentinel_codex_options,
         ),
     }
     asr_adapters: dict[str, AsrProvider] = {
@@ -775,6 +1183,30 @@ def build_registry(
             _cli_transport(options, "flowai_image"), **flowai_image_options
         ),
     }
+    embedding_adapter = (
+        _build_embedding_adapter(embedding, get_secret, embedding_http)
+        if embedding is not None
+        else None
+    )
+    sleep = options.get("sleep")
+    tts_adapters: dict[str, TtsProvider] = {
+        "siliconflow": SiliconFlowTtsProvider(get_secret, http=http, sleep=sleep),
+        "edge": EdgeTtsProvider(
+            communicate_factory=options.get("edge_communicate"),
+            timeout=float(options.get("edge_timeout", 45.0)),
+        ),
+        "minimax": MinimaxTtsProvider(
+            get_secret,
+            http=http,
+            snapshot=config_snapshot,
+            sleep=sleep,
+        ),
+        "elevenlabs": ElevenLabsTtsProvider(
+            get_secret,
+            http=http,
+            snapshot=config_snapshot,
+        ),
+    }
     integrations = config_snapshot.get("integrations") if isinstance(config_snapshot, Mapping) else None
     tavily_config = integrations.get("tavily") if isinstance(integrations, Mapping) else None
     # The legacy code default for this integration is on (``default=True``).
@@ -791,10 +1223,13 @@ def build_registry(
         get_secret=get_secret,
         adapters=adapters,
         asr_adapters=asr_adapters,
+        tts_adapters=tts_adapters,
         image_adapters=image_adapters,
         config_snapshot=config_snapshot,
         probes=probes,
         generation=str(generation),
         usage_sink=usage_sink,
+        embedding_adapter=embedding_adapter,
         search_adapter=search_adapter,
+        sentinel_adapters=sentinel_adapters,
     )

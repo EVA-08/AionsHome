@@ -265,9 +265,6 @@ def logged_ai_call(provider, *, model=None):
         @wraps(func)
         async def call(*args, **kwargs):
             bound, entry, meta = prepare(args, kwargs)
-            # The Codex sentinel logs at its own boundary, also used directly.
-            if (bound.arguments.get("scfg") or {}).get("provider") == "codex":
-                return await func(*bound.args, **bound.kwargs)
             status, error = "success", ""
             token = _active_call.set(entry)
             try:

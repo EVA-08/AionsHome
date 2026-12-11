@@ -17,6 +17,9 @@ from config import SETTINGS, get_key, integration_enabled, TTS_CACHE_DIR, TTS_CA
 from expressive_voice_markup import VOICE_SPAN, strip_voice_blocks
 from chat_web_cards import strip_drawings
 from link_preview import strip_urls_for_message
+from providers import ProviderError, build_registry
+from providers.errors import CancelledError as ProviderCancelledError
+from providers.tts.contracts import TtsRequest
 
 log = logging.getLogger("tts")
 _message_streamers = weakref.WeakValueDictionary()
@@ -271,7 +274,58 @@ def split_text_for_tts(text: str, *, min_chars: int = 300, max_chars: int = 500)
     return segments
 
 
+# ── P3 Provider Registry（TTS） ──────────────────────────
+# ``providers`` never imports config: this module passes a read-only snapshot
+# plus the legacy secret accessor into the single ``build_registry`` seam.
+_TTS_HTTP_TRANSPORT = None
+
+_SECRET_TO_PROVIDER = {
+    "siliconflow_key": "siliconflow",
+    "minimax_tts_key": "minimax",
+    "elevenlabs_tts_key": "elevenlabs",
+}
+
+
+def _tts_secret(name: str) -> str:
+    provider = _SECRET_TO_PROVIDER.get(name)
+    return get_key(provider) if provider else ""
+
+
+def _tts_config_snapshot() -> dict:
+    """Non-secret TTS configuration handed to the Registry.
+
+    Values go through the module-level facade functions so existing tests that
+    patch ``tts.integration_enabled`` / ``tts.SETTINGS`` keep describing the
+    effective configuration.
+    """
+    return {
+        "integrations": {
+            "minimax_tts": {
+                "enabled": bool(integration_enabled("minimax_tts")),
+                "model": str(SETTINGS.get("minimax_tts_model") or "speech-2.8-hd"),
+            },
+            "elevenlabs": {
+                "enabled": bool(integration_enabled("elevenlabs")),
+                "expressive_voice_enabled": False,
+                "model": str(SETTINGS.get("elevenlabs_tts_model") or "eleven_v4"),
+            },
+        },
+        "core": {
+            "edge_tts_favorites": list(SETTINGS.get("edge_tts_favorites") or []),
+        },
+    }
+
+
+def _tts_registry(*, integrations: dict | None = None):
+    snapshot = _tts_config_snapshot()
+    if integrations:
+        snapshot["integrations"].update(integrations)
+    transports = {"http": _TTS_HTTP_TRANSPORT} if _TTS_HTTP_TRANSPORT is not None else None
+    return build_registry(snapshot, _tts_secret, transports=transports)
+
+
 async def _request_tts_audio(text: str, voice: str, *, seq: int | None = None) -> bytes | None:
+    """Legacy synthesis entry; every provider call delegates to the Registry."""
     # Every ordinary entry point, including background and manual TTS, excludes
     # the complete expressive block. Only the voice attachment calls its provider directly.
     text = strip_voice_blocks(strip_drawings(text)).strip()
@@ -288,32 +342,22 @@ async def _request_tts_audio(text: str, voice: str, *, seq: int | None = None) -
         return await _request_edge_tts_audio(text, voice[5:])
     if voice.startswith(MINIMAX_VOICE_PREFIX):
         return await _request_minimax_tts_audio(text, voice[len(MINIMAX_VOICE_PREFIX):], seq=seq)
+    return await _request_siliconflow_tts_audio(text, voice, seq=seq)
 
-    key = get_key("siliconflow")
-    if not key:
+
+async def _request_siliconflow_tts_audio(text: str, voice: str, *, seq: int | None = None) -> bytes | None:
+    if not get_key("siliconflow"):
         log.warning("TTS: 无硅基流动 API Key，跳过合成 seq=%s", seq)
         return None
-
-    resp = None
-    for attempt in range(3):
-        async with httpx.AsyncClient(timeout=30) as client:
-            resp = await client.post(
-                "https://api.siliconflow.cn/v1/audio/speech",
-                headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-                json={
-                    "model": "FunAudioLLM/CosyVoice2-0.5B",
-                    "input": text,
-                    "voice": voice,
-                    "response_format": "mp3",
-                    "speed": 1.0,
-                    "gain": 0
-                }
-            )
-        if resp.status_code == 200:
-            return resp.content
-        log.warning("TTS API 错误: status=%d seq=%s attempt=%d", resp.status_code, seq, attempt + 1)
-        await asyncio.sleep(0.5 * (attempt + 1))
-    return None
+    provider = _tts_registry().tts(voice)
+    try:
+        audio = await provider.synthesize(TtsRequest(text=text, voice=voice))
+    except ProviderCancelledError:
+        raise
+    except ProviderError as exc:
+        log.warning("TTS API 错误: %s seq=%s", exc, seq)
+        return None
+    return audio.data
 
 
 async def _request_minimax_tts_audio(text: str, voice_id: str, *, seq: int | None = None) -> bytes | None:
@@ -332,82 +376,24 @@ async def _request_minimax_tts_audio(text: str, voice_id: str, *, seq: int | Non
     model = str(SETTINGS.get("minimax_tts_model") or "speech-2.8-hd").strip()
     if model not in MINIMAX_TTS_MODELS:
         model = "speech-2.8-hd"
-    payload = {
-        "model": model,
-        "text": text,
-        "stream": False,
-        "voice_setting": {
-            "voice_id": voice_id,
-            "speed": 1,
-            "vol": 1,
-            "pitch": 0,
-        },
-        "audio_setting": {
-            "sample_rate": 32000,
-            "bitrate": 128000,
-            "format": "mp3",
-            "channel": 1,
-        },
-        "language_boost": "Chinese",
-        "subtitle_enable": False,
-        "output_format": "hex",
-        "aigc_watermark": False,
-    }
-
-    for attempt in range(3):
-        try:
-            async with httpx.AsyncClient(timeout=60) as client:
-                resp = await client.post(
-                    "https://api.minimax.cn/v1/t2a_v2",
-                    headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-                    json=payload,
-                )
-        except httpx.HTTPError as exc:
-            log.warning("MiniMax TTS 连接失败: seq=%s attempt=%d error=%s", seq, attempt + 1, exc)
-            await asyncio.sleep(0.5 * (attempt + 1))
-            continue
-
-        if resp.status_code == 200:
-            try:
-                result = resp.json()
-                base_resp = result.get("base_resp") or {}
-                audio_hex = (result.get("data") or {}).get("audio")
-                if base_resp.get("status_code") in (None, 0) and audio_hex:
-                    audio = bytes.fromhex(audio_hex)
-                    if audio:
-                        return audio
-                log.warning(
-                    "MiniMax TTS 错误: status=%s msg=%s seq=%s",
-                    base_resp.get("status_code"),
-                    base_resp.get("status_msg") or "empty audio",
-                    seq,
-                )
-            except (ValueError, TypeError, AttributeError) as exc:
-                log.warning("MiniMax TTS 返回解析失败: seq=%s error=%s", seq, exc)
-        else:
-            log.warning("MiniMax TTS HTTP 错误: status=%d seq=%s attempt=%d", resp.status_code, seq, attempt + 1)
-
-        if resp.status_code < 500 and resp.status_code != 429:
-            break
-        await asyncio.sleep(0.5 * (attempt + 1))
-    return None
+    provider = _tts_registry().tts(MINIMAX_VOICE_PREFIX + voice_id)
+    try:
+        audio = await provider.synthesize(
+            TtsRequest(text=text, voice=voice_id, model=model)
+        )
+    except ProviderCancelledError:
+        raise
+    except ProviderError as exc:
+        log.warning("MiniMax TTS 错误: %s seq=%s", exc, seq)
+        return None
+    return audio.data
 
 
 async def _request_edge_tts_audio(text: str, voice: str) -> bytes:
     """Return MP3 bytes to the existing cache/queue pipeline; never use a paid fallback."""
-    import edge_tts
-
-    if not re.fullmatch(r"[a-z]{2}-[A-Za-z0-9-]+Neural", voice):
-        raise ValueError("Edge 音色名称无效")
-    audio = bytearray()
-    async with asyncio.timeout(45):
-        communicate = edge_tts.Communicate(text=text, voice=voice, connect_timeout=10, receive_timeout=30)
-        async for chunk in communicate.stream():
-            if chunk["type"] == "audio":
-                audio.extend(chunk["data"])
-    if not audio:
-        raise RuntimeError("Edge 未返回音频，请稍后重试")
-    return bytes(audio)
+    provider = _tts_registry().tts("edge:" + voice)
+    audio = await provider.synthesize(TtsRequest(text=text, voice=voice))
+    return audio.data
 
 
 async def synthesize_text_to_mp3(

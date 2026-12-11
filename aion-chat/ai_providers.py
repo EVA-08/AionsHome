@@ -4,7 +4,7 @@ AI 模型调用：硅基流动 / Gemini 流式 + 多模态消息构建
 
 import json, base64, mimetypes, asyncio, shutil, subprocess, os, re, time, uuid
 from functools import lru_cache
-from contextlib import aclosing, nullcontext
+from contextlib import aclosing
 from pathlib import Path
 from threading import Lock
 
@@ -623,8 +623,12 @@ def _runtime_registry():
             transports={
                 # The compatibility factory keeps monkeypatched CLI streams
                 # observable while still delegating the turn to the adapter.
-                "cli": {"codex_cli": _codex_cli_event_stream},
+                "cli": {
+                    "codex_cli": _codex_cli_event_stream,
+                    "codex_sentinel": _codex_cli_event_stream,
+                },
                 "codex": _codex_adapter_options(),
+                "codex_sentinel": _codex_sentinel_adapter_options(),
                 "acp": _acp_adapter_options(),
             },
         )
@@ -1436,6 +1440,31 @@ async def _codex_cli_event_stream(request):
         ) from error
 
 
+def _sentinel_prompt(messages) -> str:
+    """The sentinel prompt is passed through verbatim (no [User] wrapper)."""
+    items = list(messages)
+    return str(items[0].get("content") or "") if items else ""
+
+
+def _codex_sentinel_adapter_options():
+    """Options for the tool-free, background-friendly Luna sentinel adapter."""
+    return {
+        "script_provider": lambda: _CODEX_SCRIPT,
+        "command_builder": lambda node, script, workspace, model, image_paths: (
+            _build_codex_sentinel_command(node, script)
+        ),
+        "environment_builder": lambda: _build_codex_chat_environment(),
+        "prompt_builder": _sentinel_prompt,
+        "developer_splitter": lambda messages: ("", list(messages)),
+        "record_prompt": lambda prompt, images=(), **_kwargs: record_cli_prompt(
+            prompt, developer=_CODEX_SENTINEL_INSTRUCTIONS, images=images,
+        ),
+        "reasoning_summary_provider": lambda: "none",
+        "semaphore_factory": _codex_semaphore,
+        "temp_workspace": True,
+    }
+
+
 def _codex_adapter_options():
     return {
         "script_provider": lambda: _CODEX_SCRIPT,
@@ -1858,47 +1887,21 @@ async def call_codex_sentinel(
     timeout: int = 60,
     use_chat_slot: bool = True,
 ) -> str:
-    """Run one isolated Luna sentinel turn through the local Codex login."""
-    if not _CODEX_SCRIPT:
-        raise RuntimeError("未找到 Codex CLI，无法使用 GPT-6 Luna 哨兵线路")
+    """Compatibility delegate: run one Luna sentinel turn via the Registry."""
+    from memory import _sentinel_call
 
-    node = shutil.which("node") or "node"
-    command = _build_codex_sentinel_command(node, _CODEX_SCRIPT)
-    env = _build_codex_chat_environment()
-
-    async def _run(workspace: str, image_paths: list[str]) -> str:
-        chunks: list[str] = []
-        # The post-sentinel has its own serial worker and must not reserve a
-        # foreground chat slot. Existing callers retain their original limit.
-        async with (_codex_semaphore() if use_chat_slot else nullcontext()):
-            await record_cli_prompt(prompt, developer=_CODEX_SENTINEL_INSTRUCTIONS, images=image_paths)
-            async for event in stream_codex_app_server(
-                command,
-                env=env,
-                cwd=workspace,
-                model=model,
-                prompt=prompt,
-                image_paths=image_paths,
-                reasoning_summary="none",
-            ):
-                if event.kind == "text_delta" and event.text:
-                    chunks.append(event.text)
-        return "".join(chunks).strip()
-
-    with tempfile.TemporaryDirectory(prefix="aionshome-sentinel-") as temp_dir:
-        image_paths: list[str] = []
-        if image_b64:
-            suffix = mimetypes.guess_extension(mime_type) or ".jpg"
-            image_path = Path(temp_dir) / f"sentinel_input{suffix}"
-            image_path.write_bytes(base64.b64decode(image_b64))
-            image_paths.append(str(image_path))
-        try:
-            return await asyncio.wait_for(
-                _run(temp_dir, image_paths),
-                timeout=max(1, int(timeout)),
-            )
-        except TimeoutError as error:
-            raise RuntimeError(f"GPT-6 Luna 哨兵调用超过 {timeout} 秒") from error
+    scfg = {"provider": "codex", "model": model, "use_chat_slot": use_chat_slot}
+    if image_b64:
+        return await _sentinel_call(
+            scfg,
+            prompt,
+            img_b64=image_b64,
+            mime_type=mime_type,
+            timeout=max(1, int(timeout)),
+        )
+    return await _sentinel_call(
+        scfg, prompt, timeout=max(1, int(timeout))
+    )
 
 
 # ── 非流式调用（收集流式输出） ────────────────────
