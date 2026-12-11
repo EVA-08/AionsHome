@@ -369,9 +369,6 @@ def _extract_mi_band_commands(text: str) -> tuple[str, list[str]]:
 
 
 def _chat_stream_event(model_key: str, full_text: str, chunk: str) -> dict[str, str]:
-    provider = (MODELS.get(model_key) or {}).get("provider", "")
-    if provider == "antigravity_cli":
-        return {"type": "replace", "content": _visible_ai_text(full_text)}
     return {"type": "chunk", "content": chunk}
 
 

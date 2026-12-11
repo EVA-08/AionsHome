@@ -537,6 +537,20 @@ class ChatProviderStreamEventTests(unittest.TestCase):
 
         self.assertEqual(event, {"type": "chunk", "content": "visible text"})
 
+    def test_antigravity_acp_uses_plain_chunk_event_from_model_provider(self):
+        with patch.dict(
+            chat_routes.MODELS,
+            {"unit-agy": {"provider": "antigravity_acp"}},
+            clear=False,
+        ):
+            event = chat_routes._chat_stream_event(
+                "unit-agy",
+                "visible text",
+                "visible text",
+            )
+
+        self.assertEqual(event, {"type": "chunk", "content": "visible text"})
+
     def test_raw_relay_json_error_is_classified_as_error_text(self):
         self.assertTrue(
             chat_routes._is_ai_error_text(

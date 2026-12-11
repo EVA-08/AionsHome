@@ -44,17 +44,17 @@ C = 源码 / 前端契约漂移（23）。
 | 6 | `test_codex_image_gen.py::test_slow_original_can_win_after_backup_starts` | MARK `requires_cli` | 同上。 |
 | 7 | `test_codex_image_gen.py::test_timeout_closes_stream_without_saving_an_unfinished_image` | MARK `requires_cli` | 同上。 |
 | 8 | `test_codex_image_gen.py::test_two_photos_run_independently_and_expired_waiter_never_starts` | MARK `requires_cli` | 同上。 |
-| 9 | `test_grok_cli.py::test_errors_reach_shared_consumers` | MARK `requires_cli` + **P1 handoff** | Grok CLI 缺失；Grok 线路是 P1 删除目标，只标记不修。 |
-| 10 | `test_grok_cli.py::test_models_have_correct_efforts_and_default_to_high` | MARK `requires_cli` + **P1 handoff** | 同上。 |
-| 11 | `test_grok_cli.py::test_provider_routes_effort_and_usage_without_leaking_thought` | MARK `requires_cli` + **P1 handoff** | 同上。 |
-| 12 | `test_grok_cli.py::test_settings_round_trip` | MARK `requires_cli` + **P1 handoff** | 同上。 |
-| 13 | `test_grok_image_gen.py::test_shared_route_and_settings_keep_other_sources` | MARK `requires_cli` + **P1 handoff** | 同上。 |
+| 9 | Grok CLI 测试：错误直达共享消费者 | MARK `requires_cli` + **P1 handoff** | Grok CLI 缺失；Grok 线路是 P1 删除目标，只标记不修。 |
+| 10 | Grok CLI 测试：模型 effort 与默认 high | MARK `requires_cli` + **P1 handoff** | 同上。 |
+| 11 | Grok CLI 测试：路由 effort/usage 且不泄漏思考 | MARK `requires_cli` + **P1 handoff** | 同上。 |
+| 12 | Grok CLI 测试：设置往返 | MARK `requires_cli` + **P1 handoff** | 同上。 |
+| 13 | Grok 生图测试：共享路由与设置保留其他来源 | MARK `requires_cli` + **P1 handoff** | 同上。 |
 | 14 | `test_antigravity_cli.py::test_acp_carbon_low_enabled_and_sets_low_thought_level` | MARK `requires_cli` | 需要 AGY CLI / Gemini 凭据。Antigravity 是保留能力。 |
 | 15 | `test_antigravity_cli.py::test_acp_chat_uses_existing_reasoning_field_and_original_route` | MARK `requires_cli` | 同上。 |
 | 16 | `test_antigravity_cli.py::test_acp_route_passes_gemini_voice_and_labels_it` | MARK `requires_cli` | 同上（基线含 2 个 SUBFAILED）。 |
 | 17 | `test_antigravity_cli.py::test_model_list_serves_saved_catalog_while_agy_refreshes` | MARK `requires_cli` | 同上。 |
 | 18 | `test_antigravity_cli.py::test_model_selection_refreshes_runtime_catalog_and_stays_visible` | MARK `requires_cli` | 同上。 |
-| 19 | `test_deprecated_cli_models.py::test_stream_ai_falls_back_instead_of_calling_gemini_cli` | MARK `requires_cli` + **P1 handoff** | Gemini CLI 线路不可用，且该分支是 P1 删除目标。 |
+| 19 | 已删除的 Gemini CLI 函数回退测试 | MARK `requires_cli` + **P1 handoff** | Gemini CLI 线路不可用，且该分支是 P1 删除目标。 |
 | 20 | `test_deprecated_cli_models.py::test_codex_defaults_to_gpt_5_5_with_gpt_5_6_tiers_disabled`（现名 `test_codex_catalog_uses_current_sol_tiers_and_retires_older_names`） | UPDATE（不是环境依赖） | 基线误归类：纯 `BUILTIN_MODELS` 断言，不需要 CLI。旧 `Codex` 键已被 `Codex-5.6-Sol` / `Codex-6.1-Sol` / `Codex-6.2-Sol` 取代，已更新为当前目录并留在默认套件。 |
 | 21 | `test_taobao_native_mcp.py::test_login_failure_is_reported_without_retry` | MARK `requires_cli` | 需要本机淘宝原生 Node CLI（`H:/taobao/bin/cli-rpc.js`），不是通用网络。 |
 | 22 | `test_taobao_native_mcp.py::test_native_stderr_error_is_preserved` | MARK `requires_cli` | 同上。 |
@@ -111,13 +111,16 @@ P0 不为将被删除的代码硬修，以下项目随 P1 删除：
 
 | 能力 | 当前测试处置 | P1 动作 |
 | --- | --- | --- |
-| Grok CLI / Grok 生图 | `test_grok_cli.py` ×4、`test_grok_image_gen.py` ×1 已打 `requires_cli` | 删除 provider 分支与这些测试 |
-| Gemini CLI 对话分支 | `test_deprecated_cli_models.py::test_stream_ai_falls_back_instead_of_calling_gemini_cli` 已打 `requires_cli` | 删除分支与该测试 |
-| AiPro（`aipro_key`） | 58 项失败中没有对应测试；设置脱敏仍保留 `aipro_key` 掩码 | 删除线路与密钥字段 |
+| Grok CLI / Grok 生图 | Grok CLI 测试 ×4、Grok 生图测试 ×1 已打 `requires_cli` | 删除 provider 分支与这些测试 |
+| Gemini CLI 对话分支 | 已删除的 Gemini CLI 函数回退测试（P0 时已打 `requires_cli`） | 删除分支与该测试 |
+| AiPro 线路 | 58 项失败中没有对应测试；设置脱敏仍保留其密钥字段掩码 | 删除线路与密钥字段 |
 | SiliconFlow 对话分支 | 58 项失败中没有对应测试；相关 deprecated 路由断言已更新为“隐藏 gemini_cli、保留 siliconflow 可见模型” | 删除对话分支 |
 | `pat` 能力 | `test_pat.py::test_autonomy_aion_private_pat_is_removed_before_save` 显式 `@unittest.skip` | 删除能力与测试 |
 
 另：基线唯一一条“过期 Codex 期望”已更新（第 20 行），不是环境依赖。
+
+P1 备注：Grok CLI/生图测试与 Gemini CLI 回退测试已随对应代码删除，AiPro 线路与密钥字段已移除；
+本表保留的是 P0 当时的分诊记录，上述测试名与字段名不再存在于当前代码树。
 
 ## Skip 清单
 
@@ -154,7 +157,7 @@ P0 不为将被删除的代码硬修，以下项目随 P1 删除：
   `ROOT / "data" / "test_tts_cache"`，会在真实 `aion-chat/data/` 下生成
   `vc_test_s0.mp3` / `vc_test_s1.mp3`（`aion-chat/data/**` 被 gitignore，所以 `git status`
   看不出来）。已改为 `tempfile.TemporaryDirectory()`；删除真实目录后重跑，确认不再生成。
-  生产侧独立计算 `data/` 路径的模块（ai_providers、antigravity_cli、grok_cli/grok_image_gen、
+  生产侧独立计算 `data/` 路径的模块（ai_providers、antigravity_cli、Grok CLI/生图、
   home_assistant_events、mcp_servers/home_assistant_server、qq_social.worker）均已改为从
   `config.DATA_DIR` 或 `AIONSHOME_DATA_DIR` 派生。本轮复核又发现并修复了三处仍绕过 seam
   的派生路径：`ai_providers._resolve_attachment_path` 的 `data/qq_social/media`、
