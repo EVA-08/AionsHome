@@ -55,6 +55,16 @@ python -m pytest -m smoke
 测试）会被视为失败。只有调用 `check` 时额外传入了 pytest 过滤参数（例如 `-k`）导致
 smoke 被筛掉，脚本才接受退出码 5。
 
+## 可选的 Node 设置页测试
+
+`test_settings_secrets_ui.js` 是设置页密钥脱敏的 Node VM 夹具（ticket #21）。它属于可选、
+手动运行的检查，**不进入** Python 默认套件或 smoke 门禁，也不需要为了门禁安装 Node。
+在 `aion-chat` 目录运行：
+
+```bash
+node test_settings_secrets_ui.js
+```
+
 ## marker 含义
 
 | marker | 含义 | 是否进默认套件 |

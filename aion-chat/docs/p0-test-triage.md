@@ -145,7 +145,9 @@ P0 不为将被删除的代码硬修，以下项目随 P1 删除：
   `schedule.with_band_vibration_attachment`，不再依赖其他测试的建表副作用。
   修复后逆序重跑 **0 failed**。
 - **数据隔离**：`aion-chat/conftest.py` 在导入项目模块前把 `AIONSHOME_DATA_DIR` 指向带
-  `aionshome-tests-` 前缀的会话临时目录；`isolated_data_dir` 再把所有派生路径逐测试重绑。
+  `aionshome-tests-` 前缀的会话临时目录；`isolated_data_dir` 再把 config 常量以及已导入
+  模块中的派生路径（例如 `activity.ACTIVITY_LOGS_DIR`、`book.BOOKS_DIR`、
+  `mcp_client.MCP_SERVERS_PATH`、`home_assistant_events.EVENT_LOG_PATH`）逐测试重绑到新根。
   在逆序全量运行前后对 `aion-chat/data/` 下所有文件做 SHA-256 快照，哈希完全一致；
   `git status --porcelain` 在运行前后一致。
 - **数据隔离缺陷修复**：T9 审计发现 `test_voice_call_overlay.py` 把 `cache_dir` 硬编码为
@@ -153,8 +155,15 @@ P0 不为将被删除的代码硬修，以下项目随 P1 删除：
   `vc_test_s0.mp3` / `vc_test_s1.mp3`（`aion-chat/data/**` 被 gitignore，所以 `git status`
   看不出来）。已改为 `tempfile.TemporaryDirectory()`；删除真实目录后重跑，确认不再生成。
   生产侧独立计算 `data/` 路径的模块（ai_providers、antigravity_cli、grok_cli/grok_image_gen、
-  home_assistant_events、mcp_servers/home_assistant_server）均已改为从 `config.DATA_DIR`
-  或 `AIONSHOME_DATA_DIR` 派生，无其他真实写入。
+  home_assistant_events、mcp_servers/home_assistant_server、qq_social.worker）均已改为从
+  `config.DATA_DIR` 或 `AIONSHOME_DATA_DIR` 派生。本轮复核又发现并修复了三处仍绕过 seam
+  的派生路径：`ai_providers._resolve_attachment_path` 的 `data/qq_social/media`、
+  `qq_social.media.DIRECTORY`、`qq_social_process.DIRECTORY`；现在它们都随 `config.DATA_DIR`
+  重定向，默认套件不会再把 QQ 媒体/暂停标记写进真实 `aion-chat/data/`。
+  唯一有意保留的 `__file__` 相对路径是 `intimacy_skill._POOL_PATH`
+  （`data/intimacy_play_pool.json`）：它读取随代码提交的种子数据，不是运行时写入，
+  固定指向仓库内的种子文件才是正确行为；它不属于 `AIONSHOME_DATA_DIR` seam。
+  除上述已修复的三处与本条有意例外外，本轮没有发现其他写入真实 `aion-chat/data/` 的默认套件路径。
 
 ## 复现命令
 
