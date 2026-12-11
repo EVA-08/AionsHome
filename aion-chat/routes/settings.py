@@ -24,10 +24,7 @@ import antigravity_cli
 import integration_registry
 from config import ANTIGRAVITY_MODELS, replace_antigravity_models
 from asr import ASR_FIELDS, normalize_asr_settings
-from image_gen import (
-    normalize_image_gen_presets,
-    validate_image_gen_base_url,
-)
+from image_gen import normalize_image_gen_presets
 from settings_serialization import serialize_settings_response
 
 router = APIRouter()
@@ -106,9 +103,6 @@ class SettingsUpdate(BaseModel):
     embedding_model: Optional[str] = None
     image_gen_provider: Optional[Literal['existing', 'codex', 'flowai', 'gemini']] = None
     flowai_image_model: Optional[Annotated[str, AfterValidator(validate_flowai_model)]] = None
-    image_gen_base_url: Optional[str] = None
-    image_gen_api_key: Optional[str] = None
-    image_gen_model: Optional[str] = None
     image_gen_api_presets: Optional[list[Dict[str, Any]]] = None
     image_gen_active_preset_id: Optional[str] = None
     luckin_mcp_enabled: Optional[bool] = None
@@ -193,11 +187,7 @@ def _hydrate_secret_items(submitted: Any, stored: Any) -> Any:
 
 
 def _stored_image_presets() -> list[dict]:
-    """Presets from the store, with nested keys hydrated from the secret store.
-
-    A legacy image base URL/key/model (kept until T5) still synthesises the
-    implicit ``default`` preset, matching the pre-P2 settings page.
-    """
+    """Presets from the store, with nested keys hydrated from the secret store."""
     snapshot = config.config_snapshot()
     presets: list[dict] = []
     for item in snapshot.get("models", {}).get("image_presets") or []:
@@ -206,26 +196,7 @@ def _stored_image_presets() -> list[dict]:
             f"image_gen_api_presets.{clone.get('id', '')}.api_key"
         )
         presets.append(clone)
-    if presets:
-        return presets
-
-    flat = config.config_snapshot_flat()
-    base_url = str(flat.get("image_gen_base_url") or "").strip()
-    api_key = config.get_secret("image_gen_api_key").strip()
-    model = str(flat.get("image_gen_model") or "").strip()
-    if base_url and api_key and model:
-        try:
-            base_url = validate_image_gen_base_url(base_url)
-        except ValueError:
-            return []
-        return [{
-            "id": "default",
-            "name": model,
-            "base_url": base_url,
-            "api_key": api_key,
-            "model": model,
-        }]
-    return []
+    return presets
 
 
 def _stored_active_preset(presets: list[dict]) -> Optional[dict]:
@@ -259,18 +230,6 @@ def _preset_response() -> dict:
         "image_gen_api_presets": presets,
         "image_gen_active_preset_id": active_image_preset["id"] if active_image_preset else "",
     })
-
-
-def _sync_legacy_image_fields(preset: Optional[Dict[str, Any]], updates: Dict[str, Any]) -> None:
-    if preset:
-        updates["image_gen_base_url"] = preset["base_url"]
-        updates["image_gen_api_key"] = preset["api_key"]
-        updates["image_gen_model"] = preset["model"]
-    else:
-        updates["image_gen_base_url"] = ""
-        updates["image_gen_api_key"] = ""
-        updates["image_gen_model"] = ""
-
 
 
 @router.get("/api/settings")
@@ -312,9 +271,6 @@ async def get_settings():
         "embedding_model": cfg("embedding_model", ""),
         "image_gen_provider": cfg("image_gen_provider", "existing"),
         "flowai_image_model": cfg("flowai_image_model", "gpt_image2_5_flare"),
-        "image_gen_base_url": active_image_preset["base_url"] if active_image_preset else cfg("image_gen_base_url", ""),
-        "image_gen_api_key": active_image_preset["api_key"] if active_image_preset else secret("image_gen_api_key"),
-        "image_gen_model": active_image_preset["model"] if active_image_preset else cfg("image_gen_model", ""),
         "image_gen_api_presets": image_presets,
         "image_gen_active_preset_id": active_image_preset["id"] if active_image_preset else "",
         "luckin_mcp_enabled": cfg("luckin_mcp_enabled", False),
@@ -379,10 +335,9 @@ async def update_settings(body: SettingsUpdate):
         except (ValueError, httpx.InvalidURL) as error:
             raise HTTPException(status_code=400, detail=str(error))
 
-    # ── Image presets / legacy image fields ─────────────────────────────
-    image_fields = ("image_gen_base_url", "image_gen_api_key", "image_gen_model")
+    # ── Image presets ──────────────────────────────────────────────────
     stored_presets = _stored_image_presets()
-    image_config: Dict[str, str] = {}
+    stored_preset_ids = {str(p["id"]) for p in stored_presets}
     pending_presets: Optional[list[Dict[str, Any]]] = None
     pending_active_preset: Optional[Dict[str, Any]] = None
     pending_active_id: Optional[str] = None
@@ -393,9 +348,21 @@ async def update_settings(body: SettingsUpdate):
             body.image_gen_api_presets, stored_presets
         )
         try:
-            pending_presets = normalize_image_gen_presets(submitted_presets, strict=True)
+            # Missing keys are hydrated from the secret store by id above, so
+            # structural validation can allow an explicit empty key (clear)
+            # and the new-entry rule below decides what is acceptable.
+            pending_presets = normalize_image_gen_presets(
+                submitted_presets, strict=True, require_key=False
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        for item in pending_presets:
+            if item["id"] not in stored_preset_ids and not str(
+                item.get("api_key") or ""
+            ).strip():
+                raise HTTPException(
+                    status_code=400, detail="自定义生图线路需要填写 API Key"
+                )
         if not pending_presets:
             pending_active_id = ""
             pending_active_preset = None
@@ -426,23 +393,6 @@ async def update_settings(body: SettingsUpdate):
         else:
             raise HTTPException(status_code=400, detail="所选自定义生图线路不存在")
         has_preset_update = True
-    elif any(_submitted(body, key) for key in image_fields):
-        image_config = {
-            key: (
-                getattr(body, key) if _submitted(body, key)
-                else current_secret(key) if key == "image_gen_api_key"
-                else current(key) or ""
-            ).strip()
-            for key in image_fields
-        }
-        if any(image_config.values()) and not all(image_config.values()):
-            raise HTTPException(status_code=400, detail="请完整填写生图 API 地址、Key 和模型名，或全部清空以使用 Gemini")
-        base_url = image_config["image_gen_base_url"]
-        if base_url:
-            try:
-                validate_image_gen_base_url(base_url)
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     # ── Voice models and ids ────────────────────────────────────────────
     if _submitted(body, "elevenlabs_tts_model") and body.elevenlabs_tts_model not in elevenlabs_tts.MODELS:
@@ -470,36 +420,6 @@ async def update_settings(body: SettingsUpdate):
     if has_preset_update:
         updates["image_gen_api_presets"] = pending_presets or []
         updates["image_gen_active_preset_id"] = pending_active_id or ""
-        _sync_legacy_image_fields(pending_active_preset, updates)
-    elif image_config:
-        updates.update(image_config)
-        if all(image_config.values()):
-            active = pending_active_preset or _stored_active_preset(stored_presets)
-            if active:
-                for item in stored_presets:
-                    if item["id"] == active["id"]:
-                        item.update({
-                            "base_url": image_config["image_gen_base_url"],
-                            "api_key": image_config["image_gen_api_key"],
-                            "model": image_config["image_gen_model"],
-                        })
-                        break
-                updates["image_gen_active_preset_id"] = active["id"]
-            else:
-                stored_presets.append({
-                    "id": "default",
-                    "name": image_config["image_gen_model"],
-                    "base_url": image_config["image_gen_base_url"],
-                    "api_key": image_config["image_gen_api_key"],
-                    "model": image_config["image_gen_model"],
-                })
-                updates["image_gen_active_preset_id"] = "default"
-            updates["image_gen_api_presets"] = stored_presets
-        else:
-            active = _stored_active_preset(stored_presets)
-            remaining = [p for p in stored_presets if not active or p["id"] != active["id"]]
-            updates["image_gen_api_presets"] = remaining
-            updates["image_gen_active_preset_id"] = remaining[0]["id"] if remaining else ""
 
     if _submitted(body, "image_gen_provider"):
         updates["image_gen_provider"] = body.image_gen_provider
@@ -559,7 +479,9 @@ async def update_settings(body: SettingsUpdate):
                 continue
             if not str(item.get("api_key") or "").strip():
                 raise HTTPException(status_code=400, detail="自定义线路需要填写 API Key")
-        updates["custom_model_routes"] = normalize_custom_model_routes(submitted_routes)
+        updates["custom_model_routes"] = normalize_custom_model_routes(
+            submitted_routes, hydrate_keys=False
+        )
         routes_changed = True
 
     netease_changed = False
@@ -573,13 +495,6 @@ async def update_settings(body: SettingsUpdate):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except config.ConfigLockTimeout as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-
-    # Keep the module-level compatibility view in sync (tests and expand-phase
-    # readers may hold their own reference).
-    for key, value in updates.items():
-        SETTINGS[key] = value
-    for name in clear_secrets:
-        SETTINGS.pop(name, None)
 
     if routes_changed:
         refresh_custom_models()
@@ -630,8 +545,7 @@ class ImageGenToggle(BaseModel):
 
 @router.put("/api/settings/image-gen")
 async def update_image_gen_setting(body: ImageGenToggle):
-    SETTINGS["image_gen_enabled"] = body.enabled
-    save_settings(SETTINGS)
+    config.apply_settings({"image_gen_enabled": body.enabled})
     return {"ok": True, "image_gen_enabled": body.enabled}
 
 # ── CLI 工具调用开关（Gemini CLI / Antigravity CLI） ─────────────────
@@ -645,8 +559,7 @@ class SongGenToggle(BaseModel):
 
 @router.put("/api/settings/song-gen")
 async def update_song_gen_setting(body: SongGenToggle):
-    SETTINGS["song_gen_enabled"] = body.enabled
-    save_settings(SETTINGS)
+    config.apply_settings({"song_gen_enabled": body.enabled})
     return {"ok": True, "song_gen_enabled": body.enabled}
 
 # ── 微信桥接设置 ─────────────────────────────────
@@ -998,7 +911,7 @@ async def tts_voice_list():
         voice_id for sender in ("aion", "connor")
         if (voice_id := str(SETTINGS.get(f"elevenlabs_{sender}_voice_id") or "").strip())
     ))
-    if SETTINGS.get("elevenlabs_tts_key") and selected_eleven_ids:
+    if get_key("elevenlabs") and selected_eleven_ids:
         catalog = {}
         try:
             catalog = {v["uri"]: v for v in await elevenlabs_tts.list_voices()}
@@ -1071,7 +984,9 @@ async def set_edge_voice_favorite(body: EdgeVoiceFavorite):
         favorites.add(body.voice)
     else:
         favorites.discard(body.voice)
-    updated = {**SETTINGS, "edge_tts_favorites": [v["uri"] for v in EDGE_VOICES if v["uri"] in favorites]}
-    save_settings(updated)
-    SETTINGS["edge_tts_favorites"] = updated["edge_tts_favorites"]
+    config.apply_settings({
+        "edge_tts_favorites": [
+            v["uri"] for v in EDGE_VOICES if v["uri"] in favorites
+        ]
+    })
     return await edge_voice_catalog()

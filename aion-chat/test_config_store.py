@@ -43,6 +43,81 @@ def test_empty_root_uses_code_defaults(tmp_path):
     assert not (tmp_path / "secrets.json").exists()
 
 
+def test_legacy_image_fields_are_dropped_from_stored_files(tmp_path):
+    """Stored legacy image fields are retired on load, not validated or kept."""
+    import config_store
+
+    _write_json(
+        tmp_path / "config.json",
+        {
+            "schema_version": 1,
+            "models": {
+                "image_base_url": "https://legacy.invalid/v1",
+                "image_model": "legacy-model",
+                "image_active_preset_id": "p1",
+                "image_presets": [
+                    {
+                        "id": "p1",
+                        "name": "P1",
+                        "base_url": "https://img.invalid/v1",
+                        "model": "img-model",
+                    }
+                ],
+            },
+        },
+    )
+    _write_json(
+        tmp_path / "secrets.json",
+        {
+            "schema_version": 1,
+            "secrets": {
+                "gemini_key": "GEMINI-SECRET-0123456789",
+                "image_gen_api_key": "LEGACY-IMAGE-SECRET-0123456789",
+                "image_gen_api_presets.p1.api_key": "PRESET-SECRET-0123456789",
+            },
+        },
+    )
+
+    state = config_store.load_state(tmp_path, environ={})
+
+    assert "image_base_url" not in state.config["models"]
+    assert "image_model" not in state.config["models"]
+    assert state.get_secret("image_gen_api_key", environ={}) == ""
+    assert (
+        state.get_secret("image_gen_api_presets.p1.api_key", environ={})
+        == "PRESET-SECRET-0123456789"
+    )
+
+    # The next write persists the cleaned shape.
+    config_store.update_config(tmp_path, {"temperature": 0.4}, environ={})
+    config_raw = _read_json(tmp_path / "config.json")
+    secrets_raw = _read_json(tmp_path / "secrets.json")
+    assert "image_base_url" not in config_raw["models"]
+    assert "image_model" not in config_raw["models"]
+    assert "image_gen_api_key" not in secrets_raw["secrets"]
+
+
+def test_write_from_flat_never_persists_legacy_image_fields(tmp_path):
+    import config_store
+
+    config_store.write_from_flat(
+        tmp_path,
+        {
+            "image_gen_base_url": "https://legacy.invalid/v1",
+            "image_gen_api_key": "LEGACY-IMAGE-SECRET-0123456789",
+            "image_gen_model": "legacy-model",
+        },
+        environ={},
+    )
+
+    config_raw = _read_json(tmp_path / "config.json")
+    secrets_raw = _read_json(tmp_path / "secrets.json")
+    serialized = json.dumps({"config": config_raw, "secrets": secrets_raw})
+    assert "image_gen_base_url" not in serialized
+    assert "image_gen_api_key" not in serialized
+    assert "image_gen_model" not in serialized
+
+
 def test_write_from_flat_splits_config_and_secrets(tmp_path):
     import config_store
 
@@ -470,11 +545,8 @@ def test_every_app_flat_setting_is_mapped():
         "idle_autonomy_last_actor",
         "idle_autonomy_next_delay_minutes",
         "image_gen_active_preset_id",
-        "image_gen_api_key",
         "image_gen_api_presets",
-        "image_gen_base_url",
         "image_gen_enabled",
-        "image_gen_model",
         "image_gen_provider",
         "kitchen_enabled",
         "luckin_default_latitude",

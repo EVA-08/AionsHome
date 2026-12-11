@@ -114,6 +114,44 @@ def test_get_key_and_model_helpers_read_secrets_from_the_store(isolated_data_dir
     assert config.get_embedding_config()["api_key"] == "EMBED-API-KEY-0123456789"
 
 
+def test_custom_model_routes_hydrate_keys_only_from_the_secret_store(
+    isolated_data_dir,
+):
+    import config
+
+    route = {
+        "id": "route1",
+        "name": "Route",
+        "base_url": "https://route.invalid/v1",
+        "api_key": "ROUTE-SECRET-0123456789",
+        "models": [{"key": "Unit Route Model", "model": "unit-route-model"}],
+    }
+    config.save_settings({"custom_model_routes": [route]})
+    config.SETTINGS.clear()
+    config.SETTINGS.update(config.load_settings())
+
+    # Runtime normalization ignores an inline snapshot key and resolves the
+    # stored secret by stable route id instead.
+    forged = {**route, "api_key": "FORGED-SNAPSHOT-KEY"}
+    normalized = config.normalize_custom_model_routes([forged])
+    assert normalized[0]["api_key"] == "ROUTE-SECRET-0123456789"
+
+    # The settings write path keeps the submitted key (already validated).
+    submitted = config.normalize_custom_model_routes(
+        [forged], hydrate_keys=False
+    )
+    assert submitted[0]["api_key"] == "FORGED-SNAPSHOT-KEY"
+
+    # refresh_custom_models exposes the secret-sourced key on the runtime model.
+    snapshot_route = dict(config.SETTINGS["custom_model_routes"][0])
+    snapshot_route.pop("api_key", None)
+    config.SETTINGS["custom_model_routes"] = [snapshot_route]
+    config.refresh_custom_models()
+    runtime = config.MODELS["Unit Route Model"]
+    assert runtime["api_key"] == "ROUTE-SECRET-0123456789"
+    assert runtime["route_id"] == "route1"
+
+
 def test_get_secret_honours_the_env_allowlist_without_writing_it_back(
     isolated_data_dir, monkeypatch
 ):
