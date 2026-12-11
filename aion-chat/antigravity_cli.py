@@ -1,7 +1,6 @@
-"""Official agy subprocess transport and a minimal companion profile."""
+"""Shared helpers for the official agy CLI: permissions, profile, binary, catalog."""
 
 import asyncio
-import io
 import json
 import logging
 import os
@@ -10,11 +9,9 @@ import shutil
 import shlex
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 
-from antigravity_image_hook import is_allowed_attachment_read
 from config import DATA_DIR
 
 
@@ -42,7 +39,6 @@ _IDENTITY_CORE_RE = re.compile(
     r'(?:^|\n)\[核心身份\]\s*\n(?P<body>.*?)(?=\n\[[^\]\n]{1,32}\]\s*(?:\n|$)|\Z)',
     re.DOTALL,
 )
-_requests = asyncio.Semaphore(1)
 _catalog_lock = asyncio.Lock()
 CATALOG_TTL = 6 * 3600
 _catalog = []
@@ -52,14 +48,6 @@ _ANSI = re.compile(r'\x1b\[[0-?]*[ -/]*[@-~]')
 
 class AntigravityError(RuntimeError):
     pass
-
-
-class _LoginPrompt(Exception):
-    pass
-
-
-# Print mode shows this after a token refresh network error, then opens browser sign-in.
-_LOGIN_PROMPT = b'Waiting for authentication'
 
 
 def require_chat_permissions(settings_path=CLI_SETTINGS):
@@ -234,15 +222,6 @@ def prepare_chat_workspace(workspace=CHAT_WORKSPACE, *, vision=False, system_ide
     return workspace
 
 
-def build_chat_command(binary, model, timeout='10m', *, agent=AGENT_NAME):
-    command = [binary, '--agent', agent,
-               '--input-format', 'stream-json', '--output-format', 'stream-json',
-               '--disable-slash-commands', '--print-timeout', timeout]
-    if model:
-        command += ['--model', model]
-    return command
-
-
 def _timeout_seconds(value):
     match = re.fullmatch(r'(\d+)(ms|s|m|h)?', value)
     if not match:
@@ -351,210 +330,8 @@ async def discover_models(force=False):
                 await process.wait()
 
 
-async def _read_stderr(reader, on_login_prompt=None):
+async def _read_stderr(reader):
     tail = b''
     while chunk := await reader.read(4096):
         tail = (tail + chunk)[-4096:]
-        if on_login_prompt and _LOGIN_PROMPT in tail:
-            on_login_prompt()
-            on_login_prompt = None
     return tail.decode('utf-8', errors='replace').strip()
-
-
-def _stage_image(source, target):
-    """Decode attachments before sending; salvage JPEGs missing their end marker."""
-    from PIL import Image
-
-    data = source.read_bytes()
-    try:
-        with Image.open(io.BytesIO(data)) as image:
-            if image.format == 'JPEG' and not data.endswith(b'\xff\xd9'):
-                # Some decoders accept a missing EOI while Gemini rejects it.
-                # Re-encode only the staged copy; missing pixels cannot be restored.
-                with Image.open(io.BytesIO(data + b'\xff\xd9')) as recovered:
-                    recovered.load()
-                    target = target.with_suffix('.png')
-                    if recovered.mode == 'CMYK':
-                        recovered = recovered.convert('RGB')
-                    recovered.save(target, format='PNG')
-                    return target
-            image.load()  # JPEG verify() only checks headers, not the pixel stream.
-    except OSError as error:
-        raise AntigravityError('图片文件无法完整解码，请重新上传图片') from error
-    target.write_bytes(data)
-    return target
-
-
-async def stream_chat(binary, prompt, model, workspace=CHAT_WORKSPACE, timeout='10m', *, image_paths=(), audio_paths=(), system_identity=''):
-    """Stage attachments in the sole read-allowed directory for this turn."""
-    from config import antigravity_model_supports_audio
-
-    audio_paths = audio_paths if antigravity_model_supports_audio(model) else ()
-    workspace = Path(workspace)
-    images_directory = workspace / 'images'
-    require_chat_permissions()
-    if system_identity:
-        prepare_chat_workspace(workspace, vision=bool(image_paths or audio_paths), system_identity=system_identity)
-    else:
-        prepare_chat_workspace(workspace, vision=bool(image_paths or audio_paths))
-    if not image_paths and not audio_paths:
-        async for event in _stream_chat(binary, prompt, model, workspace, timeout):
-            yield event
-        return
-    images_directory.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='turn-', dir=images_directory) as directory:
-        staged = []
-        for index, path in enumerate(image_paths, 1):
-            source = Path(path)
-            target = Path(directory) / f'image-{index}{source.suffix.lower()}'
-            target = _stage_image(source, target)
-            staged.append(str(target.resolve()))
-        attachment_list = '\n'.join(f'图片{index}：{path}' for index, path in enumerate(staged, 1))
-        for index, path in enumerate(audio_paths, 1):
-            source = Path(path)
-            target = Path(directory) / f'audio-{index}{source.suffix.lower()}'
-            shutil.copyfile(source, target)
-            staged.append(str(target.resolve()))
-            attachment_list += f'\n音频{index}：{target.resolve()}'
-        prompt = ('[System Instruction]\nThe user supplied these image/audio attachments. '
-                  'Use read_file (view_file on older CLI versions) to inspect these attachments before answering; '
-                  'do not read other files. '
-                  'Listen to the original audio, including tone and non-speech sounds; transcription is only a reference. '
-                  'Do not include internal file paths or file links in your reply.\n'
-                  + attachment_list + '\n\n' + prompt)
-        async for event in _stream_chat(binary, prompt, model, workspace, timeout,
-                                       agent=VISION_AGENT_NAME, attachment_paths=tuple(staged)):
-            yield event
-
-
-async def _stream_chat(*args, **kwargs):
-    """Retry once when a token refresh network error makes agy wait for browser sign-in."""
-    for attempt in range(2):
-        try:
-            async for event in _stream_chat_once(*args, **kwargs):
-                yield event
-            return
-        except _LoginPrompt:
-            if attempt:
-                raise AntigravityError('AGY 登录令牌刷新失败（网络中断），请稍后重试') from None
-
-
-async def _stream_chat_once(binary, prompt, model, workspace, timeout, *, agent=AGENT_NAME, attachment_paths=()):
-    """Yield visible deltas and usage; never recover replies from private databases."""
-    from generation_control import own_process, terminate_process_tree
-
-    async with _requests:
-        image_manifest = Path(workspace) / '.agents/image-input.json'
-        process = None
-        stderr_task = None
-        visible = ''
-        final = None
-        initialized = False
-        login_prompted = False
-
-        def stop_for_login():
-            nonlocal login_prompted
-            login_prompted = True
-            try:
-                process.kill()
-            except ProcessLookupError:
-                pass
-
-        try:
-            if attachment_paths:
-                image_manifest.write_text(json.dumps(attachment_paths, ensure_ascii=False), encoding='utf-8')
-            from system_logs import record_cli_prompt
-            await record_cli_prompt(prompt, instructions_file=Path(workspace) / '.agents' / 'agents' / f'{agent}.md')
-            process = own_process(await asyncio.create_subprocess_exec(
-                *build_chat_command(binary, model, timeout, agent=agent), cwd=str(workspace),
-                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE, limit=8 * 1024 * 1024,
-                **_process_options(NO_COLOR='1'),
-            ))
-            stderr_task = asyncio.create_task(_read_stderr(process.stderr, stop_for_login))
-            async with asyncio.timeout(_timeout_seconds(timeout) + 30):
-                payload = {'event': 'user', 'message': {'content': prompt}}
-                process.stdin.write((json.dumps(payload, ensure_ascii=False) + '\n').encode('utf-8'))
-                await process.stdin.drain()
-                process.stdin.close()
-                await process.stdin.wait_closed()
-                async for line in process.stdout:
-                    if not line.strip():
-                        continue
-                    try:
-                        event = json.loads(line)
-                    except ValueError as exc:
-                        raise AntigravityError('AGY 输出不是官方 stream-json 格式，请检查版本和登录状态') from exc
-                    kind = event.get('event')
-                    if kind == 'init':
-                        config = event.get('init', {})
-                        if config.get('agent') != agent:
-                            raise AntigravityError('AGY 陪伴配置未生效，已停止本次调用')
-                        initialized = True
-                        # 1.2.16 advertises the global tool registry here, even with
-                        # excludeDefaultComponents enabled; it is not the agent's toolset.
-                        yield {'kind': 'activity'}
-                    elif kind == 'step_update':
-                        step = event.get('step_update', {})
-                        if step.get('subagent_info'):
-                            raise AntigravityError('AGY 陪伴模式出现原生工具调用，已停止：' + step.get('tool_name', 'unknown'))
-                        if step.get('step_type') == 'tool' or step.get('tool_info'):
-                            info = step.get('tool_info') or {}
-                            name = step.get('tool_name') or info.get('name')
-                            if not is_allowed_attachment_read(name, info.get('parameters'), attachment_paths):
-                                raise AntigravityError('AGY 陪伴模式出现未授权的原生工具调用，已停止：' + (name or 'unknown'))
-                            if info.get('error'):
-                                raise AntigravityError('AGY 附件读取失败：' + str(info['error'].get('message', info['error'])))
-                            yield {'kind': 'activity'}
-                            continue
-                        if step.get('step_type') == 'agent_response' and initialized:
-                            text = step.get('text_delta') or ''
-                            if text:
-                                visible += text
-                                yield {'kind': 'text', 'text': text}
-                            else:
-                                yield {'kind': 'activity'}
-                        else:
-                            yield {'kind': 'activity'}
-                    elif kind == 'result':
-                        final = event.get('result', {})
-                        if final.get('status') != 'SUCCESS':
-                            raise AntigravityError(final.get('error') or f"AGY 调用结束：{final.get('status', 'UNKNOWN')}")
-                        if not initialized:
-                            raise AntigravityError('AGY 缺少初始化事件，无法确认陪伴模式')
-                        response = final.get('response') or ''
-                        if response.startswith(visible):
-                            tail = response[len(visible):]
-                            if tail:
-                                visible += tail
-                                yield {'kind': 'text', 'text': tail}
-                        elif response != visible:
-                            raise AntigravityError('AGY 流式正文与最终回复不一致')
-                        if not visible:
-                            raise AntigravityError('AGY 未收到完整回复，请检查登录、额度和网络')
-                        # The official result completes this turn. CLI shutdown and
-                        # pipe EOF may lag behind; cleanup below owns the process.
-                        yield {'kind': 'completed', 'usage': final.get('usage', {}),
-                               'conversation_id': final.get('conversation_id', '')}
-                        return
-                await process.wait()
-                stderr = await stderr_task
-                if process.returncode or final is None or not visible:
-                    raise AntigravityError(stderr or 'AGY 未收到完整回复，请检查登录、额度和网络')
-        except (OSError, AntigravityError) as exc:  # Includes TimeoutError and broken pipes after kill.
-            if login_prompted:
-                raise _LoginPrompt() from exc
-            if isinstance(exc, TimeoutError):
-                raise AntigravityError('AGY 回复超时，请稍后重试') from exc
-            raise
-        finally:
-            try:
-                if process is not None:
-                    await terminate_process_tree(process)
-            finally:
-                if attachment_paths:
-                    image_manifest.unlink(missing_ok=True)
-                if stderr_task is not None:
-                    if not stderr_task.done():
-                        stderr_task.cancel()
-                    await asyncio.gather(stderr_task, return_exceptions=True)
