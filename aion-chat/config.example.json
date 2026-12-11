@@ -1,0 +1,90 @@
+{
+  "schema_version": 1,
+  "core": {
+    "temperature": 0.8,
+    "video_call_enabled": true,
+    "image_gen_enabled": false,
+    "song_gen_enabled": false,
+    "health_share_enabled": false,
+    "pet_enabled": false,
+    "kitchen_enabled": false,
+    "activity_tracking_enabled": false,
+    "web_search_enabled": true,
+    "mood_status_default_hours": 12,
+    "home_layout": {
+      "version": 2,
+      "positions": {}
+    },
+    "idle_autonomy": {
+      "enabled": false,
+      "interval_minutes": 120
+    },
+    "proactive_companionship": {
+      "aion_enabled": false,
+      "connor_enabled": false
+    }
+  },
+  "integrations": {
+    "tavily": {
+      "enabled": true
+    },
+    "location": {
+      "enabled": false,
+      "home": {},
+      "thresholds": {},
+      "poi": {},
+      "quiet_hours": {}
+    },
+    "xhs": {
+      "enabled": false,
+      "auto_enabled": false,
+      "allow_write_comments": false,
+      "targets": []
+    },
+    "home_assistant": {
+      "control_enabled": false,
+      "events_enabled": false,
+      "url": "",
+      "dry_run": true,
+      "allowed_domains": []
+    },
+    "wechat": {
+      "webhook_enabled": false,
+      "openclaw_enabled": false,
+      "webhook_url": "",
+      "openclaw_home": ""
+    },
+    "mcp": {
+      "servers": []
+    },
+    "qq": {
+      "enabled": false,
+      "app_ids": {}
+    },
+    "netease": {
+      "enabled": true
+    },
+    "elevenlabs": {
+      "enabled": false,
+      "expressive_voice_enabled": false
+    },
+    "ipwho_is": {
+      "enabled": true
+    }
+  },
+  "models": {
+    "custom_routes": [],
+    "image_presets": [],
+    "image_active_preset_id": "",
+    "image_provider": "existing",
+    "sentinel": {
+      "route": "original",
+      "base_url": "",
+      "model": ""
+    },
+    "embedding": {
+      "base_url": "",
+      "model": ""
+    }
+  }
+}

@@ -19,6 +19,39 @@
 - **聊天室**：三人群聊（用户 + Aion + Connor-Codex），Connor 代理通过 HTTP 轮询接入 Codex CLI 服务，随机回复顺序，统一时间线上下文（私聊+群聊合并排序，场景切换标记），统一记忆总结（Aion/Connor 各自合并私聊+群聊消息总结，独立锚点，1小时无新消息自动触发），图片收发（用户发图→CLI 管线通过本地绝对路径传递、API 管线通过 base64 内嵌，Codex 回复 `[[image:...]]` 标记→前端渲染，图片存储于 `Connor-Codex/uploads/YYYY-MM-DD/`），TTS 语音合成（Aion/Connor 独立音色配置，硅基流动 CosyVoice2 服务端流式切分+并行合成，通过 SSE 推送音频分段顺序播放，配置持久化 localStorage）
 - **依赖库**：fastapi, uvicorn, httpx, aiosqlite, opencv-python, Pillow, sounddevice, numpy, webrtcvad-wheels, pyncm, pywin32, psutil, ebooklib, beautifulsoup4, lxml, akshare, chinese-calendar, mcp
 
+## 配置与密钥
+
+运行时只读 `aion-chat/data/` 下的两个文件：
+
+- `config.json`：非密钥配置，只保存覆盖项，按 `core` / `integrations` / `models` 分组。
+- `secrets.json`：扁平密钥名到值的映射，只放密钥；已被 `.gitignore` 忽略。
+
+两者都带 `"schema_version": 1`，默认值只存在于代码；未知或非法字段会在加载时报出文件和字段路径。旧的 `settings.json`、`location_config.json`、`xhs_lite_config.json`、`home_assistant_mcp.json`、`mcp_servers.json` 运行时不再读取，只在一次性导入时使用。示例配置见 `aion-chat/config.example.json`，可复制为 `aion-chat/data/config.json` 后修改；完整说明见 [配置与密钥](aion-chat/docs/configuration.md)。
+
+一次性导入（在仓库根目录执行；默认 dry-run，不写文件）：
+
+```bash
+python scripts/import_legacy_settings.py --data-dir aion-chat/data
+python scripts/import_legacy_settings.py --data-dir aion-chat/data --apply
+python scripts/import_legacy_settings.py --data-dir aion-chat/data --apply --force
+```
+
+`--apply` 才写入；目标已存在时拒绝覆盖，`--force` 会先写 `*.bak-<timestamp>` 备份；源文件从不修改。
+
+环境变量 allowlist（优先级：环境变量 > `secrets.json` > `config.json` > 代码默认值，环境变量不会写回文件）：
+
+| 环境变量 | 映射 |
+| --- | --- |
+| `TAVILY_API_KEY` | `tavily_api_key`（密钥） |
+| `HA_URL` | `integrations.home_assistant.url` |
+| `HA_DRY_RUN` | `integrations.home_assistant.dry_run` |
+| `HA_TOKEN` | `integrations.home_assistant.token`（密钥） |
+| `CODEX_HOME` | `integrations.codex.home`（只读探测） |
+| `OPENCLAW_HOME` | `integrations.wechat.openclaw_home` |
+| `VERTEX_CREDENTIALS_PATH` | `models.vertex_credentials_path` |
+
+`GET /api/settings` 只返回非密钥配置、`*_masked` 密钥、`secrets_configured`、`secret_sources`、`config_schema_version`、`legacy_import_detected` 和每个集成的 `enabled/ready/reason`；`PUT /api/settings` 用“缺省/null 保留、非空写入、空串清除、`clear_secrets` 显式删除”的三态语义，校验全部通过后才原子写入两个文件。新增集成或密钥需要同步的模型、注册表与序列化位置见 [配置与密钥](aion-chat/docs/configuration.md)。
+
 ## 模块化文件结构
 项目已从单文件拆分为 12 个模块化文件：
 ```
@@ -52,7 +85,7 @@
 ├── 启动壁纸.bat                  # Chrome App 模式无边框全屏启动动态壁纸
 └── aion-chat/
     ├── main.py                   # 入口：lifespan、路由注册、静态挂载、WebSocket、PWA 路由、自动记忆总结定时任务（私聊+群聊空闲检测）、Connor自动总结定时任务
-    ├── config.py                 # 全局路径、常量、settings/worldbook/chat_status/cam_config 读写
+    ├── config.py                 # 全局路径、常量、配置入口（config.json/secrets.json）与 worldbook/chat_status/cam_config 读写
     ├── database.py               # SQLite 初始化（conversations/messages/memories/schedules/theater 等表 + 性能索引）
     ├── ws.py                     # WebSocket ConnectionManager 单例，含 tts_clients 状态追踪 + _tts_fallback HTTP 回落机制 + client_id 注册/定向推送
     ├── ai_providers.py           # AI 调用：Gemini / Vertex / Codex CLI / Antigravity ACP / 自定义 OpenAI 兼容 流式 + 非流式 + 多模态消息构建
@@ -128,12 +161,16 @@
     │   └── sw.js                 # PWA Service Worker（从 /sw.js 提供）
     └── data/                     # ★ 备份只需复制此文件夹
         ├── chat.db               # SQLite 数据库
-        ├── settings.json         # API Key 持久化
+        ├── config.json           # 非密钥配置（只存覆盖项；运行时唯一配置入口之一）
+        ├── secrets.json          # 密钥（扁平密钥名；仅本机，Git 忽略）
         ├── worldbook.json        # 世界书（AI/用户人设+名称）
         ├── cam_config.json       # 摄像头监控配置（active_source/esp32_cam_url/本地摄像头/定时/静默时段）
         ├── chat_status.json      # 聊天状态摘要（供哨兵参考）
-        ├── location_config.json  # 定位配置（高德Key、家坐标、开关、安静时段、阈值等）
+        ├── location_config.json  # 旧定位配置；仅一次性导入读取，运行时用 integrations.location
         ├── location_status.json  # 定位状态缓存（当前坐标、状态、地址、天气、POI等）
+        ├── xhs_lite_runtime.json # 小红书运行时状态（登录账号展示信息，不是配置）
+        ├── wechat_runtime.json   # 微信运行时状态（路由/绑定/待处理消息/模式会话，不是配置）
+        ├── idle_autonomy_state.json # 闲暇自主调度状态（不是配置）
         ├── digest_anchor.json    # 总结锚点（记录上次总结到哪条消息的时间戳）
         ├── uploads/              # 上传的图片/视频
         ├── chats/                # 导出的 .md 聊天记录 + _index.json
@@ -142,9 +179,9 @@
         ├── activity_logs/        # 设备活动日志（JSONL，按日期，保留最近 3 小时）
         ├── books/                # EPUB 书籍数据（解析后的章节+图片+批注数据库）
         ├── theater_personas.json # 小剧场角色预设（多套人设，JSON数组）
-        ├── fund_config.json      # 基金监控配置（开关、投资倾向）
+        ├── fund_config.json      # 旧基金配置；仅一次性导入读取，运行时用 integrations.fund
         ├── fund_cache.json       # 基金数据缓存（最近一次拉取结果）
-        ├── mcp_servers.json      # MCP Server 配置（娱乐室服务地址列表）
+        ├── mcp_servers.json      # 旧 MCP 配置；仅一次性导入读取，运行时用 integrations.mcp.servers
         ├── wallpaper_config.json  # 动态壁纸配置（轮换间隔、文件启用状态、气泡锚点坐标）
         └── ghost_forest/          # 奥罗斯幽林 TRPG 数据
             ├── _personas.json     # DM/玩家人设预设
@@ -982,7 +1019,7 @@
 328. **历史走势查询** — `fund_open_fund_info_em` 拉取最近 N 天净值走势，分析时注入近 30 日走势摘要（最低/最高/整体趋势）
 329. **AI 分析** — 将持仓数据 + 历史走势 + 大盘背景 + 用户投资倾向拼成结构化 prompt，连同世界书人设 + 最近 20 条聊天上下文一起发送给当前聊天模型。AI 回复作为 assistant 消息插入聊天 + TTS 语音播报 + WebSocket 广播
 330. **每日定时分析** — `FundScheduler` 后台线程每 30 秒检查，交易日 14:45 自动触发分析。使用 `chinese_calendar.is_workday()` 判断交易日（自动处理周末 + 中国法定节假日含调休）
-331. **功能开关** — 顶部 toggle 开关，状态持久化在 `fund_config.json`，关闭后定时任务不触发、不影响其他功能
+331. **功能开关** — 顶部 toggle 开关，状态持久化在 `config.json` 的 `integrations.fund`（旧 `fund_config.json` 仅一次性导入时读取），关闭后定时任务不触发、不影响其他功能
 332. **投资倾向** — 可编辑的文本框，保存后在 AI 分析时注入 prompt（如"计划买入黄金，等合适坑位"），帮助 AI 给出更贴合的建议
 333. **手动操作** — 「🔄 刷新数据」仅拉取数据不调 AI；「📊 立即分析」拉数据 + 调 AI + TTS，操作不阻塞页面，可自由切换到其他页面
 334. **主页入口** — home.html APPS 数组增加「奥罗斯财团」（`/fund`）
@@ -1214,7 +1251,7 @@
 ### 设置/世界书/状态
 | 端点 | 方法 | 说明 |
 |------|------|------|
-| `/api/settings` | GET/POST | 读取/保存设置（API Key 等） |
+| `/api/settings` | GET/PUT | 读取/保存配置与密钥（响应只含掩码） |
 | `/api/worldbook` | GET/POST | 读取/保存世界书 |
 | `/api/chat_status` | GET | 获取当前聊天状态摘要 |
 | `/api/models` | GET | 可用模型列表 |
@@ -1418,7 +1455,7 @@
 - **日程系统消息**：`_sys_msg()` 辅助函数在日程创建/删除时插入 system 角色消息到当前对话，风格与哨兵唤醒消息（📷）一致，使用 📅/🗑️ 图标前缀
 - **AionPushService 架构**：前台服务使用 OkHttp 4.12.0 维持独立 WebSocket 连接，与 WebView 内的 JS WebSocket 并行但互不干扰。通知通过 `NotificationManager` 发送，渠道 ID 区分优先级。心跳线程是纯 Java `Thread`（非 HandlerThread），`Thread.sleep()` 不依赖 Android Looper 消息队列，锁屏后仍能正常唤醒
 - **推送与前端 WebSocket 的关系**：Service 的 WebSocket 仅用于接收消息并弹通知，不做任何 UI 操作。WebView 内的 JS WebSocket 负责完整的 UI 交互。两条连接同时连到服务端 `/ws`，`ConnectionManager.active` 列表中会有两个客户端
-- **高德定位架构**：`location.py` 独立模块，`process_heartbeat(lng, lat, accuracy, is_gcj02, skip_sentinel)` 为核心入口。`skip_sentinel` 参数用于测试脚本避免触发哨兵通知。所有高德 API 调用使用 httpx 异步请求，Key 从 `data/location_config.json` 读取
+- **高德定位架构**：`location.py` 独立模块，`process_heartbeat(lng, lat, accuracy, is_gcj02, skip_sentinel)` 为核心入口。`skip_sentinel` 参数用于测试脚本避免触发哨兵通知。所有高德 API 调用使用 httpx 异步请求，Key 从密钥存储（`secrets.json` 的 `integrations.location.amap_key`）读取
 - **WGS84→GCJ-02 坐标转换**：`wgs84_to_gcj02()` 实现完整的国测局加密偏移算法（含 Krasovsky 椭球参数），中国境内坐标最大偏移约 500-700 米。Android 端不做转换，统一由服务端处理
 - **三级心跳研判**：`process_heartbeat` 维护 `last_api_lng/lat` 跟踪上次 API 调用的坐标，通过 Haversine 距离判断是否显著移动（≥`movement_threshold` 500m）。轻量级处理零 API 消耗，刷新级消耗 2 次 API（逆地理+天气），完整级额外消耗 1 次 AI 调用（哨兵通知）
 - **状态机防误触**：家坐标为 (0,0) 或未设置时保持 `unknown` 状态不做研判；每次心跳先算距离再判状态，状态切换必须经过完整级处理
