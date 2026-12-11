@@ -333,13 +333,14 @@ def test_env_allowlist_priority_and_no_write_back(tmp_path):
     assert sources["asr_api_key"] == "none"
 
     # Config env overlays the effective view only.
-    assert state.config["integrations"]["home_assistant"]["url"] == (
+    effective = state.effective_config(environ=environ)
+    assert effective["integrations"]["home_assistant"]["url"] == (
         "http://homeassistant.local:8123"
     )
-    assert state.config["integrations"]["home_assistant"]["dry_run"] is False
-    assert state.config["integrations"]["codex"]["home"] == "/opt/codex"
-    assert state.config["integrations"]["wechat"]["openclaw_home"] == "/opt/openclaw"
-    assert state.config["models"]["vertex_credentials_path"] == "/opt/vertex.json"
+    assert effective["integrations"]["home_assistant"]["dry_run"] is False
+    assert effective["integrations"]["codex"]["home"] == "/opt/codex"
+    assert effective["integrations"]["wechat"]["openclaw_home"] == "/opt/openclaw"
+    assert effective["models"]["vertex_credentials_path"] == "/opt/vertex.json"
 
     # Env values are never written back to either file.
     disk_text = (tmp_path / "config.json").read_text(encoding="utf-8")
@@ -625,3 +626,50 @@ def test_config_file_stores_overrides_only_and_secrets_file_has_no_config(tmp_pa
     assert config_raw == {"schema_version": 1}
     assert secrets_raw["secrets"] == {"gemini_key": "ONLY-SECRET-0123456789"}
     assert "temperature" not in json.dumps(secrets_raw, ensure_ascii=False)
+
+
+def test_shadow_write_preserves_store_only_nested_secrets(tmp_path):
+    import config_store
+
+    legacy_path = tmp_path / "settings.json"
+    seeded = {
+        "integrations.home_assistant.token": "HA-TOKEN-0123456789",
+        "integrations.location.amap_key": "AMAP-KEY-0123456789",
+        "integrations.xhs.cookie": "XHS-COOKIE-0123456789",
+        "integrations.qq.app_secret": "QQ-SECRET-0123456789",
+        "integrations.wechat.webhook_token": "WECHAT-WEBHOOK-0123456789",
+        "integrations.mcp.servers.ai.headers.Authorization": "MCP-AUTH-0123456789",
+    }
+    for name, value in seeded.items():
+        config_store.write_secret(tmp_path, name, value, environ={})
+    config_store.write_secret(
+        tmp_path, "siliconflow_key", "TOP-LEVEL-0123456789", environ={}
+    )
+
+    # A legacy-style shadow write with an unrelated flat dict must not erase
+    # secrets that only the store knows about.
+    state = config_store.write_from_flat(
+        tmp_path,
+        {"temperature": 0.4, "gemini_key": "NEW-GEMINI-0123456789"},
+        environ={},
+        legacy_settings_path=legacy_path,
+    )
+
+    for name, value in seeded.items():
+        assert state.get_secret(name, environ={}) == value
+    # Flat top-level secrets still overwrite, and omitted top-level secrets are
+    # left untouched rather than silently dropped.
+    assert state.get_secret("gemini_key", environ={}) == "NEW-GEMINI-0123456789"
+    assert state.get_secret("siliconflow_key", environ={}) == "TOP-LEVEL-0123456789"
+
+    # Explicit clear through the flat dict still clears.
+    state = config_store.write_from_flat(
+        tmp_path,
+        {"gemini_key": ""},
+        environ={},
+        legacy_settings_path=legacy_path,
+    )
+    assert state.get_secret("gemini_key", environ={}) == ""
+    assert state.get_secret("siliconflow_key", environ={}) == "TOP-LEVEL-0123456789"
+    for name, value in seeded.items():
+        assert state.get_secret(name, environ={}) == value

@@ -210,6 +210,42 @@ def get_secret(name: str) -> str:
     return str(SETTINGS.get(name) or "")
 
 
+def config_snapshot() -> dict:
+    """Return the effective non-secret nested config for read-only consumers.
+
+    Defaults are merged, environment allowlist overrides are applied, and no
+    secret value is present. Callers receive a deep copy and cannot mutate the
+    live store snapshot.
+    """
+    if _STORE_STATE is None:
+        return {}
+    return _STORE_STATE.effective_config(environ=os.environ)
+
+
+def secrets_configured() -> dict[str, bool]:
+    """Top-level secret names mapped to whether a value is effectively set."""
+    return {
+        name: bool(get_secret(name))
+        for name in config_store.TOP_LEVEL_SECRET_NAMES
+    }
+
+
+def secret_sources() -> dict[str, str]:
+    """Top-level secret names mapped to ``"env" | "file" | "none"``."""
+    names = config_store.TOP_LEVEL_SECRET_NAMES
+    if _STORE_STATE is None:
+        return {name: "none" for name in names}
+    sources = _STORE_STATE.secret_sources(environ=os.environ)
+    result: dict[str, str] = {}
+    for name in names:
+        source = sources.get(name, "none")
+        if source == "none" and get_secret(name):
+            # Expand-phase fallback: the value still lives in legacy settings.
+            source = "file"
+        result[name] = source
+    return result
+
+
 def update_config(updates: dict) -> None:
     """Explicit non-secret update for future callers (flat key names)."""
     global _STORE_STATE

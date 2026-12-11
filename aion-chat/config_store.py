@@ -442,6 +442,10 @@ KNOWN_EXACT_SECRET_NAMES = frozenset(
     _TOP_LEVEL_SECRET_NAMES + _EXTRA_EXACT_SECRET_NAMES
 )
 
+# Flat top-level secret names exposed to the facade for ``secrets_configured``
+# and ``secret_sources``. Ordered for stable response payloads.
+TOP_LEVEL_SECRET_NAMES: tuple[str, ...] = tuple(_TOP_LEVEL_SECRET_NAMES)
+
 
 def is_known_secret_name(name: str) -> bool:
     if name in KNOWN_EXACT_SECRET_NAMES:
@@ -862,6 +866,14 @@ class StoreState:
     def plain_secrets(self) -> dict[str, str]:
         return {name: value.get_secret_value() for name, value in self._secrets.items()}
 
+    def effective_config(
+        self, *, environ: Mapping[str, str] | None = None
+    ) -> dict[str, Any]:
+        """Return the defaults+file config with the current env overlays."""
+        effective = copy.deepcopy(self.config)
+        _apply_env_config(effective, environ)
+        return effective
+
     def get_secret(
         self, name: str, *, environ: Mapping[str, str] | None = None
     ) -> str:
@@ -911,7 +923,6 @@ def _build_state(
 ) -> StoreState:
     effective = copy.deepcopy(config.model_dump())
     effective.pop("schema_version", None)
-    _apply_env_config(effective, environ)
     return StoreState(
         config=effective,
         config_overrides=_config_overrides(config),
@@ -1303,6 +1314,17 @@ def _persist_state(
     )
 
 
+def _existing_file_secrets(root: Path) -> dict[str, str]:
+    """Read the secrets currently on disk so a shadow write can preserve them."""
+    path = root / SECRETS_FILENAME
+    if not path.exists():
+        return {}
+    raw = _read_json_file(path)
+    if not isinstance(raw, dict):
+        raise ConfigValidationError("secrets.json: 顶层必须是 JSON 对象")
+    return _plain_secrets(_validate_secret_file(raw))
+
+
 def write_from_flat(
     data_root: str | Path,
     flat: Mapping[str, Any],
@@ -1316,13 +1338,20 @@ def write_from_flat(
     ``legacy_settings_path`` keeps the legacy ``settings.json`` write during
     the expand phase (removed in T11). The legacy payload is the exact flat
     dict, matching the pre-P2 ``save_settings`` behaviour.
+
+    Secrets that already exist in ``secrets.json`` but are not represented in
+    the flat input (store-only names such as
+    ``integrations.home_assistant.token`` or nested preset/route keys) are
+    preserved. Flat top-level secret keys still overwrite, and an explicit
+    empty string still clears.
     """
     if not isinstance(flat, Mapping):
         raise ConfigValidationError("settings: 顶层必须是字典")
     root = Path(data_root)
     overrides = _config_from_flat(flat)
-    secrets = _nested_secrets_from_flat(flat)
+    flat_secrets = _nested_secrets_from_flat(flat)
     with locked(root, timeout=timeout):
+        secrets = {**_existing_file_secrets(root), **flat_secrets}
         return _persist_state(
             root,
             overrides,
