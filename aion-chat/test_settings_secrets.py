@@ -191,6 +191,74 @@ def test_get_settings_hides_every_secret_shape(store_settings, app_client):
     assert body["secret_sources"]["gemini_free_key"] == "none"
 
 
+def test_get_settings_reports_integration_readiness_without_secrets(
+    store_settings, app_client
+):
+    import config
+
+    root = Path(config.DATA_DIR)
+    raw_config = {
+        "schema_version": 1,
+        "integrations": {
+            "location": {"enabled": True},
+            "home_assistant": {"control_enabled": True},
+        },
+    }
+    (root / "config.json").write_text(
+        json.dumps(raw_config, ensure_ascii=False), encoding="utf-8"
+    )
+    config.load_settings()
+
+    response = app_client.get("/api/settings")
+    assert response.status_code == 200
+    body = response.json()
+
+    integrations = body["integrations"]
+    assert isinstance(integrations, dict)
+    # The disabled-by-default switch and both shared-integration halves exist.
+    for integration_id in (
+        "minimax_tts",
+        "home_assistant_control",
+        "home_assistant_events",
+        "wechat_webhook",
+        "wechat_openclaw",
+        "lounge_mcp",
+        "lounge_receptions",
+        "ipwho_is",
+    ):
+        assert integration_id in integrations
+    for status in integrations.values():
+        assert set(status) == {"enabled", "ready", "reason"}
+        assert isinstance(status["enabled"], bool)
+        assert isinstance(status["ready"], bool)
+        assert isinstance(status["reason"], str)
+
+    assert integrations["minimax_tts"] == {
+        "enabled": False,
+        "ready": False,
+        "reason": "未开启",
+    }
+    assert integrations["location"] == {
+        "enabled": True,
+        "ready": False,
+        "reason": "缺少高德 API Key",
+    }
+    assert integrations["home_assistant_control"] == {
+        "enabled": True,
+        "ready": False,
+        "reason": "缺少配置：Home Assistant 地址",
+    }
+    # The seeded Tavily key is present and tavily is enabled by default.
+    assert integrations["tavily"] == {
+        "enabled": True,
+        "ready": True,
+        "reason": "",
+    }
+
+    # Recursive response scan: neither seeded secret value may appear anywhere.
+    _assert_no_plaintext(body)
+
+
 def test_get_settings_marks_env_sources_without_leaking_values(
     store_settings, app_client, monkeypatch
 ):

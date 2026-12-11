@@ -156,6 +156,40 @@
   font-size: 12px;
   line-height: 1.55;
 }
+.integration-status-list, .secret-source-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.integration-status-row, .secret-source-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 11px;
+  border: 1px solid rgba(255,255,255,0.08);
+  border-radius: 12px;
+  background: rgba(0,0,0,0.12);
+  font-size: 13px;
+}
+.integration-name, .secret-name {
+  color: #fff;
+  font-weight: 700;
+  min-width: 132px;
+}
+.integration-state, .secret-source {
+  color: rgba(255,255,255,0.62);
+}
+.integration-state.is-ready { color: #7ee2a8; }
+.integration-state.is-warning { color: #ffcf8a; }
+.integration-state.is-off { color: rgba(255,255,255,0.44); }
+.integration-reason {
+  flex-basis: 100%;
+  color: rgba(255,255,255,0.58);
+  font-size: 12px;
+  line-height: 1.5;
+}
 .sub-block {
   border: 1px solid rgba(255,255,255,0.08);
   border-radius: 15px;
@@ -952,6 +986,24 @@ body[data-theme="light"] .image-preset-badge {
       </div>
     </details>
 
+    <details class="settings-card" id="integrationStatusSection">
+      <summary>
+        <div class="summary-title">
+          <strong>🔌 集成就绪状态</strong>
+          <span>每个可选集成是否开启、能否直接使用、缺少什么</span>
+        </div>
+        <span class="summary-chevron">›</span>
+      </summary>
+      <div class="card-body">
+        <p id="legacyImportBanner" class="hint" hidden>
+          检测到旧配置，请先运行导入脚本：<code>python scripts/import_legacy_settings.py --data-dir data</code>（默认只预览，确认后加 <code>--apply</code>）
+        </p>
+        <div id="integrationStatusList" class="integration-status-list"></div>
+        <p class="sub-title">密钥来源</p>
+        <div id="secretSourceList" class="secret-source-list"></div>
+      </div>
+    </details>
+
     <details class="settings-card">
       <summary>
         <div class="summary-title">
@@ -1167,6 +1219,112 @@ function escHtml(value) {
 function escAttr(value) {
   return escHtml(value).replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
+
+/* #40 integration status + secret source rendering: start */
+var INTEGRATION_DISPLAY_NAMES = {
+  dashscope_asr: "DashScope 语音转写",
+  minimax_tts: "MiniMax 克隆语音",
+  elevenlabs: "ElevenLabs 语音",
+  expressive_voice: "ElevenLabs 主动语音",
+  codex_image: "Codex 生图",
+  flowwall_image: "FlowWall 生图",
+  lyria_song: "Lyria 写歌",
+  tavily: "Tavily 联网搜索",
+  location: "高德位置服务",
+  fund: "基金行情",
+  netease: "网易云音乐",
+  xhs: "小红书",
+  taobao: "淘宝",
+  luckin: "瑞幸咖啡",
+  home_assistant_control: "Home Assistant 控制",
+  home_assistant_events: "Home Assistant 事件",
+  ai_town_mcp: "AI 小镇 MCP",
+  lounge_mcp: "好友会客室 MCP",
+  lounge_receptions: "会客室 SQLite 直读",
+  qq: "QQ",
+  wechat_webhook: "微信 Webhook",
+  wechat_openclaw: "微信 OpenClaw",
+  ipwho_is: "IP 归属地"
+};
+
+var SECRET_DISPLAY_NAMES = {
+  gemini_key: "Gemini API Key",
+  gemini_free_key: "Gemini Free Key",
+  siliconflow_key: "硅基流动 API Key",
+  minimax_tts_key: "MiniMax API Key",
+  elevenlabs_tts_key: "ElevenLabs API Key",
+  tavily_api_key: "Tavily API Key",
+  netease_music_u: "网易云 MUSIC_U",
+  sentinel_api_key: "哨兵 API Key",
+  embedding_api_key: "向量模型 API Key",
+  asr_api_key: "语音转文字 API Key",
+  luckin_mcp_token: "瑞幸 MCP Token",
+  image_gen_api_key: "生图 API Key",
+  openrouter_key: "OpenRouter API Key",
+  wechat_bridge_webhook_token: "微信 Webhook Token",
+  wechat_bridge_inbound_token: "微信入站 Token"
+};
+
+var SECRET_SOURCE_LABELS = {
+  env: "由环境变量提供",
+  file: "已配置",
+  none: "未配置"
+};
+
+function integrationDisplayName(id) {
+  return INTEGRATION_DISPLAY_NAMES[id] || id;
+}
+
+function secretDisplayName(name) {
+  return SECRET_DISPLAY_NAMES[name] || name;
+}
+
+function renderIntegrationStatuses(integrations) {
+  var list = $("integrationStatusList");
+  if (!list) return;
+  var entries = Object.keys(integrations || {});
+  if (!entries.length) {
+    list.innerHTML = '<div class="hint">暂无集成状态。</div>';
+    return;
+  }
+  list.innerHTML = entries.map(function(id) {
+    var item = integrations[id] || {};
+    var enabled = !!item.enabled;
+    var ready = !!item.ready;
+    var state = !enabled ? "未开启" : (ready ? "已开启 · 就绪" : "已开启 · 未就绪");
+    var stateClass = ready ? "is-ready" : (enabled ? "is-warning" : "is-off");
+    var reason = item.reason == null ? "" : String(item.reason);
+    return '<div class="integration-status-row" data-integration-id="' + escAttr(id) + '">' +
+      '<span class="integration-name">' + escHtml(integrationDisplayName(id)) + '</span>' +
+      '<span class="integration-state ' + stateClass + '">' + escHtml(state) + '</span>' +
+      (reason ? '<span class="integration-reason">' + escHtml(reason) + '</span>' : '') +
+      '</div>';
+  }).join("");
+}
+
+function renderSecretSources(sources, configured) {
+  var list = $("secretSourceList");
+  if (!list) return;
+  var names = Object.keys(sources || {});
+  if (!names.length) {
+    list.innerHTML = '<div class="hint">暂无密钥状态。</div>';
+    return;
+  }
+  list.innerHTML = names.map(function(name) {
+    var source = (sources || {})[name] || "none";
+    var label = SECRET_SOURCE_LABELS[source] || ((configured || {})[name] ? SECRET_SOURCE_LABELS.file : SECRET_SOURCE_LABELS.none);
+    return '<div class="secret-source-row" data-secret-name="' + escAttr(name) + '">' +
+      '<span class="secret-name">' + escHtml(secretDisplayName(name)) + '</span>' +
+      '<span class="secret-source">' + escHtml(label) + '</span>' +
+      '</div>';
+  }).join("");
+}
+
+function renderLegacyImportBanner(detected) {
+  var banner = $("legacyImportBanner");
+  if (banner) banner.hidden = !detected;
+}
+/* #40 integration status + secret source rendering: end */
 
 function makeRouteId() {
   return "custom_route_" + Date.now() + "_" + Math.random().toString(16).slice(2, 8);
@@ -1802,6 +1960,9 @@ function updateAsrProviderUi(usePreset) {
   $("luckinShopKeywordInput").value = s.luckin_default_shop_keyword || "";
   customModelRoutes = normalizeRoutesForUi(s.custom_model_routes || []);
   renderCustomRoutes();
+  renderIntegrationStatuses(s.integrations || {});
+  renderSecretSources(s.secret_sources || {}, s.secrets_configured || {});
+  renderLegacyImportBanner(!!s.legacy_import_detected);
   refreshPhoneScreenStatus();
   refreshFloatingChatStatus();
   refreshMediaCacheStatus();

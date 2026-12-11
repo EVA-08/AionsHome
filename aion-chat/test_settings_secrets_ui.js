@@ -168,6 +168,30 @@ async function loadUi(options = {}) {
   const putResponse = options.putResponse || makePutResponse;
 
   const context = {
+    // escHtml() goes through a real element: mirror textContent -> escaped innerHTML.
+    document: {
+      createElement: () => {
+        let text = '';
+        return {
+          set textContent(value) {
+            text = value == null ? '' : String(value);
+          },
+          get textContent() {
+            return text;
+          },
+          get innerHTML() {
+            return text
+              .replace(/&/g, '&amp;')
+              .replace(/</g, '&lt;')
+              .replace(/>/g, '&gt;')
+              .replace(/"/g, '&quot;');
+          },
+          set innerHTML(value) {
+            text = value == null ? '' : String(value);
+          },
+        };
+      },
+    },
     $: (id) => (nullIds.has(id) ? null : field(id)),
     api: async (method, url, payload) => {
       if (method === 'GET' && url === '/api/settings') return settings;
@@ -419,6 +443,96 @@ async function testShortSecretPreviewNeverLeaks() {
   console.log('short secret preview never leaks: passed');
 }
 
+async function testIntegrationStatusAndSecretSourceRendering() {
+  const settings = maskedSettings();
+  settings.integrations = {
+    tavily: { enabled: true, ready: false, reason: '缺少Tavily API Key' },
+    location: { enabled: false, ready: false, reason: '未开启' },
+    home_assistant_control: {
+      enabled: true,
+      ready: false,
+      reason: '<img src=x onerror="boom()">',
+    },
+    ipwho_is: { enabled: true, ready: true, reason: '' },
+  };
+  settings.secret_sources = {
+    tavily_api_key: 'env',
+    gemini_key: 'file',
+    gemini_free_key: 'none',
+  };
+  settings.secrets_configured = {
+    tavily_api_key: true,
+    gemini_key: true,
+    gemini_free_key: false,
+  };
+  settings.legacy_import_detected = true;
+
+  const ui = await loadUi({ settings });
+
+  const statusHtml = ui.field('integrationStatusList').innerHTML;
+  assert.match(statusHtml, /data-integration-id="tavily"/);
+  assert.match(statusHtml, /缺少Tavily API Key/);
+  assert.match(statusHtml, /未开启/);
+  assert.match(statusHtml, /已开启 · 就绪/);
+  assert.ok(
+    !statusHtml.includes('<img'),
+    'integration reasons must be rendered escaped'
+  );
+  assert.match(statusHtml, /&lt;img/);
+  for (const raw of Object.values(SECRETS)) {
+    assert.ok(!statusHtml.includes(raw), 'status rows must never show a raw secret');
+  }
+
+  const sourceHtml = ui.field('secretSourceList').innerHTML;
+  assert.match(sourceHtml, /data-secret-name="tavily_api_key"/);
+  assert.match(sourceHtml, /由环境变量提供/);
+  assert.match(sourceHtml, /已配置/);
+  assert.match(sourceHtml, /未配置/);
+  for (const raw of Object.values(SECRETS)) {
+    assert.ok(!sourceHtml.includes(raw), 'source rows must never show a raw secret');
+  }
+
+  assert.equal(
+    ui.field('legacyImportBanner').hidden,
+    false,
+    'legacy config must show the import banner'
+  );
+
+  console.log('integration status and secret source rendering: passed');
+}
+
+async function testLegacyImportBannerHiddenAfterImport() {
+  const settings = maskedSettings();
+  settings.integrations = {};
+  settings.secret_sources = {};
+  settings.secrets_configured = {};
+  settings.legacy_import_detected = false;
+
+  const ui = await loadUi({ settings });
+
+  assert.equal(
+    ui.field('legacyImportBanner').hidden,
+    true,
+    'banner must disappear once config.json exists'
+  );
+
+  console.log('legacy import banner hidden after import: passed');
+}
+
+function testStaticLegacyImportBannerCommand() {
+  assert.ok(
+    source.includes('id="legacyImportBanner"'),
+    'settings page must include the legacy import banner'
+  );
+  assert.ok(
+    source.includes('scripts/import_legacy_settings.py --data-dir data'),
+    'banner must show the dry-run import command'
+  );
+  assert.ok(source.includes('--apply'), 'banner must point at the apply step');
+
+  console.log('static legacy import banner command: passed');
+}
+
 (async () => {
   await testInitUsesMasksWithoutRawValues();
   await testLegacyImageKeyFallbackRemoved();
@@ -429,6 +543,9 @@ async function testShortSecretPreviewNeverLeaks() {
   await testSaveRejectsPresetKeyClear();
   await testCustomRouteKeyPayload();
   await testShortSecretPreviewNeverLeaks();
+  await testIntegrationStatusAndSecretSourceRendering();
+  await testLegacyImportBannerHiddenAfterImport();
+  testStaticLegacyImportBannerCommand();
 })().catch((error) => {
   console.error(error);
   process.exitCode = 1;
