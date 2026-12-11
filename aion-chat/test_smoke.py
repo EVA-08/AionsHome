@@ -119,12 +119,16 @@ def test_main_path_smoke(smoke_app, smoke_settings, smoke_fake_providers):
     assert stored is not None
     assert json.loads(stored["attachments"]) == attachments
 
-    # 4. Memory write -> read-back through the HTTP API. Embeddings are faked
-    #    off so the seeded API keys can never trigger a provider call.
+    # 4. Memory write through the only write contract (memory-library), then
+    #    read back through the legacy read API. Embeddings are faked off so the
+    #    seeded API keys can never trigger a provider call.
     memory_token = "smoke-memory-roundtrip-42"
-    created = client.post("/api/memories", json={"content": memory_token, "type": "event"})
+    created = client.post(
+        "/api/memory-library/main",
+        json={"content": memory_token, "memory_kind": "long_term"},
+    )
     assert created.status_code == 200
-    assert created.json()["content"] == memory_token
+    assert created.json()["ok"] is True
     assert fakes.embedding_calls == 1
 
     listing = client.get("/api/memories", params={"q": memory_token, "limit": 10})
