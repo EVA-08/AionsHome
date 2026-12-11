@@ -395,7 +395,7 @@ def test_concurrent_secret_writes_are_serialized_without_loss(tmp_path):
         try:
             config_store.write_secret(
                 tmp_path,
-                f"custom_model_routes.route{index}.api_key",
+                f"integrations.qq.app_ids.actor{index}.app_secret",
                 f"secret-{index}",
                 environ={},
                 timeout=10,
@@ -413,7 +413,9 @@ def test_concurrent_secret_writes_are_serialized_without_loss(tmp_path):
     state = config_store.load_state(tmp_path, environ={})
     for index in range(8):
         assert (
-            state.get_secret(f"custom_model_routes.route{index}.api_key", environ={})
+            state.get_secret(
+                f"integrations.qq.app_ids.actor{index}.app_secret", environ={}
+            )
             == f"secret-{index}"
         )
     assert not list(tmp_path.glob("*.tmp"))
@@ -495,6 +497,156 @@ def test_secrets_file_is_private_on_posix(tmp_path):
     )
     mode = stat.S_IMODE((tmp_path / "secrets.json").stat().st_mode)
     assert mode == 0o600
+
+
+def test_dotted_known_secret_updates_are_persisted_by_apply_settings(tmp_path):
+    import config_store
+
+    state = config_store.apply_settings(
+        tmp_path,
+        {
+            "integrations.home_assistant.token": "HA-TOKEN-0123456789",
+            "integrations.mcp.servers.ai.headers.Authorization": "MCP-AUTH-0123456789",
+        },
+        environ={},
+    )
+
+    assert (
+        state.get_secret("integrations.home_assistant.token", environ={})
+        == "HA-TOKEN-0123456789"
+    )
+    assert (
+        state.get_secret(
+            "integrations.mcp.servers.ai.headers.Authorization", environ={}
+        )
+        == "MCP-AUTH-0123456789"
+    )
+    raw = _read_json(tmp_path / "secrets.json")["secrets"]
+    assert raw["integrations.home_assistant.token"] == "HA-TOKEN-0123456789"
+    assert (
+        raw["integrations.mcp.servers.ai.headers.Authorization"]
+        == "MCP-AUTH-0123456789"
+    )
+    # Dotted secret names never leak into config.json.
+    config_text = (tmp_path / "config.json").read_text(encoding="utf-8")
+    assert "HA-TOKEN-0123456789" not in config_text
+    assert "MCP-AUTH-0123456789" not in config_text
+
+    state = config_store.apply_settings(
+        tmp_path,
+        {},
+        clear_secrets=["integrations.home_assistant.token"],
+        environ={},
+    )
+    assert state.get_secret("integrations.home_assistant.token", environ={}) == ""
+    assert "integrations.home_assistant.token" not in _read_json(
+        tmp_path / "secrets.json"
+    )["secrets"]
+    # The unrelated dotted secret is preserved by the clear.
+    assert (
+        state.get_secret(
+            "integrations.mcp.servers.ai.headers.Authorization", environ={}
+        )
+        == "MCP-AUTH-0123456789"
+    )
+
+
+def test_orphaned_route_and_preset_secrets_are_dropped_and_named(tmp_path, caplog):
+    import config_store
+
+    route = {
+        "id": "route-old",
+        "name": "Old",
+        "base_url": "https://route.invalid/v1",
+        "api_key": "ROUTE-OLD-SECRET-0123456789",
+        "models": [{"key": "Old Model", "model": "old-model"}],
+    }
+    preset = {
+        "id": "preset-old",
+        "name": "Old",
+        "base_url": "https://preset.invalid/v1",
+        "api_key": "PRESET-OLD-SECRET-0123456789",
+        "model": "old-image",
+    }
+    config_store.apply_settings(
+        tmp_path,
+        {
+            "custom_model_routes": [route],
+            "image_gen_api_presets": [preset],
+            "image_gen_active_preset_id": "preset-old",
+        },
+        environ={},
+    )
+
+    with caplog.at_level("INFO", logger="config_store"):
+        state = config_store.apply_settings(
+            tmp_path,
+            {
+                "custom_model_routes": [],
+                "image_gen_api_presets": [],
+                "image_gen_active_preset_id": "",
+            },
+            environ={},
+        )
+
+    secrets = _read_json(tmp_path / "secrets.json")["secrets"]
+    assert "custom_model_routes.route-old.api_key" not in secrets
+    assert "image_gen_api_presets.preset-old.api_key" not in secrets
+    assert state.get_secret("custom_model_routes.route-old.api_key", environ={}) == ""
+    log_text = caplog.text
+    assert "custom_model_routes.route-old.api_key" in log_text
+    assert "image_gen_api_presets.preset-old.api_key" in log_text
+    assert "ROUTE-OLD-SECRET-0123456789" not in log_text
+    assert "PRESET-OLD-SECRET-0123456789" not in log_text
+
+
+def test_renamed_route_moves_the_secret_to_the_new_id(tmp_path):
+    import config_store
+
+    def route(route_id: str, key: str) -> dict:
+        return {
+            "id": route_id,
+            "name": route_id,
+            "base_url": "https://route.invalid/v1",
+            "api_key": key,
+            "models": [{"key": f"{route_id}-model", "model": f"{route_id}-model"}],
+        }
+
+    config_store.apply_settings(
+        tmp_path, {"custom_model_routes": [route("old-id", "OLD-KEY-0123456789")]}, environ={}
+    )
+    state = config_store.apply_settings(
+        tmp_path, {"custom_model_routes": [route("new-id", "NEW-KEY-0123456789")]}, environ={}
+    )
+
+    secrets = _read_json(tmp_path / "secrets.json")["secrets"]
+    assert "custom_model_routes.old-id.api_key" not in secrets
+    assert secrets["custom_model_routes.new-id.api_key"] == "NEW-KEY-0123456789"
+    assert state.get_secret("custom_model_routes.old-id.api_key", environ={}) == ""
+
+
+def test_secret_permission_helper_is_best_effort_and_never_blocks_saves(tmp_path, monkeypatch):
+    import config_store
+
+    state = config_store.write_secret(
+        tmp_path, "gemini_key", "ACL-SECRET-0123456789", environ={}
+    )
+    assert state.get_secret("gemini_key", environ={}) == "ACL-SECRET-0123456789"
+    assert (tmp_path / "secrets.json").exists()
+
+    if os.name == "nt":
+        def explode(_path):
+            raise OSError("ACL helper unavailable")
+
+        monkeypatch.setattr(config_store, "_apply_windows_acl", explode, raising=False)
+    else:
+        def explode(_path):
+            raise OSError("chmod unavailable")
+
+        monkeypatch.setattr(config_store.os, "chmod", explode)
+
+    # Best effort: a failing ACL/chmod must not raise out of the helper.
+    config_store._restrict_secret_permissions(tmp_path / "secrets.json")
 
 
 def test_clear_secret_removes_file_value_but_env_still_wins(tmp_path):

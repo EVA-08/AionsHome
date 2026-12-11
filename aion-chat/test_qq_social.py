@@ -838,7 +838,7 @@ class QQManagementTests(unittest.TestCase):
                     path.write_bytes(payload)
             config.reload_settings()
         self.addCleanup(restore_store)
-        config.update_integration('qq', {'app_ids': {'aion': '123'}})
+        config.update_integration('qq', {'app_ids': {'aion': '123'}, 'enabled': True})
         config.set_secret('integrations.qq.app_ids.aion.app_secret', 'test')
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -1019,7 +1019,7 @@ class QQCredentialSetupTests(unittest.TestCase):
                 drained_at_close.append(all(task.done() for task in pending))
         import config
         (self.directory/'management.key').write_text('test-management')
-        config.update_integration('qq', {'app_ids': {'aion': '123'}})
+        config.update_integration('qq', {'app_ids': {'aion': '123'}, 'enabled': True})
         config.set_secret('integrations.qq.app_ids.aion.app_secret', 'first')
         with patch('qq_social.worker.BotTransport', FakeBot), patch('qq_social.worker.Service',capture_service), TestClient(create_app(self.directory)) as client:
             self.assertEqual(len(created),1)

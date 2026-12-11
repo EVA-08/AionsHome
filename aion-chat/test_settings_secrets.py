@@ -589,6 +589,118 @@ def test_clearing_an_env_provided_secret_keeps_the_env_source(
     assert config.get_secret("tavily_api_key") == ""
 
 
+def test_put_persists_and_clears_a_dotted_integration_secret(
+    store_settings, app_client
+):
+    import config
+
+    secret = "HA-DOTTED-SECRET-0123456789"
+    response = app_client.put(
+        "/api/settings",
+        json={"integrations.home_assistant.token": secret},
+    )
+    assert response.status_code == 200
+    _assert_no_plaintext(response.json(), raws=(secret,))
+    assert config.get_secret("integrations.home_assistant.token") == secret
+
+    root = Path(config.DATA_DIR)
+    disk = json.loads(_read_bytes(root, "secrets.json"))["secrets"]
+    assert disk["integrations.home_assistant.token"] == secret
+    assert secret not in _read_bytes(root, "config.json").decode("utf-8")
+
+    response = app_client.put(
+        "/api/settings",
+        json={"clear_secrets": ["integrations.home_assistant.token"]},
+    )
+    assert response.status_code == 200
+    assert config.get_secret("integrations.home_assistant.token") == ""
+    disk = json.loads(_read_bytes(root, "secrets.json"))["secrets"]
+    assert "integrations.home_assistant.token" not in disk
+
+
+def test_put_persists_and_clears_a_dotted_mcp_header_secret(
+    store_settings, app_client
+):
+    import config
+
+    name = "integrations.mcp.servers.ai.headers.X-Api-Key"
+    secret = "MCP-HEADER-SECRET-0123456789"
+    response = app_client.put("/api/settings", json={name: secret})
+    assert response.status_code == 200
+    assert config.get_secret(name) == secret
+
+    response = app_client.put("/api/settings", json={"clear_secrets": [name]})
+    assert response.status_code == 200
+    assert config.get_secret(name) == ""
+
+
+def test_put_adapter_credentials_enable_the_matching_integrations(
+    store_settings, app_client
+):
+    import config
+
+    response = app_client.put(
+        "/api/settings",
+        json={
+            "elevenlabs_tts_key": "ELEVEN-ENABLE-0123456789",
+            "elevenlabs_aion_voice_id": "voice_A",
+            "minimax_tts_key": "MINIMAX-ENABLE-0123456789",
+            "minimax_tts_model": "speech-2.6-turbo",
+            "asr_provider": "dashscope",
+            "asr_base_url": "wss://dashscope.invalid",
+            "asr_api_key": "DASHSCOPE-ENABLE-0123456789",
+            "asr_model": "paraformer-realtime-v2",
+            "image_gen_provider": "codex",
+        },
+    )
+    assert response.status_code == 200
+
+    assert config.get_integration("elevenlabs")["enabled"] is True
+    assert config.get_integration("minimax_tts")["enabled"] is True
+    assert config.get_integration("dashscope_asr")["enabled"] is True
+    assert config.get_integration("codex_image")["enabled"] is True
+    # A different provider does not turn the other adapter on.
+    assert config.get_integration("flowwall_image")["enabled"] is False
+
+    response = app_client.put(
+        "/api/settings", json={"image_gen_provider": "flowai"}
+    )
+    assert response.status_code == 200
+    assert config.get_integration("flowwall_image")["enabled"] is True
+
+    # The Gemini key is also the Lyria key, so configuring it enables Lyria.
+    response = app_client.put(
+        "/api/settings", json={"gemini_key": "GEMINI-LYRIA-0123456789"}
+    )
+    assert response.status_code == 200
+    assert config.get_integration("lyria_song")["enabled"] is True
+
+
+def test_capability_expressive_voice_mirrors_the_integration_switch(
+    store_settings, app_client
+):
+    import config
+
+    assert (
+        config.get_integration("elevenlabs")["expressive_voice_enabled"] is False
+    )
+    response = app_client.put(
+        "/api/capabilities/expressive_voice", json={"enabled": True}
+    )
+    assert response.status_code == 200
+    assert (
+        config.get_integration("elevenlabs")["expressive_voice_enabled"] is True
+    )
+
+    response = app_client.put(
+        "/api/capabilities/expressive_voice", json={"enabled": False}
+    )
+    assert response.status_code == 200
+    assert (
+        config.get_integration("elevenlabs")["expressive_voice_enabled"] is False
+    )
+
+
 def test_validation_failure_leaves_disk_and_memory_unchanged(
     store_settings, app_client
 ):

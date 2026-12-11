@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import httpx
+import pytest
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parent
@@ -23,6 +24,16 @@ from test_album import sample_image
 from test_chat_image_delivery import setup_drawing_history
 from database import get_db
 from routes import chatroom as chatroom_routes
+
+
+@pytest.fixture(autouse=True)
+def _enable_image_adapters(monkeypatch):
+    """These tests exercise provider dispatch, not the integration switches."""
+    import codex_image_gen
+    import flowai_image_gen
+
+    monkeypatch.setattr(codex_image_gen, "integration_enabled", lambda _name: True)
+    monkeypatch.setattr(flowai_image_gen, "integration_enabled", lambda _name: True)
 
 
 def preset(id="default", model="gpt-image-2.6-sunburst",

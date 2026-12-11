@@ -14,6 +14,14 @@ from test_codex_app_server import _FakeProcess, _happy_messages
 from test_album import sample_image
 
 
+@pytest.fixture(autouse=True)
+def _enable_codex_image_integration(monkeypatch):
+    """These tests exercise generation, not the integration switch."""
+    import codex_image_gen
+
+    monkeypatch.setattr(codex_image_gen, "integration_enabled", lambda _name: True)
+
+
 class CodexImageTests(unittest.IsolatedAsyncioTestCase):
     @pytest.mark.requires_cli  # needs the bundled Codex CLI (not installed)
     async def test_slow_original_can_win_after_backup_starts(self):

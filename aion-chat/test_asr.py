@@ -61,6 +61,7 @@ class AsrTests(unittest.IsolatedAsyncioTestCase):
         config = {'asr_provider': 'dashscope'}
         with patch.object(self.asr, 'SETTINGS', config), \
                 patch.object(self.asr, 'get_secret', return_value='fixture'), \
+                patch.object(self.asr, 'integration_enabled', return_value=True), \
                 patch.object(self.asr, 'connect') as factory:
             factory.return_value.__aenter__.return_value = socket
             self.assertEqual(await self.asr.transcribe_audio(wav_audio()), '你好。Hello.')
@@ -81,6 +82,7 @@ class AsrTests(unittest.IsolatedAsyncioTestCase):
         socket.recv.return_value = json.dumps({'header': {'event': 'task-failed', 'error_code': 'InvalidApiKey', 'error_message': 'bad key'}})
         with patch.object(self.asr, 'SETTINGS', {'asr_provider': 'dashscope'}), \
                 patch.object(self.asr, 'get_secret', return_value='fixture'), \
+                patch.object(self.asr, 'integration_enabled', return_value=True), \
                 patch.object(self.asr, 'connect') as factory:
             factory.return_value.__aenter__.return_value = socket
             with self.assertRaisesRegex(RuntimeError, 'InvalidApiKey'):
@@ -91,6 +93,7 @@ class AsrTests(unittest.IsolatedAsyncioTestCase):
         socket.recv.side_effect = stalled_receive
         with patch.object(self.asr, 'SETTINGS', {'asr_provider': 'dashscope'}), \
                 patch.object(self.asr, 'get_secret', return_value='fixture'), \
+                patch.object(self.asr, 'integration_enabled', return_value=True), \
                 patch.object(self.asr, 'connect') as factory:
             factory.return_value.__aenter__.return_value = socket
             with self.assertRaisesRegex(RuntimeError, '超时'):

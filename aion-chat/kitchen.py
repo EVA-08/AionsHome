@@ -12,11 +12,9 @@ from uuid import uuid4
 import aiosqlite
 
 import config
-from config import update_config
+from config import SETTINGS, update_config
 from database import get_db
 
-# Compatibility view for expand-phase readers/tests.
-SETTINGS = config.SETTINGS
 
 
 DEFAULT_PREFERENCES = {

@@ -17,7 +17,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 import config
-from config import DATA_DIR, DEPRECATED_MODEL_PROVIDERS, MODELS, UPLOADS_DIR, get_integration, get_secret, integration_enabled, update_config
+from config import DATA_DIR, DEPRECATED_MODEL_PROVIDERS, MODELS, SETTINGS, UPLOADS_DIR, get_integration, get_secret, integration_enabled, update_config, update_integration
 from camera import CAM_CHECK_CMD
 from activity import is_activity_tracking_enabled
 from lounge_friends import redact_visitor_key
@@ -28,8 +28,6 @@ from autonomy_state import autonomy_prompt_text
 from database import get_db
 from ws import manager
 
-# Compatibility view for expand-phase readers/tests.
-SETTINGS = config.SETTINGS
 
 
 CAPABILITY_SETTINGS_KEY = "ai_prompt_capabilities"
@@ -373,6 +371,12 @@ def set_capability_enabled(key: str, enabled: bool) -> dict:
         settings = dict(_prompt_settings())
         settings[key] = bool(enabled)
         update_config({CAPABILITY_SETTINGS_KEY: settings})
+    if key == "expressive_voice":
+        # The registry reads the integration mirror; keep them in agreement
+        # from the capability switch that actually gates synthesis.
+        update_integration(
+            "elevenlabs", {"expressive_voice_enabled": bool(enabled)}
+        )
     if key == "ankni":
         from ankni_ai import invalidate_permission
         invalidate_permission()
@@ -435,8 +439,6 @@ def _unavailable_reason(key: str) -> str:
         if not get_integration("luckin").get("enabled", False):
             return "瑞幸 MCP 未开启"
         return "瑞幸 MCP Token 未配置"
-    if key == "music":
-        return "网易云音乐集成未开启"
     return ""
 
 

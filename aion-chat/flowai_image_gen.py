@@ -14,7 +14,7 @@ from pathlib import Path
 import httpx
 
 from album import MAX_IMAGE_BYTES, save_generated_image
-from config import validate_flowai_model
+from config import integration_enabled, validate_flowai_model
 from codex_app_server import _close_process, _request, _write_json
 from codex_image_gen import _prepare_reference_paths
 
@@ -127,6 +127,8 @@ def _check_reference_limit(refs, limit):
 
 async def generate_flowai_image(prompt, is_selfie, source_identity, *, model, references=None,
                                 flow_job_id=None, on_flow_job=None):
+    if not integration_enabled('flowwall_image'):
+        raise ValueError('FlowWall 生图集成未开启')
     from image_anchors import format_reference_label
     if not flow_job_id:
         model = validate_flowai_model(model)

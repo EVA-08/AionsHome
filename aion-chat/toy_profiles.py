@@ -2,10 +2,8 @@
 from contextvars import ContextVar
 from uuid import uuid4
 import config
-from config import update_config
+from config import SETTINGS, update_config
 
-# Compatibility view for expand-phase readers/tests.
-SETTINGS = config.SETTINGS
 
 PROFILES = ('sosexy', 'svakom', 'ankni')
 _epoch = uuid4().hex

@@ -53,7 +53,6 @@ class IntegrationSpec:
     display_name: str
     enabled_path: tuple[str, ...]
     requirements: tuple[Requirement, ...] = ()
-    enabled_when: Callable[[Mapping[str, Any]], bool] | None = None
 
 
 # ── Small readers ────────────────────────────────────────────────────────────
@@ -182,15 +181,25 @@ def _taobao_http(ctx: _Context) -> bool:
     return transport == "http"
 
 
-def _taobao_cli_script_configured(ctx: _Context) -> bool:
+def _taobao_cli(ctx: _Context) -> Mapping[str, Any]:
     cli = _get(ctx.config, ("integrations", "taobao", "cli"))
-    return isinstance(cli, Mapping) and _has_value(cli.get("script"))
+    return cli if isinstance(cli, Mapping) else {}
+
+
+def _taobao_node_configured(ctx: _Context) -> bool:
+    return _has_value(_taobao_cli(ctx).get("node"))
+
+
+def _taobao_node_file(ctx: _Context) -> bool:
+    return Path(_text(_taobao_cli(ctx).get("node"))).expanduser().is_file()
+
+
+def _taobao_cli_script_configured(ctx: _Context) -> bool:
+    return _has_value(_taobao_cli(ctx).get("script"))
 
 
 def _taobao_cli_script(ctx: _Context) -> Path:
-    cli = _get(ctx.config, ("integrations", "taobao", "cli"))
-    script = _text(cli.get("script")) if isinstance(cli, Mapping) else ""
-    return Path(script).expanduser()
+    return Path(_text(_taobao_cli(ctx).get("script"))).expanduser()
 
 
 # ── Registry ─────────────────────────────────────────────────────────────────
@@ -291,7 +300,20 @@ _SPECS: tuple[IntegrationSpec, ...] = (
         "淘宝",
         ("integrations", "taobao", "enabled"),
         (
-            _require_binary("node", when=_taobao_native),
+            # The runtime accepts an absolute configured node path and only
+            # falls back to PATH when ``cli.node`` is unset.
+            Requirement(
+                check=_taobao_node_file,
+                reason=lambda: "未找到文件：淘宝 Node",
+                applies=lambda ctx: _taobao_native(ctx)
+                and _taobao_node_configured(ctx),
+            ),
+            Requirement(
+                check=lambda ctx: bool(ctx.which("node")),
+                reason=lambda: "未找到本地命令：node",
+                applies=lambda ctx: _taobao_native(ctx)
+                and not _taobao_node_configured(ctx),
+            ),
             _require_config(
                 ("integrations", "taobao", "url"),
                 "淘宝 HTTP MCP 地址",
@@ -423,8 +445,6 @@ INTEGRATION_DISPLAY_NAMES: dict[str, str] = {
 
 
 def _enabled(spec: IntegrationSpec, config: Mapping[str, Any]) -> bool:
-    if spec.enabled_when is not None:
-        return bool(spec.enabled_when(config))
     return _bool_at(config, spec.enabled_path)
 
 
@@ -449,12 +469,12 @@ def integration_statuses(
     find_spec: Callable[[str], Any] | None = None,
     which: Callable[[str], Any] | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """Return ``{integration_id: {enabled, ready, reason}}`` for every adapter.
+    """Return ``{integration_id: {enabled, ready, reason}}`` per integration.
 
     ``enabled`` is read from the effective config snapshot. ``ready`` is true
     only when the switch is on and every requirement is present. The reason is
     the first missing requirement in Chinese, or exactly ``未开启`` when the
-    adapter is off. Secret values are never included in a reason.
+    integration is off. Secret values are never included in a reason.
     """
     if config_snapshot is None or get_secret is None or data_root is None:
         import config as config_module

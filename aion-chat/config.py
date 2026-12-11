@@ -192,7 +192,12 @@ class _ReadOnlySettings(Mapping):
         self._data = data
 
     def __getitem__(self, key: str) -> Any:
-        return self._data[key]
+        # Nested dicts/lists are copied so a caller cannot mutate the live
+        # snapshot through ``SETTINGS["home_layout"]["positions"][...] = ...``.
+        value = self._data[key]
+        if isinstance(value, (dict, list, set)):
+            return copy.deepcopy(value)
+        return value
 
     def __iter__(self):
         return iter(self._data)
@@ -203,8 +208,14 @@ class _ReadOnlySettings(Mapping):
     def __repr__(self) -> str:
         return repr(self._data)
 
+    def get(self, key: str, default: Any = None) -> Any:
+        try:
+            return self[key]
+        except KeyError:
+            return default
+
     def copy(self) -> dict[str, Any]:
-        return dict(self._data)
+        return copy.deepcopy(self._data)
 
     def _read_only(self, *args, **kwargs):
         raise TypeError(
@@ -386,19 +397,25 @@ def update_config(updates: dict) -> None:
 
 
 def apply_settings(
-    updates: dict, *, clear_secrets: "list[str] | tuple[str, ...] | None" = None
+    updates: dict,
+    *,
+    clear_secrets: "list[str] | tuple[str, ...] | None" = None,
+    integration_updates: dict | None = None,
 ) -> config_store.StoreState:
     """Validate and persist a combined settings request in one store write.
 
     Used by ``PUT /api/settings`` and the small settings toggles so both
-    config.json and secrets.json change together or not at all. The in-memory
-    flat view is swapped only after the write succeeds.
+    config.json and secrets.json change together or not at all.
+    ``integration_updates`` carries nested integration changes (for example
+    enabling an adapter) in the same atomic write. The in-memory flat view is
+    swapped only after the write succeeds.
     """
     global _STORE_STATE
     state = config_store.apply_settings(
         DATA_DIR,
         updates,
         clear_secrets=clear_secrets,
+        integration_updates=integration_updates,
         environ=os.environ,
         legacy_settings_path=None,
     )
@@ -454,7 +471,7 @@ def openai_compatible_url(base_url: str, endpoint: str = "/chat/completions") ->
         return f"{base}{path}"
     return f"{base}/v1{path}"
 
-SENTINEL_ROUTES = {"original", "codex_luna"}
+SENTINEL_ROUTES = set(config_store.SENTINEL_ROUTES)
 
 
 def normalize_sentinel_route(value) -> str:
@@ -657,11 +674,11 @@ def _read_antigravity_models() -> dict:
 
 ANTIGRAVITY_MODELS = _read_antigravity_models()
 
-_DEFAULT_VERTEX_CREDENTIALS_PATH = Path(
-    os.environ.get("LOCALAPPDATA") or Path.home() / ".local" / "share"
-) / "AionsHome" / "credentials" / "vertex.json"
+# Reuse the store's default + env allowlist so this compatibility constant
+# cannot drift from the effective ``models.vertex_credentials_path``.
 VERTEX_CREDENTIALS_PATH = Path(
-    os.environ.get("VERTEX_CREDENTIALS_PATH") or _DEFAULT_VERTEX_CREDENTIALS_PATH
+    config_snapshot().get("models", {}).get("vertex_credentials_path")
+    or config_store.default_vertex_credentials_path()
 ).expanduser()
 
 BUILTIN_MODELS = {

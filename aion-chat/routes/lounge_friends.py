@@ -12,7 +12,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict
 
 from chatroom import get_chatroom_names
-from config import DATA_DIR
+from config import DATA_DIR, integration_enabled as _integration_enabled
 from database import get_db
 from lounge_friends import LoungeFriend, LoungeFriendStore
 from lounge_receptions import LoungeReceptionHistory, RECEPTION_PREFIX
@@ -180,6 +180,7 @@ def create_router(
     task_registry=lounge_visit_tasks,
     reception_history: LoungeReceptionHistory | None = None,
     live_chat_available: Callable[[], bool] = lambda: True,
+    integration_enabled: Callable[[str], bool] = _integration_enabled,
 ) -> APIRouter:
     router = APIRouter(tags=["lounge-friends"])
     receptions = reception_history if reception_history is not None else LoungeReceptionHistory()
@@ -301,6 +302,8 @@ def create_router(
 
     @router.post("/api/lounge-friends/{friend_id}/test")
     async def test_lounge_friend(friend_id: str, body: ActorBody):
+        if not integration_enabled("lounge_mcp"):
+            raise HTTPException(status_code=403, detail="好友会客室 MCP 未开启")
         friend = owned_friend(body.actor_id, friend_id)
         connection_id = f"visitor-lounge-test:{uuid.uuid4().hex}"
         try:
@@ -325,6 +328,8 @@ def create_router(
 
     @router.post("/api/lounge-friends/{friend_id}/visit")
     async def visit_lounge_friend(friend_id: str, body: ManualVisitBody):
+        if not integration_enabled("lounge_mcp"):
+            raise HTTPException(status_code=403, detail="好友会客室 MCP 未开启")
         if not live_chat_available():
             raise HTTPException(status_code=403, detail="即时串门暂未开放")
         friend = owned_friend(body.actor_id, friend_id)
@@ -369,7 +374,7 @@ def create_router(
             visits = await repository.recent(actor_id, friend_id, limit)
         visits = [dict(visit, direction="outbound") for visit in visits]
         warning = ""
-        if friend_id is None:
+        if friend_id is None and integration_enabled("lounge_receptions"):
             try:
                 visits.extend(await receptions.recent(actor_id, limit))
             except (OSError, ValueError, sqlite3.Error):
@@ -381,6 +386,8 @@ def create_router(
     async def lounge_visit_detail(visit_id: str, actor_id: str):
         require_actor(actor_id)
         if visit_id.startswith(RECEPTION_PREFIX):
+            if not integration_enabled("lounge_receptions"):
+                raise HTTPException(status_code=404, detail="Visit not found")
             try:
                 visit = await receptions.get(actor_id, visit_id)
             except (OSError, ValueError, sqlite3.Error):

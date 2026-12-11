@@ -143,6 +143,47 @@ async def update_home_layout(body: HomeLayoutUpdate):
     config.apply_settings({"home_layout": layout})
     return {"ok": True, "layout": layout}
 
+_ELEVENLABS_FIELDS = (
+    "elevenlabs_tts_key",
+    "elevenlabs_tts_model",
+    "elevenlabs_aion_voice_id",
+    "elevenlabs_connor_voice_id",
+)
+_MINIMAX_FIELDS = (
+    "minimax_tts_key",
+    "minimax_tts_model",
+    "minimax_aion_voice_id",
+    "minimax_connor_voice_id",
+)
+
+
+def _adapter_integration_updates(updates: Dict[str, Any]) -> Dict[str, Any]:
+    """Enable adapters whose key/provider/voice is being configured.
+
+    Clearing a value never disables the integration; readiness then reports the
+    missing key. This keeps the settings UI and the registry in agreement.
+    """
+    integration_updates: Dict[str, Any] = {}
+
+    def enable(section: str) -> None:
+        integration_updates.setdefault(section, {})["enabled"] = True
+
+    if any(str(updates.get(field) or "").strip() for field in _ELEVENLABS_FIELDS):
+        enable("elevenlabs")
+    if any(str(updates.get(field) or "").strip() for field in _MINIMAX_FIELDS):
+        enable("minimax_tts")
+    if updates.get("asr_provider") == "dashscope":
+        enable("dashscope_asr")
+    if updates.get("image_gen_provider") == "codex":
+        enable("codex_image")
+    if updates.get("image_gen_provider") == "flowai":
+        enable("flowwall_image")
+    # Lyria reuses the Gemini key.
+    if str(updates.get("gemini_key") or "").strip():
+        enable("lyria_song")
+    return integration_updates
+
+
 def _submitted(body: Any, field: str) -> bool:
     """True when the client explicitly sent a non-null value for ``field``.
 
@@ -490,7 +531,11 @@ async def update_settings(body: SettingsUpdate):
 
     # ── Validate everything, then persist both files in one lock ────────
     try:
-        config.apply_settings(updates, clear_secrets=clear_secrets)
+        config.apply_settings(
+            updates,
+            clear_secrets=clear_secrets,
+            integration_updates=_adapter_integration_updates(updates),
+        )
     except config.ConfigValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except config.ConfigLockTimeout as exc:
@@ -559,7 +604,10 @@ class SongGenToggle(BaseModel):
 
 @router.put("/api/settings/song-gen")
 async def update_song_gen_setting(body: SongGenToggle):
-    config.apply_settings({"song_gen_enabled": body.enabled})
+    config.apply_settings(
+        {"song_gen_enabled": body.enabled},
+        integration_updates={"lyria_song": {"enabled": True}} if body.enabled else None,
+    )
     return {"ok": True, "song_gen_enabled": body.enabled}
 
 # ── 微信桥接设置 ─────────────────────────────────
@@ -840,10 +888,16 @@ class TTSRequest(BaseModel):
 
 @router.post("/api/tts")
 async def tts_synthesize(body: TTSRequest):
-    if body.voice.startswith("elevenlabs:") and not get_key("elevenlabs"):
-        raise HTTPException(400, "未配置 ElevenLabs API Key")
-    if body.voice.startswith(MINIMAX_VOICE_PREFIX) and not get_key("minimax"):
-        return Response(content=json.dumps({"error": "未配置 MiniMax 订阅 Key"}), status_code=400, media_type="application/json")
+    if body.voice.startswith("elevenlabs:"):
+        if not config.integration_enabled("elevenlabs"):
+            raise HTTPException(400, "ElevenLabs 语音集成未开启")
+        if not get_key("elevenlabs"):
+            raise HTTPException(400, "未配置 ElevenLabs API Key")
+    if body.voice.startswith(MINIMAX_VOICE_PREFIX):
+        if not config.integration_enabled("minimax_tts"):
+            return Response(content=json.dumps({"error": "MiniMax 语音集成未开启"}), status_code=400, media_type="application/json")
+        if not get_key("minimax"):
+            return Response(content=json.dumps({"error": "未配置 MiniMax 订阅 Key"}), status_code=400, media_type="application/json")
     if not body.voice.startswith(("edge:", MINIMAX_VOICE_PREFIX, "elevenlabs:")) and not get_key("siliconflow"):
         return Response(content=json.dumps({"error": "未配置硅基流动 API Key"}), status_code=400, media_type="application/json")
     if not body.text.strip():
@@ -911,7 +965,11 @@ async def tts_voice_list():
         voice_id for sender in ("aion", "connor")
         if (voice_id := str(SETTINGS.get(f"elevenlabs_{sender}_voice_id") or "").strip())
     ))
-    if get_key("elevenlabs") and selected_eleven_ids:
+    if (
+        get_key("elevenlabs")
+        and selected_eleven_ids
+        and config.integration_enabled("elevenlabs")
+    ):
         catalog = {}
         try:
             catalog = {v["uri"]: v for v in await elevenlabs_tts.list_voices()}
@@ -922,7 +980,7 @@ async def tts_voice_list():
             eleven_voices.append(catalog.get(uri) or {"uri": uri, "customName": voice_id, "provider": "elevenlabs"})
     edge_voices = [v for v in EDGE_VOICES if v["uri"] in SETTINGS.get("edge_tts_favorites", [])]
     minimax_voices = []
-    if get_key("minimax"):
+    if get_key("minimax") and config.integration_enabled("minimax_tts"):
         try:
             from chatroom import get_chatroom_names
             _user_name, aion_name, connor_name = get_chatroom_names()

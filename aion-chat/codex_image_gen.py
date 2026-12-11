@@ -17,6 +17,7 @@ from ai_providers import (
 )
 from album import save_generated_image
 from codex_app_server import CodexAppServerError, stream_codex_app_server
+from config import integration_enabled
 
 CODEX_IMAGE_AGENT = 'gpt-6.1-sol'
 CODEX_IMAGE_MODEL = 'codex/image-generation'
@@ -175,6 +176,8 @@ async def _generate_with_backup(env, workspace, request, paths):
 
 
 async def generate_codex_image(prompt, is_selfie=False, source_identity='', *, references=None):
+    if not integration_enabled('codex_image'):
+        raise ValueError('Codex 生图集成未开启')
     if not _CODEX_SCRIPT:
         raise RuntimeError('未安装 Codex CLI')
     from image_anchors import format_reference_label

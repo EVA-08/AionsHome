@@ -240,6 +240,71 @@ def test_wechat_webhook_needs_url_and_token(tmp_path):
     assert status == {"enabled": True, "ready": True, "reason": ""}
 
 
+def test_taobao_accepts_a_configured_node_and_script_without_path_lookup(tmp_path):
+    config = default_config()
+    taobao = config["integrations"]["taobao"]
+    taobao["enabled"] = True
+    node = tmp_path / "node" / "node.exe"
+    script = tmp_path / "taobao" / "cli-rpc.js"
+    node.parent.mkdir(parents=True)
+    script.parent.mkdir(parents=True)
+    node.write_text("", encoding="utf-8")
+    script.write_text("// cli", encoding="utf-8")
+    taobao["cli"] = {"node": str(node), "script": str(script)}
+
+    status = evaluate(tmp_path, config, which=lambda name: None)["taobao"]
+
+    assert status == {"enabled": True, "ready": True, "reason": ""}
+
+
+def test_taobao_configured_cli_script_must_exist(tmp_path):
+    config = default_config()
+    taobao = config["integrations"]["taobao"]
+    taobao["enabled"] = True
+    node = tmp_path / "node.exe"
+    node.write_text("", encoding="utf-8")
+    taobao["cli"] = {"node": str(node), "script": str(tmp_path / "missing-cli.js")}
+
+    status = evaluate(tmp_path, config, which=lambda name: None)["taobao"]
+
+    assert status["ready"] is False
+    assert "淘宝 CLI 脚本" in status["reason"]
+
+
+def test_taobao_unconfigured_node_falls_back_to_path(tmp_path):
+    config = default_config()
+    taobao = config["integrations"]["taobao"]
+    taobao["enabled"] = True
+    script = tmp_path / "cli-rpc.js"
+    script.write_text("// cli", encoding="utf-8")
+    taobao["cli"] = {"script": str(script)}
+
+    missing = evaluate(tmp_path, config, which=lambda name: None)["taobao"]
+    assert missing["ready"] is False
+    assert missing["reason"] == "未找到本地命令：node"
+
+    found = evaluate(
+        tmp_path, config, which=lambda name: "/usr/bin/node" if name == "node" else None
+    )["taobao"]
+    assert found == {"enabled": True, "ready": True, "reason": ""}
+
+
+def test_taobao_configured_node_does_not_silently_fall_back_to_path(tmp_path):
+    config = default_config()
+    taobao = config["integrations"]["taobao"]
+    taobao["enabled"] = True
+    script = tmp_path / "cli-rpc.js"
+    script.write_text("// cli", encoding="utf-8")
+    taobao["cli"] = {"node": str(tmp_path / "missing-node.exe"), "script": str(script)}
+
+    status = evaluate(
+        tmp_path, config, which=lambda name: "/usr/bin/node" if name == "node" else None
+    )["taobao"]
+
+    assert status["ready"] is False
+    assert "Node" in status["reason"]
+
+
 def test_missing_lounge_database_reasons(tmp_path):
     config = default_config()
     config["integrations"]["lounge_receptions"]["enabled"] = True

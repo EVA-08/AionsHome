@@ -106,7 +106,9 @@ async def save_credentials(request: Request):
         import config
         # The credential source of truth is the config store, never the legacy
         # file. App ids stay non-secret; each actor gets its own dotted secret.
-        config.update_integration('qq', {'app_ids': {actor: app_id}})
+        config.update_integration(
+            'qq', {'app_ids': {actor: app_id}, 'enabled': True}
+        )
         config.set_secret(
             f'integrations.qq.app_ids.{actor}.app_secret', secret
         )

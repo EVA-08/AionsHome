@@ -9,10 +9,19 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import pytest
+
 import autonomy
+import config
 from lounge_friends import LoungeFriend, LoungeFriendStore
 from lounge_visit import LoungeVisitResult
 from lounge_visit_status import VisitStatusHandle
+
+
+@pytest.fixture(autouse=True)
+def _enable_lounge_mcp(monkeypatch):
+    """These tests focus on visit orchestration, not the integration switch."""
+    monkeypatch.setattr(config, "integration_enabled", lambda _name: True)
 
 
 def test_activity_timeline_builds_safe_autonomous_visit_cards():
