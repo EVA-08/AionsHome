@@ -34,6 +34,15 @@ from .cli import CliTransport
 from .errors import CancelledError as ProviderCancelledError
 from .errors import ConfigError, ProviderError
 from .http import HttpJsonClient
+from .image.contracts import (
+    ImageCapabilities,
+    ImageProvider,
+    ImageRequest,
+    ImageResult,
+    ProgressCallback,
+)
+from .image.gemini import GeminiImageProvider
+from .image.openai_api import OpenAIImageProvider
 from .search.base import SearchProvider
 from .search.tavily import TavilySearchProvider
 from .search.types import ExtractResult, SearchResult
@@ -51,6 +60,7 @@ __all__ = [
     "BoundTtsProvider",
     "ProviderRegistry",
     "RegistryStatus",
+    "BoundImageProvider",
     "build_registry",
 ]
 
@@ -271,6 +281,76 @@ class BoundAsrProvider:
             )
 
 
+class BoundImageProvider:
+    """One image adapter resolved for a route, with the usage boundary attached."""
+
+    capability = "image"
+
+    def __init__(
+        self,
+        adapter: ImageProvider,
+        *,
+        sink: UsageSink,
+    ) -> None:
+        self._adapter = adapter
+        self._sink = sink
+
+    @property
+    def provider_id(self) -> str:
+        return getattr(self._adapter, "provider_id", "")
+
+    @property
+    def capabilities(self) -> ImageCapabilities:
+        return self._adapter.capabilities
+
+    async def generate(
+        self,
+        request: ImageRequest,
+        progress: ProgressCallback | None = None,
+    ) -> ImageResult:
+        started_at = time.time()
+        outcome = "success"
+        error: BaseException | None = None
+        model = request.model or ""
+        try:
+            return await self._adapter.generate(request, progress)
+        except ProviderCancelledError as exc:
+            outcome, error = "cancelled", exc
+            raise
+        except (asyncio.CancelledError, GeneratorExit):
+            outcome = "cancelled"
+            raise
+        except ProviderError as exc:
+            outcome, error = "error", exc
+            raise
+        except Exception as exc:  # bubble programming errors, still record the call
+            outcome, error = "error", exc
+            raise
+        finally:
+            finished_at = time.time()
+            category = getattr(error, "category", None)
+            if category is None and outcome == "cancelled":
+                category = "cancelled"
+            elif category is None and error is not None:
+                category = type(error).__name__
+            metadata = dict(request.metadata)
+            self._sink.record(
+                UsageRecord(
+                    capability=self.capability,
+                    provider=self.provider_id,
+                    model=model,
+                    started_at=started_at,
+                    finished_at=finished_at,
+                    latency_ms=round(max(0.0, finished_at - started_at) * 1000, 3),
+                    outcome=outcome,
+                    error_category=category,
+                    error_message=str(error) if error is not None else None,
+                    trace_label=str(metadata.get("trace_label", "") or ""),
+                    metadata=metadata,
+                )
+            )
+
+
 class BoundTtsProvider:
     """One TTS adapter resolved for a voice, with the usage boundary attached."""
 
@@ -451,6 +531,7 @@ class ProviderRegistry:
         adapters: Mapping[str, ChatProvider],
         asr_adapters: Mapping[str, AsrProvider] | None = None,
         tts_adapters: Mapping[str, TtsProvider] | None = None,
+        image_adapters: Mapping[str, ImageProvider] | None = None,
         config_snapshot: Mapping[str, Any] | None = None,
         probes: Mapping[str, Any] | None = None,
         generation: str = "0",
@@ -463,6 +544,7 @@ class ProviderRegistry:
         self._adapters = dict(adapters)
         self._asr_adapters = dict(asr_adapters or {})
         self._tts_adapters = dict(tts_adapters or {})
+        self._image_adapters = dict(image_adapters or {})
         self._config = dict(config_snapshot or {})
         self._probes = dict(probes or {})
         self._usage_sink = usage_sink or NullUsageSink()
@@ -578,6 +660,26 @@ class ProviderRegistry:
             ready=ready,
             reason="" if ready else "缺少语音转文字 API Key",
         )
+
+    def image(self, provider_id: str) -> BoundImageProvider:
+        adapter = self._image_adapters.get(provider_id)
+        if adapter is None:
+            raise ConfigError(
+                f"生图 Provider 未就绪: {provider_id}",
+                provider=provider_id,
+                capability="image",
+            )
+        return BoundImageProvider(adapter, sink=self._usage_sink)
+
+    def image_capabilities(self, provider_id: str) -> ImageCapabilities:
+        adapter = self._image_adapters.get(provider_id)
+        if adapter is None:
+            raise ConfigError(
+                f"生图 Provider 未就绪: {provider_id}",
+                provider=provider_id,
+                capability="image",
+            )
+        return adapter.capabilities
 
     def search(self) -> BoundSearchProvider:
         adapter = self._search_adapter
@@ -830,6 +932,10 @@ def build_registry(
         "openai": OpenAIAsrProvider(http=http),
         "dashscope": DashScopeAsrProvider(ws_factory=options.get("ws")),
     }
+    image_adapters: dict[str, ImageProvider] = {
+        "gemini": GeminiImageProvider(get_secret, http=http),
+        "openai_api": OpenAIImageProvider(http=http),
+    }
     sleep = options.get("sleep")
     tts_adapters: dict[str, TtsProvider] = {
         "siliconflow": SiliconFlowTtsProvider(get_secret, http=http, sleep=sleep),
@@ -866,6 +972,7 @@ def build_registry(
         adapters=adapters,
         asr_adapters=asr_adapters,
         tts_adapters=tts_adapters,
+        image_adapters=image_adapters,
         config_snapshot=config_snapshot,
         probes=probes,
         generation=str(generation),
