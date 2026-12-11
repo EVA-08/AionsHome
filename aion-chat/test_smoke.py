@@ -148,7 +148,7 @@ def test_main_path_smoke(smoke_app, smoke_settings, smoke_fake_providers):
     assert [route["id"] for route in body["custom_model_routes"]] == ["smoke_route"]
 
     top_secret = smoke_settings["gemini_key"]
-    short_secret = smoke_settings["aipro_key"]
+    short_secret = smoke_settings["siliconflow_key"]
     eight_secret = smoke_settings["tavily_api_key"]
     image_secret = smoke_settings["image_gen_api_presets"][0]["api_key"]
     route_secret = smoke_settings["custom_model_routes"][0]["api_key"]
@@ -165,7 +165,7 @@ def test_main_path_smoke(smoke_app, smoke_settings, smoke_fake_providers):
         assert set(masked[4:-4]) == {"*"}, label
 
     _assert_mask_covers(body["gemini_key_masked"], top_secret, "gemini_key_masked")
-    assert body["aipro_key_masked"] == "****"
+    assert body["siliconflow_key_masked"] == "****"
     # Exactly 8 characters must also collapse to the fixed mask, never echo.
     assert body["tavily_api_key_masked"] == "****"
     _assert_mask_covers(

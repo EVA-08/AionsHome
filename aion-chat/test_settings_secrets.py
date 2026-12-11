@@ -45,7 +45,7 @@ def seed_values() -> dict:
     return {
         "gemini_key": TOP_SECRET,
         # Short secret: mask must hide it, never echo plaintext.
-        "aipro_key": SHORT_SECRET,
+        "siliconflow_key": SHORT_SECRET,
         "asr_api_key": ASR_SECRET,
         "elevenlabs_tts_key": ELEVEN_SECRET,
         "luckin_mcp_token": LUCKIN_SECRET,
@@ -138,7 +138,7 @@ def test_get_settings_hides_every_secret_shape(pinned_settings, app_client):
     # Top-level secrets are replaced by their masked names.
     for field in (
         "gemini_key",
-        "aipro_key",
+        "siliconflow_key",
         "asr_api_key",
         "elevenlabs_tts_key",
         "luckin_mcp_token",
@@ -147,7 +147,7 @@ def test_get_settings_hides_every_secret_shape(pinned_settings, app_client):
         assert field not in body
 
     assert body["gemini_key_masked"] == expected_mask(TOP_SECRET)
-    assert body["aipro_key_masked"] == "****"
+    assert body["siliconflow_key_masked"] == "****"
     assert body["asr_api_key_masked"] == expected_mask(ASR_SECRET)
     assert body["elevenlabs_tts_key_masked"] == expected_mask(ELEVEN_SECRET)
     assert body["luckin_mcp_token_masked"] == expected_mask(LUCKIN_SECRET)

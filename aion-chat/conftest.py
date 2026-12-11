@@ -213,7 +213,7 @@ def smoke_settings_seed() -> dict:
     return {
         "gemini_key": SMOKE_TOP_LEVEL_SECRET,
         # Short secret: the mask must hide it too instead of echoing it.
-        "aipro_key": SMOKE_SHORT_SECRET,
+        "siliconflow_key": SMOKE_SHORT_SECRET,
         # Boundary length: must collapse to the fixed mask, never itself.
         "tavily_api_key": SMOKE_EIGHT_SECRET,
         "image_gen_provider": "existing",
