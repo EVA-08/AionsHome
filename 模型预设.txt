@@ -1,10 +1,25 @@
-硅基流动模型：
-Pro/zai-org/GLM-5（已内置）
-Pro/zai-org/GLM-4.7
-Pro/moonshotai/Kimi-K2.5（已内置）
+Gemini（官方 API，内置）：
+官3.8h → gemini-3.8-flash
+官hydrogen → gemini-4-hydrogen
+官neon → gemini-4-neon
+官Argon → gemini-4-argon
+官Carbon → gemini-4-carbon
 
-Gemini模型：
-gemini-3.1-flash-lite
-gemini-2.5-pro
-gemini-3-flash-preview
-gemini-3.1-pro-preview
+Vertex（Google Cloud Vertex AI，配置本机凭证后启用）：
+Ver·3.8h → gemini-3.8-flash
+Ver·Hydrogen(M) → gemini-4-hydrogen
+Ver·Argon → gemini-4-argon
+Ver·Carbon → gemini-4-carbon
+Ver·Neon(H) / Ver·Neon(L) → gemini-4-neon
+
+Codex CLI（本地子进程，内置）：
+Codex-5.6-Sol → gpt-5.6-sol
+Codex-6.1-Sol → gpt-6.1-sol
+Codex-6.2-Sol → gpt-6.2-sol
+
+Antigravity ACP：由本机 ACP 模型目录自动发现
+
+自定义 OpenAI 兼容：在设置页配置 base_url / api_key / model
+
+哨兵：gemini-3.1-flash-lite（也可切换 Codex Luna 或自定义 OpenAI 兼容线路）
+向量：gemini-embedding-001
