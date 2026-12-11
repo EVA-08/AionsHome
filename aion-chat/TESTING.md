@@ -50,8 +50,10 @@ cd aion-chat
 python -m pytest -m smoke
 ```
 
-命令行上的 `-m smoke` 会覆盖 `addopts` 里的默认 `-m` 表达式。在 T6 落地 smoke 之前，
-`-m smoke` 收集到 0 项是允许的，`check` 脚本会接受 pytest 的退出码 5（未收集到测试）。
+命令行上的 `-m smoke` 会覆盖 `addopts` 里的默认 `-m` 表达式。smoke 已在 T6 落地：
+不带额外过滤参数运行 `check` 时，smoke 必须至少收集并跑过一个用例，退出码 5（未收集到
+测试）会被视为失败。只有调用 `check` 时额外传入了 pytest 过滤参数（例如 `-k`）导致
+smoke 被筛掉，脚本才接受退出码 5。
 
 ## marker 含义
 

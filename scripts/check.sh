@@ -102,7 +102,11 @@ run_with_timeout "$python" -m pytest -m smoke -q -p no:cacheprovider "$@"
 smoke_status=$?
 set -e
 if [ "$smoke_status" -eq 5 ]; then
-    echo "check.sh: no smoke tests collected yet (allowed until T6 lands)."
+    if [ "$#" -eq 0 ]; then
+        echo "check.sh: smoke suite collected no tests; the smoke gate must run at least one test." >&2
+        exit 5
+    fi
+    echo "check.sh: no smoke tests matched the extra pytest filters; skipping the smoke gate."
     smoke_status=0
 fi
 if [ "$smoke_status" -ne 0 ]; then

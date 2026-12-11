@@ -102,7 +102,11 @@ if ($defaultStatus -ne 0) {
 Write-Host '==> Smoke suite'
 $smokeStatus = Invoke-Pytest -Arguments (@('-m', 'pytest', '-m', 'smoke', '-q', '-p', 'no:cacheprovider') + $pytestArgs) -TimeoutSeconds $timeoutSeconds
 if ($smokeStatus -eq 5) {
-    Write-Host 'check.ps1: no smoke tests collected yet (allowed until T6 lands).'
+    if ($pytestArgs.Count -eq 0) {
+        Write-Host 'check.ps1: smoke suite collected no tests; the smoke gate must run at least one test.' -ForegroundColor Red
+        exit 5
+    }
+    Write-Host 'check.ps1: no smoke tests matched the extra pytest filters; skipping the smoke gate.'
     $smokeStatus = 0
 }
 if ($smokeStatus -ne 0) {
