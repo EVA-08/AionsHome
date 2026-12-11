@@ -208,7 +208,7 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
             seen.append(kwargs.get('include_thoughts', False))
             yield 'OK'
         with patch.dict(ai_providers.MODELS, {'unit-gemini': {'provider': 'gemini', 'model': 'unit'}}), \
-             patch('ai_providers.call_gemini', new=provider):
+             patch('ai_providers._call_gemini_via_registry', new=provider):
             for wanted in (False, True):
                 _ = [chunk async for chunk in ai_providers.stream_ai(
                     messages, 'unit-gemini', {}, include_device_context=False, include_thoughts=wanted)]

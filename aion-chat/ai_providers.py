@@ -27,6 +27,20 @@ import antigravity_acp
 from config import antigravity_model_supports_audio
 from config import VERTEX_CREDENTIALS_PATH
 from stream_safety import StreamActivity
+from providers import (
+    ActivityChunk,
+    CancelledError as ProviderCancelledError,
+    ChatMessage,
+    ChatPart,
+    ChatRequest,
+    ProviderError as RegistryProviderError,
+    ReasoningChunk,
+    StatusChunk,
+    TextChunk,
+    ToolCallChunk,
+    UsageChunk,
+    build_registry,
+)
 
 # CLI 状态前缀：yield 此前缀的 chunk 会被 _bg_generate 拦截为状态事件，不送入 TTS 和正文
 CLI_STATUS_PREFIX = "\x00CLI_STATUS:"
@@ -547,6 +561,186 @@ async def _stream_gemini(messages, url, headers, meta, temperature, max_tokens, 
                             return
                     except:
                         pass
+
+
+# ── P3 Provider Registry（Gemini 线路） ─────────────
+_RUNTIME_REGISTRY = None
+_RUNTIME_REGISTRY_GENERATION = None
+
+
+def _runtime_registry():
+    """Build/cache the runtime registry from the current config generation.
+
+    ``providers`` never imports config; the business layer passes a read-only
+    snapshot plus the secret accessor at call time.
+    """
+    global _RUNTIME_REGISTRY, _RUNTIME_REGISTRY_GENERATION
+    import config as config_module
+
+    snapshot = config_module.config_snapshot()
+    models = {
+        key: {name: value for name, value in cfg.items() if name != "api_key"}
+        for key, cfg in config_module.MODELS.items()
+    }
+    secret = config_module.get_secret("gemini_key")
+    generation = hashlib.sha256(
+        json.dumps([snapshot, models, secret], sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()
+    if _RUNTIME_REGISTRY is None or _RUNTIME_REGISTRY_GENERATION != generation:
+        _RUNTIME_REGISTRY = build_registry(
+            snapshot,
+            config_module.get_secret,
+            models=models,
+            generation=generation,
+        )
+        _RUNTIME_REGISTRY_GENERATION = generation
+    return _RUNTIME_REGISTRY
+
+
+def _chat_messages_for_gemini(messages: list, *, include_audio: bool) -> tuple:
+    """Normalize business history into the provider-neutral chat contract.
+
+    Attachment file resolution stays here; the adapter only sees bytes and
+    MIME types.  The resulting Gemini payload matches the legacy
+    ``build_gemini_contents`` output exactly.
+    """
+    chat_messages = []
+    for message in messages:
+        if message.get("role") == "system":
+            continue
+        role = "user" if message.get("role") == "user" else "assistant"
+        content = message.get("content") or ""
+        parts = []
+        if content:
+            parts.append(ChatPart(kind="text", text=content))
+        attachments = message.get("attachments", [])
+        if isinstance(attachments, str):
+            try:
+                attachments = json.loads(attachments) if attachments else []
+            except Exception:
+                attachments = []
+        if attachments and message.get("role") == "user":
+            for attachment in attachments:
+                path = _resolve_attachment_path(attachment)
+                if not path or not path.exists():
+                    continue
+                mime = _attachment_mime_type(attachment, path)
+                if mime.startswith("audio/") and not include_audio:
+                    continue
+                try:
+                    data = path.read_bytes()
+                except OSError:
+                    continue
+                parts.append(ChatPart(kind="media", data=data, mime_type=mime))
+        if not parts:
+            parts.append(ChatPart(kind="text", text=content))
+        chat_messages.append(
+            ChatMessage(role=role, content=content, parts=tuple(parts))
+        )
+    return tuple(chat_messages)
+
+
+def _gemini_chat_request(
+    messages: list,
+    model: str,
+    *,
+    max_tokens: int | None,
+    include_audio: bool,
+    include_thoughts: bool,
+    thinking_level: str | None,
+    cancel_event=None,
+) -> ChatRequest:
+    system_instruction = tuple(
+        str(message.get("content"))
+        for message in messages
+        if message.get("role") == "system" and message.get("content")
+    )
+    return ChatRequest(
+        model=model,
+        messages=_chat_messages_for_gemini(messages, include_audio=include_audio),
+        system_instruction=system_instruction,
+        max_tokens=max_tokens,
+        include_thoughts=include_thoughts,
+        thinking_level=thinking_level,
+        cancel_event=cancel_event,
+    )
+
+
+def _gemini_log_messages(request: ChatRequest) -> list:
+    """Rebuild the legacy ``record_sent_messages`` shape without base64 data."""
+    contents = []
+    for message in request.messages:
+        parts = []
+        for part in message.parts:
+            if part.kind == "text":
+                parts.append({"text": part.text})
+            else:
+                parts.append({"inline_data": {"mime_type": part.mime_type}})
+        contents.append(
+            {"role": "user" if message.role == "user" else "model", "parts": parts}
+        )
+    system_parts = [{"text": text} for text in request.system_instruction]
+    prefix = [{"role": "system", "parts": system_parts}] if system_parts else []
+    return prefix + contents
+
+
+@logged_ai_call("gemini")
+async def _call_gemini_via_registry(
+    messages: list,
+    model: str,
+    meta: dict | None = None,
+    temperature: float | None = None,
+    max_tokens: int | None = None,
+    include_audio: bool = False,
+    include_thoughts: bool = False,
+    *,
+    thinking_level: str | None = None,
+    cancel_event=None,
+):
+    """Gemini chat through the Provider Registry, preserving legacy chunks."""
+    request = _gemini_chat_request(
+        messages,
+        model,
+        max_tokens=max_tokens,
+        include_audio=include_audio,
+        include_thoughts=include_thoughts,
+        thinking_level=thinking_level,
+        cancel_event=cancel_event,
+    )
+    await record_sent_messages(_gemini_log_messages(request))
+    provider = _runtime_registry().chat_by_provider("gemini", model=model)
+    try:
+        async for event in provider.stream(request):
+            if isinstance(event, ReasoningChunk):
+                if meta is not None:
+                    meta["reasoning_content"] = meta.get("reasoning_content", "") + event.text
+                yield StreamActivity()
+            elif isinstance(event, TextChunk):
+                yield event.text
+            elif isinstance(event, UsageChunk):
+                if meta is not None:
+                    meta["prompt_tokens"] = event.prompt_tokens
+                    meta["completion_tokens"] = event.completion_tokens
+                    meta["total_tokens"] = event.total_tokens
+                    meta["raw"] = dict(event.raw)
+            elif isinstance(event, StatusChunk):
+                yield f"{CLI_STATUS_PREFIX}{event.text}"
+            elif isinstance(event, ActivityChunk):
+                yield StreamActivity()
+            elif isinstance(event, ToolCallChunk):
+                # The text-only Gemini compatibility surface has no tool event.
+                continue
+    except ProviderCancelledError:
+        # A caller signal is a silent stop, matching the legacy cancel path.
+        return
+    except RegistryProviderError as error:
+        if error.status_code:
+            yield f"[Gemini错误 {error.status_code}] {error.detail or error.user_message}"
+            return
+        if error.code == "empty_stream":
+            # Preserve the legacy quiet end for an empty 200 stream.
+            return
+        raise
 
 
 # ── 自定义 OpenAI 兼容中转站 ─────────────────────────
@@ -1632,9 +1826,18 @@ async def stream_ai(messages: list, model_key: str, meta: dict | None = None, te
         normalized = await _sentinel_describe_images(normalized)
         yield f"{CLI_STATUS_PREFIX}图片处理完成，正在等待模型回复..."
     async def _raw_chunks():
-        if cfg["provider"] in ("gemini", "vertex"):
-            gemini_call = call_vertex if cfg["provider"] == "vertex" else call_gemini
-            async for chunk in gemini_call(
+        if cfg["provider"] == "gemini":
+            # P3: the native Gemini route goes through the Provider Registry.
+            async for chunk in _call_gemini_via_registry(
+                normalized, cfg["model"], meta, temperature, max_tokens,
+                include_audio=bool(cfg.get("audio", False)),
+                include_thoughts=include_thoughts,
+                thinking_level=cfg.get("thinking_level"),
+                cancel_event=cancel_event,
+            ):
+                yield chunk
+        elif cfg["provider"] == "vertex":
+            async for chunk in call_vertex(
                 normalized, cfg["model"], meta, temperature, max_tokens,
                 include_audio=bool(cfg.get("audio", False)),
                 include_thoughts=include_thoughts,
