@@ -52,28 +52,38 @@ async def voice_cam_check_start():
     return {"ok": True}
 
 
+async def _transcribe_upload(
+    file: UploadFile,
+    *,
+    log_tag: str,
+    default_filename: str,
+    default_mime: str,
+    timeout: float | None = None,
+) -> dict:
+    """读取上传音频并转写，返回 {text} 或 {text: "", error}（两个上传端点共用）。"""
+    content = await file.read()
+    mime = file.content_type or default_mime
+    print(f"[{log_tag}] Received {len(content)} bytes, filename={file.filename}, mime={mime}")
+    try:
+        kwargs = {} if timeout is None else {"timeout": timeout}
+        text = await transcribe_audio(content, file.filename or default_filename, mime, **kwargs)
+        return {"text": text}
+    except Exception as e:
+        print(f"[{log_tag}] Error: {e}")
+        return {"text": "", "error": str(e)}
+
+
 @router.post("/api/voice/remote-asr")
 async def remote_asr(file: UploadFile = File(...)):
     """远程 ASR：手机端录音使用设置中选择的识别接口。"""
-    content = await file.read()
-    print(f"[RemoteASR] Received {len(content)} bytes, filename={file.filename}")
-    try:
-        text = await transcribe_audio(content, file.filename or 'audio.wav', file.content_type or 'audio/wav', timeout=15)
-        return {"text": text}
-    except Exception as e:
-        print(f"[RemoteASR] Error: {e}")
-        return {"text": "", "error": str(e)}
+    return await _transcribe_upload(
+        file, log_tag="RemoteASR", default_filename="audio.wav", default_mime="audio/wav", timeout=15,
+    )
 
 
 @router.post("/api/voice/transcribe")
 async def transcribe_voice_message(file: UploadFile = File(...)):
     """语音消息转写：与通话、本机唤醒共用 ASR 配置。"""
-    content = await file.read()
-    mime = file.content_type or "audio/webm"
-    print(f"[VoiceTranscribe] Received {len(content)} bytes, mime={mime}")
-    try:
-        text = await transcribe_audio(content, file.filename or 'voice.webm', mime)
-        return {"text": text}
-    except Exception as e:
-        print(f"[VoiceTranscribe] Error: {e}")
-        return {"text": "", "error": str(e)}
+    return await _transcribe_upload(
+        file, log_tag="VoiceTranscribe", default_filename="voice.webm", default_mime="audio/webm",
+    )
