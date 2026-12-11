@@ -11,13 +11,20 @@ import aiosqlite
 
 class KitchenFixture(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        import config
         import kitchen
+        self.config = config
         self.k = kitchen
         self.tmp = tempfile.TemporaryDirectory()
         self.path = Path(self.tmp.name) / 'kitchen.db'
-        self.patches = [patch.object(kitchen, 'get_db', self.connect),
-                        patch.object(kitchen, 'SETTINGS', {}),
-                        patch.object(kitchen, 'save_settings', lambda _: None)]
+        # Seed state through the store, never by mutating a module-level dict.
+        config.save_settings({})
+        config.SETTINGS.clear()
+        config.SETTINGS.update(config.load_settings())
+        # This module may have been imported after a prior test rebound the
+        # shared view; point its alias at the current one.
+        kitchen.SETTINGS = config.SETTINGS
+        self.patches = [patch.object(kitchen, 'get_db', self.connect)]
         for p in self.patches:
             p.start()
         await kitchen.ensure_schema()
@@ -26,6 +33,9 @@ class KitchenFixture(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         for p in reversed(self.patches):
             p.stop()
+        self.config.save_settings({})
+        self.config.SETTINGS.clear()
+        self.config.SETTINGS.update(self.config.load_settings())
         self.tmp.cleanup()
 
     def connect(self):
@@ -38,6 +48,20 @@ class KitchenFixture(unittest.IsolatedAsyncioTestCase):
 
 
 class KitchenTests(KitchenFixture):
+    async def test_enabled_toggle_lands_in_config_json(self):
+        await self.k.set_enabled(False)
+        assert self.config.config_snapshot()['core']['kitchen_enabled'] is False
+        await self.k.set_enabled(True)
+        stored = json.loads(
+            (Path(self.config.DATA_DIR) / 'config.json').read_text(encoding='utf-8')
+        )
+        assert stored['core']['kitchen_enabled'] is True
+        # The legacy flat file is no longer the write path for this toggle.
+        legacy = json.loads(
+            (Path(self.config.SETTINGS_PATH)).read_text(encoding='utf-8')
+        )
+        assert legacy == {}
+
     async def test_two_first_options_can_be_served_at_different_meals(self):
         egg = {'name':'蒸蛋','minutes':10,'ingredients':[{'name':'鸡蛋','amount':1,'unit':'颗'}],'steps':['蒸熟']}
         soup = {**egg,'name':'蛋花汤','ingredients':[{'name':'鸡蛋','amount':2,'unit':'颗'}]}

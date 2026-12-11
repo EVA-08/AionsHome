@@ -606,6 +606,20 @@ def test_core_endpoints_persist_through_the_store(
     assert response.json() == {"ok": True, "health_share_enabled": True}
     assert config.config_snapshot()["core"]["health_share_enabled"] is True
 
+    response = app_client.put(
+        "/api/settings/image-gen", json={"enabled": True}
+    )
+    assert response.status_code == 200
+    assert response.json() == {"ok": True, "image_gen_enabled": True}
+    assert config.config_snapshot()["core"]["image_gen_enabled"] is True
+
+    response = app_client.put(
+        "/api/settings/song-gen", json={"enabled": True}
+    )
+    assert response.status_code == 200
+    assert response.json() == {"ok": True, "song_gen_enabled": True}
+    assert config.config_snapshot()["core"]["song_gen_enabled"] is True
+
     layout = {"version": 2, "positions": {"app.weather": 3}}
     response = app_client.put("/api/home/layout", json=layout)
     assert response.status_code == 200
@@ -617,8 +631,37 @@ def test_core_endpoints_persist_through_the_store(
     assert disk["core"]["video_call_enabled"] is False
     assert disk["core"]["pet_enabled"] is True
     assert disk["core"]["health_share_enabled"] is True
+    assert disk["core"]["image_gen_enabled"] is True
+    assert disk["core"]["song_gen_enabled"] is True
     # config.json stores overrides only, so a default version is not repeated.
     assert disk["core"]["home_layout"]["positions"] == layout["positions"]
+
+
+def test_capability_and_background_writes_land_in_config_json(
+    isolated_data_dir, app_client
+):
+    import config
+
+    assert app_client.put(
+        "/api/capabilities/pat", json={"enabled": False}
+    ).status_code == 200
+    assert app_client.put(
+        "/api/capabilities/image_gen", json={"enabled": True}
+    ).status_code == 200
+    assert app_client.put(
+        "/api/activity/config", json={"activity_tracking_enabled": True}
+    ).status_code == 200
+    assert app_client.put(
+        "/api/proactive-companionship/aion", json={"enabled": True}
+    ).status_code == 200
+
+    disk = json.loads(
+        (Path(isolated_data_dir) / "config.json").read_text(encoding="utf-8")
+    )
+    assert disk["core"]["capabilities"]["pat"] is False
+    assert disk["core"]["image_gen_enabled"] is True
+    assert disk["core"]["activity_tracking_enabled"] is True
+    assert disk["core"]["proactive_companionship"]["aion_enabled"] is True
 
 
 def test_put_settings_temperature_and_worldbook_responses_hide_secrets(

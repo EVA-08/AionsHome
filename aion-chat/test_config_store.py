@@ -467,8 +467,6 @@ def test_every_app_flat_setting_is_mapped():
         "idle_autonomy_interval_max_minutes",
         "idle_autonomy_interval_min_minutes",
         "idle_autonomy_interval_minutes",
-        "idle_autonomy_last_actor",
-        "idle_autonomy_next_delay_minutes",
         "image_gen_active_preset_id",
         "image_gen_api_key",
         "image_gen_api_presets",

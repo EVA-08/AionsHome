@@ -50,6 +50,8 @@ _DATA_FILE_PATHS = {
     "DEFAULT_ROUTINE_PATH": "default_routine.json",
     "INDEX_PATH": "chats/_index.json",
     "ANTIGRAVITY_MODELS_PATH": "antigravity_models.json",
+    # Runtime scheduling state, deliberately outside config.json (#46).
+    "IDLE_AUTONOMY_STATE_PATH": "idle_autonomy_state.json",
 }
 
 DATA_PATH_NAMES = _DATA_DIR_NAMES + tuple(_DATA_FILE_PATHS)
@@ -340,6 +342,12 @@ def apply_settings(
     # Update (do not clear) the compatibility view: expand-phase readers may
     # still hold keys the new store has not mapped yet.
     SETTINGS.update(state.to_flat_settings())
+    # The persisted config stores overrides only, so an explicitly requested
+    # value that equals a schema default would disappear from the snapshot.
+    # Mirror the request itself into the in-memory view so readers keep the
+    # behavior they had with the old flat write.
+    for key, value in updates.items():
+        SETTINGS[key] = copy.deepcopy(value)
     # ``update`` cannot remove keys, so explicitly dropped top-level secrets
     # would otherwise stay readable through the legacy ``SETTINGS`` fallback
     # in ``get_secret``. Nested clears are covered by the hydrated flat lists.

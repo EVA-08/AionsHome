@@ -574,12 +574,7 @@ async def update_settings(body: SettingsUpdate):
     except config.ConfigLockTimeout as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
-    # Keep the module-level compatibility view in sync (tests and expand-phase
-    # readers may hold their own reference).
-    for key, value in updates.items():
-        SETTINGS[key] = value
-    for name in clear_secrets:
-        SETTINGS.pop(name, None)
+    # The store has already refreshed the compatibility ``SETTINGS`` view.
 
     if routes_changed:
         refresh_custom_models()
@@ -630,8 +625,7 @@ class ImageGenToggle(BaseModel):
 
 @router.put("/api/settings/image-gen")
 async def update_image_gen_setting(body: ImageGenToggle):
-    SETTINGS["image_gen_enabled"] = body.enabled
-    save_settings(SETTINGS)
+    config.apply_settings({"image_gen_enabled": body.enabled})
     return {"ok": True, "image_gen_enabled": body.enabled}
 
 # ── CLI 工具调用开关（Gemini CLI / Antigravity CLI） ─────────────────
@@ -645,8 +639,7 @@ class SongGenToggle(BaseModel):
 
 @router.put("/api/settings/song-gen")
 async def update_song_gen_setting(body: SongGenToggle):
-    SETTINGS["song_gen_enabled"] = body.enabled
-    save_settings(SETTINGS)
+    config.apply_settings({"song_gen_enabled": body.enabled})
     return {"ok": True, "song_gen_enabled": body.enabled}
 
 # ── 微信桥接设置 ─────────────────────────────────
@@ -975,6 +968,5 @@ async def set_edge_voice_favorite(body: EdgeVoiceFavorite):
     else:
         favorites.discard(body.voice)
     updated = {**SETTINGS, "edge_tts_favorites": [v["uri"] for v in EDGE_VOICES if v["uri"] in favorites]}
-    save_settings(updated)
-    SETTINGS["edge_tts_favorites"] = updated["edge_tts_favorites"]
+    config.update_config({"edge_tts_favorites": updated["edge_tts_favorites"]})
     return await edge_voice_catalog()

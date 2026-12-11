@@ -5,6 +5,7 @@ from pathlib import Path
 
 import aiosqlite
 
+import config
 import proactive_companionship as pc
 import schedule as schedule_module
 
@@ -50,14 +51,22 @@ class ProactiveCompanionshipTests(unittest.IsolatedAsyncioTestCase):
         self.old_settings = dict(pc.SETTINGS)
         pc.DB_PATH = self.db_path
         schedule_module.DB_PATH = self.db_path
-        pc.SETTINGS["proactive_companionship_aion_enabled"] = True
-        pc.SETTINGS["proactive_companionship_connor_enabled"] = True
+        config.update_config({
+            "proactive_companionship_aion_enabled": True,
+            "proactive_companionship_connor_enabled": True,
+        })
 
     async def asyncTearDown(self):
         pc.DB_PATH = self.old_db_path
         schedule_module.DB_PATH = self.old_schedule_db_path
-        pc.SETTINGS.clear()
-        pc.SETTINGS.update(self.old_settings)
+        config.update_config({
+            "proactive_companionship_aion_enabled": bool(
+                self.old_settings.get("proactive_companionship_aion_enabled", False)
+            ),
+            "proactive_companionship_connor_enabled": bool(
+                self.old_settings.get("proactive_companionship_connor_enabled", False)
+            ),
+        })
         self.tmp.cleanup()
 
     def test_extracts_last_valid_minute_or_none_and_strips_commands(self):
@@ -181,8 +190,21 @@ class ProactiveCompanionshipTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("[NEXT_CHAT:x]", text)
         self.assertIn("1～60", text)
         self.assertNotIn("当前计时", text)
-        pc.SETTINGS["proactive_companionship_aion_enabled"] = False
+        config.update_config({"proactive_companionship_aion_enabled": False})
         self.assertEqual(pc.proactive_ability_text("aion"), "")
+
+    def test_proactive_toggle_lands_in_config_json(self):
+        import json
+
+        pc.set_proactive_enabled("connor", True)
+        stored = json.loads(
+            (Path(config.DATA_DIR) / "config.json").read_text(encoding="utf-8")
+        )
+        assert stored["core"]["proactive_companionship"]["connor_enabled"] is True
+        pc.set_proactive_enabled("connor", False)
+        assert config.config_snapshot()["core"]["proactive_companionship"][
+            "connor_enabled"
+        ] is False
 
     def test_proactive_monitor_card_is_only_created_when_snapshot_exists(self):
         self.assertEqual(

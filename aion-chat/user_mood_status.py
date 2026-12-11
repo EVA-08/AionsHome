@@ -8,7 +8,11 @@ from typing import Any
 
 import aiosqlite
 
-from config import DB_PATH, SETTINGS, save_settings
+import config
+from config import DB_PATH, update_config
+
+# Compatibility view for expand-phase readers/tests.
+SETTINGS = config.SETTINGS
 
 HISTORY_LIMIT = 20
 MAX_TEXT_CHARS = 80
@@ -58,7 +62,7 @@ def normalize_duration_hours(value: Any, *, fallback: float | None = None) -> fl
 
 
 def get_default_duration_hours() -> float:
-    raw = SETTINGS.get(DEFAULT_HOURS_SETTING_KEY, DEFAULT_DURATION_HOURS)
+    raw = config.SETTINGS.get(DEFAULT_HOURS_SETTING_KEY, DEFAULT_DURATION_HOURS)
     try:
         hours = float(raw)
         if MIN_DURATION_HOURS <= hours <= MAX_DURATION_HOURS:
@@ -70,8 +74,7 @@ def get_default_duration_hours() -> float:
 
 def set_default_duration_hours(hours: Any) -> float:
     normalized = normalize_duration_hours(hours, fallback=DEFAULT_DURATION_HOURS)
-    SETTINGS[DEFAULT_HOURS_SETTING_KEY] = normalized
-    save_settings(SETTINGS)
+    update_config({DEFAULT_HOURS_SETTING_KEY: normalized})
     return normalized
 
 

@@ -49,15 +49,15 @@ class _DbContext:
 
 class IdleAutonomyActionTests(unittest.TestCase):
     def test_memory_browse_is_registered_as_an_idle_autonomy_choice(self):
-        stale_settings = {
+        import config
+
+        config.update_config({
             "idle_autonomy_actions": {
                 "memory_browse": True,
                 "home_dynamics": True,
             }
-        }
-
-        with patch.object(autonomy, "SETTINGS", stale_settings):
-            cfg = autonomy.get_idle_config()
+        })
+        cfg = autonomy.get_idle_config()
 
         self.assertIn("memory_browse", autonomy.ACTION_DEFS)
         self.assertTrue(cfg["actions"]["memory_browse"])
@@ -69,20 +69,78 @@ class IdleAutonomyActionTests(unittest.TestCase):
         self.assertEqual(autonomy.ACTION_DEFS["friend_visit"], "拜访一位 AI 好友")
 
     def test_saving_legacy_idle_config_keeps_registered_memory_browse_setting(self):
-        stale_settings = {
+        import config
+
+        config.update_config({
             "idle_autonomy_actions": {
                 "memory_browse": True,
                 "home_dynamics": True,
             }
-        }
+        })
 
-        with patch.object(autonomy, "SETTINGS", stale_settings), \
-             patch.object(autonomy, "save_settings") as save_settings:
-            cfg = autonomy.save_idle_config(actions={"home_dynamics": False})
+        cfg = autonomy.save_idle_config(actions={"home_dynamics": False})
 
         self.assertTrue(cfg["actions"]["memory_browse"])
-        self.assertTrue(stale_settings["idle_autonomy_actions"]["memory_browse"])
-        save_settings.assert_called_once_with(stale_settings)
+        self.assertFalse(cfg["actions"]["home_dynamics"])
+        stored = json.loads(
+            (Path(config.DATA_DIR) / "config.json").read_text(encoding="utf-8")
+        )
+        self.assertTrue(stored["core"]["idle_autonomy"]["actions"]["memory_browse"])
+        self.assertFalse(stored["core"]["idle_autonomy"]["actions"]["home_dynamics"])
+
+
+class IdleAutonomyRuntimeStateTests(unittest.TestCase):
+    def test_idle_config_writes_config_and_runtime_stays_out_of_config(self):
+        import config
+
+        config.update_config({
+            "idle_autonomy_enabled": True,
+            "idle_autonomy_interval_min_minutes": 10,
+            "idle_autonomy_interval_max_minutes": 10,
+            "idle_autonomy_actions": {"memory_browse": True},
+        })
+        delay = autonomy._schedule_next_idle_delay({
+            "interval_min_minutes": 10,
+            "interval_max_minutes": 10,
+            "interval_minutes": 10,
+        })
+        self.assertEqual(delay, 10)
+        autonomy._record_idle_actor("connor")
+
+        cfg = autonomy.get_idle_config()
+        self.assertTrue(cfg["enabled"])
+        self.assertEqual(cfg["next_delay_minutes"], 10)
+
+        stored = json.loads(
+            (Path(config.DATA_DIR) / "config.json").read_text(encoding="utf-8")
+        )
+        idle = stored["core"]["idle_autonomy"]
+        self.assertTrue(idle["enabled"])
+        self.assertEqual(idle["interval_min_minutes"], 10)
+        self.assertNotIn("next_delay_minutes", idle)
+        self.assertNotIn("last_actor", idle)
+        self.assertNotIn("idle_autonomy_next_delay_minutes", json.dumps(stored))
+        self.assertNotIn("idle_autonomy_last_actor", json.dumps(stored))
+
+        runtime = json.loads(
+            (Path(config.DATA_DIR) / "idle_autonomy_state.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(runtime["next_delay_minutes"], 10)
+        self.assertEqual(runtime["last_actor"], "connor")
+
+    def test_interval_change_resets_the_runtime_delay(self):
+        import config
+
+        config.update_config({"idle_autonomy_interval_min_minutes": 10,
+                              "idle_autonomy_interval_max_minutes": 10})
+        autonomy._schedule_next_idle_delay({
+            "interval_min_minutes": 10,
+            "interval_max_minutes": 10,
+            "interval_minutes": 10,
+        })
+        self.assertEqual(autonomy.get_idle_config()["next_delay_minutes"], 10)
+        autonomy.save_idle_config(interval_minutes=20)
+        self.assertEqual(autonomy.get_idle_config()["next_delay_minutes"], 0)
 
 
 class SharedMonitorContextTests(unittest.IsolatedAsyncioTestCase):

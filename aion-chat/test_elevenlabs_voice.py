@@ -75,14 +75,17 @@ class ElevenLabsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(conn.get.await_count, 2)
 
     async def test_settings_save_independent_provider_and_reject_bad_model(self):
+        import config
         from routes import settings
-        configured = {'siliconflow_key':'keep-existing'}
-        with patch.object(settings, 'SETTINGS', configured), patch.object(settings, 'save_settings'):
-            await settings.update_settings(settings.SettingsUpdate(elevenlabs_tts_key='fixture', elevenlabs_tts_model='eleven_v4', elevenlabs_aion_voice_id='voice_A'))
-            self.assertEqual(configured['siliconflow_key'], 'keep-existing')
-            self.assertEqual(configured['elevenlabs_aion_voice_id'], 'voice_A')
-            with self.assertRaises(settings.HTTPException):
-                await settings.update_settings(settings.SettingsUpdate(elevenlabs_tts_model='unsupported'))
+
+        config.save_settings({'siliconflow_key': 'keep-existing'})
+        config.SETTINGS.clear()
+        config.SETTINGS.update(config.load_settings())
+        await settings.update_settings(settings.SettingsUpdate(elevenlabs_tts_key='fixture', elevenlabs_tts_model='eleven_v4', elevenlabs_aion_voice_id='voice_A'))
+        self.assertEqual(config.SETTINGS['siliconflow_key'], 'keep-existing')
+        self.assertEqual(config.SETTINGS['elevenlabs_aion_voice_id'], 'voice_A')
+        with self.assertRaises(settings.HTTPException):
+            await settings.update_settings(settings.SettingsUpdate(elevenlabs_tts_model='unsupported'))
 
     async def test_normal_picker_only_lists_selected_voices_but_settings_keeps_catalog(self):
         from routes import settings
