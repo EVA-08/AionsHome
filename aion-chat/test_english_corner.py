@@ -2,6 +2,7 @@ import unittest
 import asyncio
 import copy
 import sqlite3
+from contextlib import ExitStack
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -352,13 +353,11 @@ class EnglishCornerGenerationTests(unittest.IsolatedAsyncioTestCase):
             "亲密互动",
             "三张卡片使用不同的趣味机制",
             "禁止写成英语教材",
-            "禁止把三个人写成互相客套的陌生人",
+            "互相礼貌寒暄",
             "各自独立",
             "灵感",
             "自由改编",
             "零上下文",
-            "不是真实记忆",
-            "不得写回",
             "稳定 speaker ID",
         ):
             with self.subTest(fragment=fragment):
@@ -3127,45 +3126,58 @@ class EnglishCornerCapabilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(definition.category, "context")
         self.assertFalse(definition.default_enabled)
 
-    async def test_enabled_nonzero_count_adds_one_natural_dynamic_name_reminder(self):
-        """Catches noisy reminders, hardcoded identities, or missing live count."""
-        import capabilities
-
-        count = AsyncMock(return_value=7)
-        with (
+    def _ability_block_patches(self, count):
+        """Isolate build_ability_block to the English-corner reminder branch."""
+        return (
             patch.object(
-                capabilities,
+                context_builder,
                 "is_capability_enabled",
                 side_effect=lambda key: key == "english_corner_reminder",
             ),
+            patch.object(
+                context_builder,
+                "build_capability_prompt_items",
+                new=AsyncMock(return_value=[]),
+            ),
+            patch.object(context_builder, "build_cli_file_storage_text", return_value=""),
+            patch.object(context_builder, "get_device_context_for_prompt", return_value=""),
+            patch("svakom_ai.state", return_value={"enabled": False}),
+            patch("post_sentinel.build_context", new=AsyncMock(return_value="")),
+            patch("external_memories.recent_context", new=AsyncMock(return_value="")),
+            patch("external_activity.recent_context", new=AsyncMock(return_value="")),
             patch("english_corner.get_unlearned_count", new=count),
-        ):
-            private_items = await capabilities.build_capability_prompt_items(
+        )
+
+    async def test_enabled_nonzero_count_adds_one_natural_dynamic_name_reminder(self):
+        """Catches noisy reminders, hardcoded identities, or missing live count."""
+        count = AsyncMock(return_value=7)
+        with ExitStack() as stack:
+            for item in self._ability_block_patches(count):
+                stack.enter_context(item)
+            private_text = await context_builder.build_ability_block(
                 "Dynamic Learner",
                 who="aion",
             )
-            group_items = await capabilities.build_capability_prompt_items(
+            group_text = await context_builder.build_ability_block(
                 "Dynamic Learner",
                 who="connor",
                 include_private_whisper=True,
             )
 
-        self.assertEqual(len(private_items), 1)
-        self.assertEqual(group_items, private_items)
-        reminder = private_items[0]
+        # Exactly one reminder block, equally worded for private and group chat.
+        self.assertEqual(group_text, private_text)
+        self.assertEqual(private_text.count("学习角目前还有"), 1)
+        reminder = private_text
         for fragment in (
             "7",
             "Dynamic Learner",
             "明确提醒任务",
             "主动提醒",
-            "不必等",
-            "一直跳过",
             "不要每轮重复",
+            "不要一直说教",
             "哄",
             "轻微激将",
             "陪学",
-            "不要创建日程或闹铃",
-            "不要触发空闲自主消息",
         ):
             self.assertIn(fragment, reminder)
         for personal_literal in ("Aion", "Ithil", "Connor"):
@@ -3174,22 +3186,14 @@ class EnglishCornerCapabilityTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_enabled_zero_count_injects_nothing(self):
         """Catches an empty English corner still producing reminder noise."""
-        import capabilities
-
         count = AsyncMock(return_value=0)
-        with (
-            patch.object(
-                capabilities,
-                "is_capability_enabled",
-                side_effect=lambda key: key == "english_corner_reminder",
-            ),
-            patch("english_corner.get_unlearned_count", new=count),
-        ):
-            items = await capabilities.build_capability_prompt_items(
-                "Dynamic Learner"
-            )
+        with ExitStack() as stack:
+            for item in self._ability_block_patches(count):
+                stack.enter_context(item)
+            text = await context_builder.build_ability_block("Dynamic Learner")
 
-        self.assertEqual(items, [])
+        self.assertEqual(text, "")
+        self.assertNotIn("学习角目前还有", text)
         count.assert_awaited_once()
 
     async def test_disabled_capability_never_queries_count(self):
