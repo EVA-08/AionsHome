@@ -26,7 +26,6 @@ _SECRET_SETTING_KEYS = {
     "gemini_key",
     "gemini_free_key",
     "siliconflow_key",
-    "aipro_key",
     "openrouter_key",
     "sentinel_api_key",
     "embedding_api_key",

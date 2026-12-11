@@ -139,7 +139,7 @@ def load_settings():
         if settings.get('image_gen_provider') == 'grok':
             settings['image_gen_provider'] = 'existing'
         return settings
-    keys = {"gemini_key": "", "siliconflow_key": "", "gemini_free_key": "", "aipro_key": ""}
+    keys = {"gemini_key": "", "siliconflow_key": "", "gemini_free_key": ""}
     txt = BASE_DIR.parent / "所需要的API.txt"
     if txt.exists():
         with open(txt, "r", encoding="utf-8") as f:
@@ -198,8 +198,6 @@ def get_key(provider: str) -> str:
         return SETTINGS.get("gemini_key", "")
     if provider == "gemini_free":
         return SETTINGS.get("gemini_free_key", "") or SETTINGS.get("gemini_key", "")
-    if provider == "aipro":
-        return SETTINGS.get("aipro_key", "")
     if provider == "minimax":
         return SETTINGS.get("minimax_tts_key", "")
     return SETTINGS.get("siliconflow_key", "")

@@ -89,7 +89,6 @@ class SettingsUpdate(BaseModel):
     minimax_aion_voice_id: Optional[str] = None
     minimax_connor_voice_id: Optional[str] = None
     gemini_free_key: Optional[str] = None
-    aipro_key: Optional[str] = None
     tavily_api_key: Optional[str] = None
     netease_music_u: Optional[str] = None
     sentinel_route: Optional[str] = None
@@ -221,7 +220,6 @@ async def get_settings():
         "minimax_aion_name": minimax_aion_name,
         "minimax_connor_name": minimax_connor_name,
         "gemini_free_key": SETTINGS.get("gemini_free_key", ""),
-        "aipro_key": SETTINGS.get("aipro_key", ""),
         "tavily_api_key": SETTINGS.get("tavily_api_key", ""),
         "netease_music_u": SETTINGS.get("netease_music_u", ""),
         "sentinel_route": normalize_sentinel_route(SETTINGS.get("sentinel_route")),
@@ -404,8 +402,6 @@ async def update_settings(body: SettingsUpdate):
         SETTINGS["minimax_connor_voice_id"] = body.minimax_connor_voice_id.strip()
     if _submitted(body, "gemini_free_key"):
         SETTINGS["gemini_free_key"] = body.gemini_free_key
-    if _submitted(body, "aipro_key"):
-        SETTINGS["aipro_key"] = body.aipro_key
     if _submitted(body, "tavily_api_key"):
         SETTINGS["tavily_api_key"] = body.tavily_api_key
     if _submitted(body, "sentinel_route"):

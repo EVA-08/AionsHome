@@ -23,7 +23,6 @@ SECRET_FIELDS: tuple[str, ...] = (
     "gemini_key",
     "gemini_free_key",
     "siliconflow_key",
-    "aipro_key",
     "minimax_tts_key",
     "elevenlabs_tts_key",
     "tavily_api_key",
