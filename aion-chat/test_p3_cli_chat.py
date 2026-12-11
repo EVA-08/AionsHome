@@ -210,7 +210,7 @@ class CodexCliChatContractTests(unittest.IsolatedAsyncioTestCase):
         sink = CollectingUsageSink()
         registry = _registry(
             _factory(
-                [CliEvent("text_delta", text="first"), CliEvent("exit", exit_code=0)],
+                [CliEvent("text_delta", text="ok"), CliEvent("exit", exit_code=0)],
                 on_close=closed,
                 gate=gate,
             ),
@@ -221,20 +221,16 @@ class CodexCliChatContractTests(unittest.IsolatedAsyncioTestCase):
 
         stream = provider.stream(_request())
         first = await stream.__anext__()
-        self.assertEqual(first.text, "first")
+        self.assertEqual(first.text, "ok")
         await stream.aclose()
         await asyncio.wait_for(closed.wait(), 1)
 
-        # The slot must be free: a second call would hang otherwise.
-        sink2 = CollectingUsageSink()
-        registry2 = _registry(
-            _factory([CliEvent("text_delta", text="ok"), CliEvent("exit", exit_code=0)]),
-            sink2,
-        )
-        events = await asyncio.wait_for(
-            _collect(registry2.chat("Cx").stream(_request())), 2
-        )
-        self.assertEqual(aggregate_events(events).text, "ok")
+        # The same adapter's single slot must be free: a second call would
+        # hang forever if closing leaked the semaphore.
+        second = provider.stream(_request())
+        first_event = await asyncio.wait_for(second.__anext__(), 2)
+        self.assertEqual(first_event.text, "ok")
+        await second.aclose()
         self.assertEqual(sink.records[0].outcome, "cancelled")
 
 
