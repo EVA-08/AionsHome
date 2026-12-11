@@ -147,7 +147,9 @@ class ImageStudioTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(routes["openai_api"]["ready"])
             self.assertTrue(routes["openai_api"]["supports_gif"])
             self.assertTrue(routes["gemini"]["ready"])
-            self.assertTrue(routes["codex"]["ready"])
+            # Codex image is integration-gated: the CLI being present is not
+            # enough until ``integrations.codex_image.enabled`` is on.
+            self.assertFalse(routes["codex"]["ready"])
             self.assertEqual(len(data["anchors"]), 2)
             self.assertTrue(data["anchors"][0]["has_image"])
             self.assertFalse(data["anchors"][1]["has_image"])

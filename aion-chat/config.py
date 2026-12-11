@@ -323,6 +323,32 @@ def config_snapshot_flat() -> dict:
     return config_store.effective_flat_config(config_snapshot())
 
 
+def configured_default(capability: str) -> str:
+    """The optional ``models.defaults.<capability>`` value (empty when unset).
+
+    ``chat`` holds a model key; every other capability holds a provider id.
+    Callers fall back to their existing core default when this is empty, so an
+    absent value never changes behavior.
+    """
+    models = config_snapshot().get("models") or {}
+    defaults = models.get("defaults") if isinstance(models, dict) else None
+    if not isinstance(defaults, dict):
+        return ""
+    return str(defaults.get(str(capability or "").strip()) or "").strip()
+
+
+def configured_fallbacks(capability: str) -> tuple[str, ...]:
+    """The optional explicit fallback order for one capability (never implicit)."""
+    models = config_snapshot().get("models") or {}
+    fallbacks = models.get("fallbacks") if isinstance(models, dict) else None
+    if not isinstance(fallbacks, dict):
+        return ()
+    value = fallbacks.get(str(capability or "").strip())
+    if not isinstance(value, list):
+        return ()
+    return tuple(str(item).strip() for item in value if str(item).strip())
+
+
 def get_integration(section: str) -> dict:
     """Return the effective non-secret config for one integration (#43).
 
@@ -541,6 +567,10 @@ def get_embedding_config() -> dict:
     base_url = SETTINGS.get("embedding_base_url", "").strip()
     api_key = get_secret("embedding_api_key").strip()
     model = SETTINGS.get("embedding_model", "").strip()
+    embedding_default = configured_default("embedding")
+    if embedding_default == "gemini":
+        # Explicit operator default: never silently switch to the custom route.
+        base_url = ""
     if base_url and api_key:
         return {
             "base_url": base_url.rstrip("/"),
@@ -846,6 +876,18 @@ MODELS = {}
 refresh_custom_models()
 
 
+def model_catalog_entries() -> dict:
+    """Secret-free ``config.MODELS`` shape for building the Model Catalog.
+
+    ``config.MODELS`` remains the compatibility view until #61; this helper
+    keeps the Catalog seam free of nested route/preset API keys.
+    """
+    return {
+        key: {name: value for name, value in cfg.items() if name != "api_key"}
+        for key, cfg in MODELS.items()
+    }
+
+
 def model_supports_safe_live(model_key: str | None) -> bool:
     """Every registered route uses the same checked text stream."""
     return _clean_text(model_key) in MODELS
@@ -884,7 +926,9 @@ def resolve_model_key(model_key: str | None) -> str:
     key = _clean_text(model_key)
     if key.startswith("AGY · "):  # Saved choices of the removed AGY CLI routes use ACP.
         key = key.replace("AGY · ", "AGY ACP · ", 1)
-    candidates = [key, _clean_text(DEFAULT_MODEL)]
+    # ``models.defaults.chat`` is an operator override for an absent/unknown
+    # saved key; an explicit visible key still wins.
+    candidates = [key, configured_default("chat"), _clean_text(DEFAULT_MODEL)]
     for key in candidates:
         if key in MODELS and not is_model_deprecated(key):
             return key

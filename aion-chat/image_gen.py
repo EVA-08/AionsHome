@@ -9,6 +9,7 @@ from pathlib import Path
 
 import httpx
 
+import config
 from config import SETTINGS, get_key, get_secret, PUBLIC_DIR
 from album import save_generated_image
 from system_logs import logged_ai_call
@@ -519,25 +520,62 @@ def image_model_label():
     return _model_label_override.get() or route_model_label()
 
 
-def describe_image_routes() -> dict:
-    from ai_providers import _CODEX_SCRIPT
+def _image_codex_script() -> str:
+    """Read the patched CLI script at call time (tests replace the module value)."""
+    import ai_providers
 
-    codex_ready = bool(_CODEX_SCRIPT)
-    flowai_ready = bool((shutil.which('node') and _CODEX_SCRIPT) or shutil.which('codex.exe') or shutil.which('codex'))
+    return str(ai_providers._CODEX_SCRIPT or '')
+
+
+def _image_status_snapshot() -> dict:
+    """Snapshot carrying this module's effective image config into the Registry."""
+    import config as config_module
+
+    snapshot = config_module.config_snapshot()
+    models = dict(snapshot.get("models") or {})
+    models["image_presets"] = [
+        {key: value for key, value in preset.items() if key != "api_key"}
+        for preset in get_image_gen_presets()
+    ]
+    models["image_active_preset_id"] = str(
+        SETTINGS.get("image_gen_active_preset_id") or ""
+    )
+    models["image_provider"] = str(SETTINGS.get("image_gen_provider") or "existing")
+    snapshot["models"] = models
+    return snapshot
+
+
+def _image_registry():
+    return build_provider_registry(
+        _image_status_snapshot(),
+        _image_secret,
+        probes={
+            "codex_script": _image_codex_script,
+            "which": shutil.which,
+        },
+    )
+
+
+def describe_image_routes() -> dict:
+    registry = _image_registry()
+    statuses = {
+        (status.capability, status.provider): status
+        for status in registry.statuses()
+    }
+    codex_ready = statuses[("image", "codex")].ready
+    flowai_ready = statuses[("image", "flowai")].ready
     presets = get_image_gen_presets()
     active_preset = resolve_openai_image_preset()
-    openai_ready = bool(active_preset)
+    openai_ready = statuses[("image", "openai_api")].ready
     openai_gif = preset_supports_gif(active_preset)
-    gemini_ready = bool((get_key('gemini') or '').strip())
+    gemini_ready = statuses[("image", "gemini")].ready
     default_flow_model = (SETTINGS.get('flowai_image_model') or 'gpt_image2_5_flare').strip() or 'gpt_image2_5_flare'
     preset_limits = {model_id: limit for model_id, _label, limit in FLOWAI_PRESET_MODELS}
     flowai_max_refs = preset_limits.get(default_flow_model)
 
-    active = SETTINGS.get('image_gen_provider')
-    if active in ('codex', 'flowai', 'gemini'):
-        default_provider = active
-    else:
-        default_provider = 'openai_api' if openai_ready else 'gemini'
+    # ``models.defaults.image`` wins; otherwise keep the legacy "active
+    # provider / ready preset / Gemini" resolution.
+    default_provider = registry.default_for("image")
 
     return {
         'default_provider': default_provider,
@@ -607,6 +645,12 @@ async def generate_image(prompt: str, is_selfie: bool = False, source_identity: 
     is_selfie=True 时自动附带参考图。
     失败默认返回 None；聊天调用可保留超时等异常以展示失败原因。
     """
+    if provider is None:
+        # ``models.defaults.image`` makes the configured provider the default;
+        # an explicit per-request provider (studio) still wins.
+        configured_default = config.configured_default("image")
+        if configured_default in STUDIO_PROVIDERS:
+            provider = configured_default
     if provider is not None:
         if provider not in STUDIO_PROVIDERS:
             raise ValueError('不支持的生图线路')

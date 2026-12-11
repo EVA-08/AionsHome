@@ -36,6 +36,8 @@
   "models": {
     "custom_routes": [],
     "image_presets": [],
+    "defaults": {},
+    "fallbacks": {},
     "sentinel": {"route": "original", "base_url": "", "model": ""}
   }
 }
@@ -70,6 +72,32 @@ cp aion-chat/config.example.json aion-chat/data/config.json
 ```
 
 不要把任何 Key、Token、Cookie 写进这个文件或复制后的 `config.json`；密钥只进 `secrets.json`（通常通过设置页写入）。示例由默认测试 `aion-chat/test_config_example.py` 校验，必须始终满足当前 schema，且不得出现已知密钥名、`api_key` 字段或密钥形值。
+
+## 能力默认与显式 fallback
+
+`models.defaults` 与 `models.fallbacks` 是非密钥的可选配置，默认都是空对象；留空时行为与 P3 之前完全一致。当前没有设置页 UI，直接编辑 `config.json`：
+
+```json
+"models": {
+  "defaults": {
+    "chat": "官neon",
+    "tts": "siliconflow",
+    "asr": "openai",
+    "image": "gemini",
+    "embedding": "gemini",
+    "search": "tavily"
+  },
+  "fallbacks": {
+    "chat": ["官3.8h", "官hydrogen"],
+    "image": ["codex", "gemini"]
+  }
+}
+```
+
+- `defaults` 中的 `chat` 写**模型 key**；其他能力写 **Provider id**。未配置或值无效时沿用原有核心默认：chat 为 Catalog 第一个可见模型，TTS 仍由 voice 前缀决定（`edge:` / `minimax:` / `elevenlabs:` / 无前缀走硅基流动），ASR 为设置里的接口类型，生图为当前生图线路，Embedding 为已配置的自定义地址或 Gemini，搜索为 Tavily。
+- `fallbacks[capability]` 是**有序**列表，仅当列表非空时才会在失败后按顺序尝试。会回退的错误分类：Config / Auth / RateLimit / Timeout / Upstream；**不会**回退：Cancelled / BadRequest。聊天流式一旦已经输出可见正文就停止回退，避免两段回复拼接。
+- 没有隐式跨 Provider 回退：Codex / FlowAI 生图失败不切线路等现有行为不变。每次尝试都单独记录用量；最终错误只列出尝试过的 Provider id，不包含任何密钥。
+- 这两个字段保存在 `config.json`；后续任何设置保存都会保留手写的值，清空为空对象即恢复迁移前行为。
 
 ## 一次性导入旧配置
 
@@ -136,7 +164,8 @@ python scripts/import_legacy_settings.py --data-dir aion-chat/data --json
 - `secret_sources`：顶层密钥名 → `"env" | "file" | "none"`。
 - `config_schema_version`：当前为 `1`。
 - `legacy_import_detected`：是否需要先运行一次性导入。
-- `integrations`：集成 id → `{enabled, ready, reason}`。`enabled=false` 时 `ready` 恒为 `false`、`reason` 为“未开启”；`ready=false` 时 `reason` 是可直接展示的中文缺失原因。状态探测只做本地配置/文件/模块/二进制检查，不联网、不启动子进程。
+- `integrations`：集成 id → `{enabled, ready, reason}`。`enabled=false` 时 `ready` 恒为 `false`、`reason` 为“未开启”；`ready=false` 时 `reason` 是可直接展示的中文缺失原因。状态探测只做本地配置/文件/模块/二进制检查，不联网、不启动子进程。六个 Capability 相关的 id（`dashscope_asr`、`minimax_tts`、`elevenlabs`、`expressive_voice`、`codex_image`、`flowwall_image`、`tavily`）由 Provider Registry 提供，其余集成仍由 `integration_registry` 提供；两者的 `enabled/ready/reason` 语义一致。
+- `GET /api/models` 的条目由 Model Catalog 生成；响应字段（`key`、`provider`、`custom`、`route_name`、`transport_mode`、`supports_safe_live`）与 relay 线路置后的排序保持不变。
 
 ### `PUT /api/settings`
 
