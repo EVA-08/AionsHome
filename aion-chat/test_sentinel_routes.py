@@ -171,14 +171,42 @@ class SentinelLunaDispatchTests(unittest.TestCase):
         self.assertEqual(chunks[-1], "回复正文")
 
     def test_vision_call_dispatches_to_codex_luna(self):
-        call = AsyncMock(return_value='{"call_core": false}')
+        from providers import build_registry
+        from providers.cli import CliEvent
+
+        seen = []
+        staged = []
+
+        def factory(request):
+            async def stream():
+                seen.append(request)
+                staged.append(Path(request.image_paths[0]).read_bytes())
+                yield CliEvent("text_delta", text='{"call_core": false}')
+                yield CliEvent("exit", exit_code=0)
+
+            return stream()
+
+        registry = build_registry(
+            {},
+            lambda _name: "",
+            models={},
+            transports={
+                "cli": factory,
+                "codex_sentinel": {
+                    "temp_workspace": True,
+                    "prompt_builder": lambda messages: (
+                        list(messages)[0].get("content", "") if messages else ""
+                    ),
+                },
+            },
+        )
         sentinel = {
             "provider": "codex",
             "model": "gpt-6-luna",
             "reasoning_effort": "none",
         }
 
-        with patch.object(ai_providers, "call_codex_sentinel", call, create=True):
+        with patch.object(memory, "_sentinel_registry", return_value=registry):
             result = asyncio.run(
                 memory._call_sentinel_vision(
                     sentinel,
@@ -190,13 +218,31 @@ class SentinelLunaDispatchTests(unittest.TestCase):
             )
 
         self.assertEqual(result, '{"call_core": false}')
-        call.assert_awaited_once_with(
-            "巡逻提示词",
-            model="gpt-6-luna",
-            image_b64="ZmFrZS1qcGVn",
-            mime_type="image/jpeg",
-            timeout=37,
-        )
+        self.assertEqual(seen[0].model, "gpt-6-luna")
+        self.assertEqual(seen[0].prompt, "巡逻提示词")
+        self.assertEqual(staged[0], b"fake-jpeg")
+
+    def test_vision_description_falls_back_to_gemini_flash_lite(self):
+        with tempfile.TemporaryDirectory() as td:
+            image = Path(td) / "input.jpg"
+            image.write_bytes(b"fake-image")
+            call = AsyncMock(side_effect=[RuntimeError("sentinel down"), "一只猫"])
+            with patch.object(ai_providers, "_resolve_attachment_path", return_value=image), \
+                    patch.object(memory, "_call_sentinel_vision", call), \
+                    patch.object(ai_providers, "get_key", return_value="free-key"), \
+                    patch.object(ai_providers, "get_sentinel_config", return_value={
+                        "provider": "codex", "model": "gpt-6-luna",
+                    }):
+                result = asyncio.run(ai_providers._sentinel_describe_images([
+                    {"role": "user", "content": "这是什么", "attachments": ["input.jpg"]},
+                ]))
+
+        self.assertIn("[图片内容：一只猫]", result[0]["content"])
+        self.assertEqual(result[0]["attachments"], [])
+        self.assertEqual(call.await_count, 2)
+        fallback_cfg = call.await_args_list[1].args[0]
+        self.assertEqual(fallback_cfg["api_key"], "free-key")
+        self.assertEqual(fallback_cfg["model"], "gemini-3.1-flash-lite")
 
     def test_codex_sentinel_command_disables_reasoning_and_extra_context(self):
         command = ai_providers._build_codex_sentinel_command(

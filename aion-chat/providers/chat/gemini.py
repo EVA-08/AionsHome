@@ -51,6 +51,14 @@ class GeminiChatProvider:
         self._base_url = base_url.rstrip("/")
         self._safety_settings = tuple(safety_settings or DEFAULT_GEMINI_SAFETY_SETTINGS)
 
+    def _secret(self, request: ChatRequest) -> str:
+        """Sentinel calls pass their own gemini-free key via request metadata."""
+        metadata = request.metadata or {}
+        if "_api_key" in metadata:
+            return str(metadata.get("_api_key") or "")
+        name = str(metadata.get("_secret_name") or "gemini_key")
+        return str(self._get_secret(name) or "")
+
     def _check_cancel(self, request: ChatRequest) -> None:
         if _is_cancelled(request.cancel_event):
             raise CancelledError(
@@ -110,7 +118,7 @@ class GeminiChatProvider:
 
     async def stream(self, request: ChatRequest) -> AsyncIterator[ChatChunk]:
         self._check_cancel(request)
-        secret = self._get_secret("gemini_key") or ""
+        secret = self._secret(request)
         payload = self._build_payload(request)
         url = (
             f"{self._base_url}/models/{request.model}:streamGenerateContent"

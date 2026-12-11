@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import os
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, AsyncIterator, Callable, Mapping
 
 from .catalog import ModelCatalog
@@ -39,6 +39,7 @@ from .usage import NullUsageSink, UsageRecord, UsageSink
 __all__ = [
     "ProviderRegistry",
     "RegistryStatus",
+    "SentinelRoute",
     "BoundSearchProvider",
     "build_registry",
 ]
@@ -51,6 +52,22 @@ class RegistryStatus:
     enabled: bool
     ready: bool
     reason: str = ""
+
+
+@dataclass(frozen=True)
+class SentinelRoute:
+    """One sentinel turn resolved by the registry, with request metadata.
+
+    The business layer only passes its ``get_sentinel_config()`` mapping in;
+    it never has to branch on the route itself.  ``metadata`` carries the
+    per-request route details (base URL, key, scheduling) that adapters
+    consume, and ``max_tokens`` keeps the legacy OpenAI relay limit.
+    """
+
+    provider: BoundChatProvider
+    model: str
+    metadata: Mapping[str, Any] = field(default_factory=dict)
+    max_tokens: int | None = None
 
 
 class BoundChatProvider:
@@ -314,38 +331,28 @@ class ProviderRegistry:
         generation: str = "0",
         usage_sink: UsageSink | None = None,
         search_adapter: SearchProvider | None = None,
+        sentinel_adapters: Mapping[str, ChatProvider] | None = None,
     ) -> None:
         self.catalog = catalog
         self.generation = generation
         self._get_secret = get_secret
         self._adapters = dict(adapters)
+        self._sentinel_adapters = dict(sentinel_adapters or {})
         self._config = dict(config_snapshot or {})
         self._probes = dict(probes or {})
         self._usage_sink = usage_sink or NullUsageSink()
         self._search_adapter = search_adapter
 
-    def chat(self, model_key: str) -> BoundChatProvider:
-        info = self.catalog.resolve(model_key)
-        adapter = self._adapters.get(info.provider)
-        if adapter is None:
-            raise ConfigError(
-                f"Provider 未就绪: {info.provider}",
-                provider=info.provider,
-                capability="chat",
-                model=info.model,
-            )
-        return BoundChatProvider(
-            adapter,
-            model=info.model,
-            model_key=model_key,
-            sink=self._usage_sink,
-            thinking_level=info.thinking_level,
-        )
-
-    def chat_by_provider(
-        self, provider_id: str, *, model: str = "", model_key: str = ""
+    def _bind(
+        self,
+        provider_id: str,
+        *,
+        model: str,
+        model_key: str,
+        adapter: ChatProvider | None = None,
+        thinking_level: str | None = None,
     ) -> BoundChatProvider:
-        adapter = self._adapters.get(provider_id)
+        adapter = adapter or self._adapters.get(provider_id)
         if adapter is None:
             raise ConfigError(
                 f"Provider 未就绪: {provider_id}",
@@ -358,6 +365,80 @@ class ProviderRegistry:
             model=model,
             model_key=model_key or provider_id,
             sink=self._usage_sink,
+            thinking_level=thinking_level,
+        )
+
+    def chat(self, model_key: str) -> BoundChatProvider:
+        info = self.catalog.resolve(model_key)
+        return self._bind(
+            info.provider,
+            model=info.model,
+            model_key=model_key,
+            thinking_level=info.thinking_level,
+        )
+
+    def chat_by_provider(
+        self, provider_id: str, *, model: str = "", model_key: str = ""
+    ) -> BoundChatProvider:
+        return self._bind(provider_id, model=model, model_key=model_key or provider_id)
+
+    def sentinel(self, scfg: Mapping[str, Any]) -> SentinelRoute:
+        """Resolve one ``get_sentinel_config()`` mapping to a Chat provider.
+
+        ``codex_luna`` uses the sentinel-configured Codex adapter (temp
+        workspace, tool-free command); ``original`` with a custom relay uses
+        the OpenAI-compatible adapter; ``original`` without one falls back to
+        the Gemini adapter with the supplied gemini-free key.
+        """
+        provider_id = str(scfg.get("provider") or "")
+        model = str(scfg.get("model") or "")
+        if provider_id == "codex":
+            adapter = self._sentinel_adapters.get("codex") or self._adapters.get(
+                "codex_cli"
+            )
+            return SentinelRoute(
+                self._bind(
+                    "codex_cli",
+                    model=model,
+                    model_key="sentinel:codex_luna",
+                    adapter=adapter,
+                ),
+                model=model,
+                metadata={
+                    "_cli_use_chat_slot": bool(scfg.get("use_chat_slot", True)),
+                },
+            )
+        if bool(scfg.get("use_openai")) or provider_id == "openai_compatible":
+            return SentinelRoute(
+                self._bind(
+                    "custom_openai",
+                    model=model,
+                    model_key="sentinel:original",
+                ),
+                model=model,
+                metadata={
+                    "_route": {
+                        "base_url": str(scfg.get("base_url") or ""),
+                        "model": model,
+                        "enable_thinking": False,
+                    },
+                    "_api_key": str(scfg.get("api_key") or ""),
+                },
+                # Matches the legacy sentinel relay payload.
+                max_tokens=4096,
+            )
+        if provider_id in ("", "gemini"):
+            return SentinelRoute(
+                self._bind("gemini", model=model, model_key="sentinel:original"),
+                model=model,
+                metadata={"_api_key": str(scfg.get("api_key") or "")},
+            )
+        raise ConfigError(
+            f"未知哨兵线路: {provider_id}",
+            provider=provider_id,
+            capability="chat",
+            model=model,
+            code="unknown_sentinel_route",
         )
 
     def search(self) -> BoundSearchProvider:
@@ -454,7 +535,7 @@ class ProviderRegistry:
 def _cli_transport(transports: Mapping[str, Any], provider: str) -> CliTransport:
     factory = transports.get("cli")
     if isinstance(factory, Mapping):
-        factory = factory.get(provider)
+        factory = factory.get(provider, factory.get("default"))
     if isinstance(factory, CliTransport):
         return factory
     return CliTransport(factory)
@@ -523,6 +604,17 @@ def build_registry(
             **dict(options.get("acp") or {}),
         ),
     }
+    # The sentinel Codex profile needs its own workspace/lifecycle (temporary
+    # workspace, tool-free command, background scheduling).  It is still a
+    # regular Codex chat adapter; only its injected options differ.
+    sentinel_codex_options = {"temp_workspace": True}
+    sentinel_codex_options.update(dict(options.get("codex_sentinel") or {}))
+    sentinel_adapters: dict[str, ChatProvider] = {
+        "codex": CodexChatProvider(
+            _cli_transport(options, "codex_sentinel"),
+            **sentinel_codex_options,
+        ),
+    }
     integrations = config_snapshot.get("integrations") if isinstance(config_snapshot, Mapping) else None
     tavily_config = integrations.get("tavily") if isinstance(integrations, Mapping) else None
     # The legacy code default for this integration is on (``default=True``).
@@ -543,4 +635,5 @@ def build_registry(
         generation=str(generation),
         usage_sink=usage_sink,
         search_adapter=search_adapter,
+        sentinel_adapters=sentinel_adapters,
     )

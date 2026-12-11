@@ -85,9 +85,8 @@ class OpenAICompatibleChatProvider:
 
     def _api_key(self, request: ChatRequest, route: Mapping[str, Any]) -> str:
         metadata = request.metadata or {}
-        key = str(metadata.get("_api_key") or "")
-        if key:
-            return key
+        if "_api_key" in metadata:
+            return str(metadata.get("_api_key") or "")
         name = str(metadata.get("_secret_name") or "")
         if not name and request.model_key:
             name = f"{self.provider_id}:{request.model_key}"
@@ -178,6 +177,10 @@ class OpenAICompatibleChatProvider:
             payload[token_field] = request.max_tokens
         if route.get("use_default_reasoning_effort") is False:
             payload["reasoning_effort"] = route.get("reasoning_effort", "high")
+        if "enable_thinking" in route:
+            # Sentinel relays are called with thinking off, matching the
+            # legacy request shape.
+            payload["enable_thinking"] = bool(route.get("enable_thinking"))
         return payload
 
     # ── streaming ──────────────────────────────────────────────────

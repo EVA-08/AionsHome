@@ -54,6 +54,7 @@ from .registry import (
     BoundSearchProvider,
     ProviderRegistry,
     RegistryStatus,
+    SentinelRoute,
     build_registry,
 )
 from .search import (
@@ -116,6 +117,7 @@ __all__ = [
     "BoundSearchProvider",
     "ProviderRegistry",
     "RegistryStatus",
+    "SentinelRoute",
     "build_registry",
     "SearchProvider",
     "SearchItem",
