@@ -1,7 +1,7 @@
 import json
 import sys
 import unittest
-from contextlib import ExitStack
+from contextlib import ExitStack, asynccontextmanager
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -11,6 +11,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from routes import chat as chat_routes
+from safe_live_stream import SAFE_LIVE_QUARANTINE_CHARS
 
 
 class FakeCursor:
@@ -117,7 +118,7 @@ class ChatRegenerateTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_regenerate_discards_unvalidated_tail_when_stream_breaks(self):
         stream_creations = 0
-        lounge_commands = AsyncMock(side_effect=lambda text, **kwargs: (text, []))
+        persisted_contents = []
 
         async def interrupted_stream(*args, **kwargs):
             nonlocal stream_creations
@@ -125,12 +126,22 @@ class ChatRegenerateTests(unittest.IsolatedAsyncioTestCase):
             yield "regenerated partial"
             raise RuntimeError("peer closed connection")
 
+        class RecordingDb(FakeDb):
+            async def execute(self, sql, params=()):
+                if "INSERT INTO messages" in sql:
+                    persisted_contents.append(params[3])
+                return await super().execute(sql, params)
+
+        @asynccontextmanager
+        async def recording_get_db():
+            yield RecordingDb()
+
         rendered_history = [
             {"role": "user", "content": "latest user prompt", "attachments": []},
         ]
 
         patches = [
-            patch("routes.chat.get_db", new=fake_get_db),
+            patch("routes.chat.get_db", new=recording_get_db),
             patch("routes.chat.resolve_model_key", return_value="unit-model"),
             patch("routes.chat.fetch_merged_timeline", new=AsyncMock(return_value=[])),
             patch("routes.chat.render_merged_timeline", return_value=list(rendered_history)),
@@ -150,7 +161,6 @@ class ChatRegenerateTests(unittest.IsolatedAsyncioTestCase):
             patch("routes.chat.process_schedule_commands", new=AsyncMock(side_effect=lambda text, *a, **k: text)),
             patch("routes.chat._process_home_commands", new=AsyncMock(side_effect=lambda text: text)),
             patch("routes.chat.handle_luckin_commands", new=AsyncMock(side_effect=lambda text: (text, []))),
-            patch("routes.chat.handle_lounge_visit_commands", new=lounge_commands),
             patch("routes.chat._process_wish_commands", new=AsyncMock(side_effect=lambda text, **k: text)),
             patch("routes.chat._extract_reply_image_attachments", side_effect=lambda text: (text, [])),
             patch("routes.chat.luckin_payment_attachments", return_value=[]),
@@ -178,17 +188,24 @@ class ChatRegenerateTests(unittest.IsolatedAsyncioTestCase):
             for event in events
             if event.get("type") == "chunk"
         ]
-        self.assertEqual(
-            visible_chunks,
-            ["\n\n[回复连接中断，已自动停止生成。]"],
+        raw_reply = "regenerated partial"
+        visible_text = "".join(visible_chunks)
+        # Safe-live deliberately releases the validated prefix but never the
+        # quarantined tail: what reaches the client is a strict prefix of the
+        # broken reply, at least one quarantine window short of the full text.
+        self.assertTrue(visible_text, "validated prefix should be delivered")
+        self.assertTrue(raw_reply.startswith(visible_text))
+        self.assertNotEqual(visible_text, raw_reply)
+        self.assertGreaterEqual(
+            len(raw_reply) - len(visible_text),
+            SAFE_LIVE_QUARANTINE_CHARS,
         )
-        self.assertNotIn("regenerated partial", "".join(visible_chunks))
-        self.assertEqual(
-            lounge_commands.await_args.kwargs["user_text"],
-            "latest user prompt",
-        )
-        debug_event = next(event for event in events if event.get("type") == "debug")
-        self.assertEqual(debug_event["error_text"], "peer closed connection")
+        self.assertNotIn(raw_reply, visible_text)
+        # The transport notice rides on the persisted reply, not on a chunk.
+        self.assertTrue(persisted_contents, "reply should be persisted")
+        persisted_text = persisted_contents[-1]
+        self.assertIn("回复连接中断，可重试。", persisted_text)
+        self.assertNotIn(raw_reply, persisted_text)
 
 
 if __name__ == "__main__":

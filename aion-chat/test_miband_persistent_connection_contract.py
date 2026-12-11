@@ -12,7 +12,7 @@ class MiBandPersistentConnectionContractTest(unittest.TestCase):
         service = (ROOT / "AionApp/app/src/main/java/com/aion/chat/AionPushService.java").read_text(encoding="utf-8")
 
         self.assertIn("AtomicBoolean connectionQueued", source)
-        self.assertIn("void autoConnect()", source)
+        self.assertIn("public boolean autoConnect()", source)
         self.assertIn("KEY_RECONNECT_FAILURES", preferences)
         self.assertIn("KEY_NEXT_RECONNECT_AT", preferences)
         self.assertIn("miBandRuntime.autoConnect();", service)
