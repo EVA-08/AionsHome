@@ -1,0 +1,262 @@
+"""Shared HTTP transport for provider adapters.
+
+One implementation of URL normalization, timeouts, bounded retries (honoring
+``Retry-After``) and SSE line parsing.  Retries stop as soon as the first data
+byte has been read, so a half-open stream can never duplicate visible output.
+
+Logging is intentionally minimal: never the URL (it may carry ``?key=...``),
+never headers, never bodies.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from typing import Any, AsyncIterator, Callable, Mapping
+
+import httpx
+
+from .errors import (
+    ProviderError,
+    TimeoutError as ProviderTimeoutError,
+    UpstreamError,
+    error_for_status,
+    redact,
+)
+
+__all__ = ["HttpJsonClient", "normalize_url", "sse_data"]
+
+log = logging.getLogger("providers.http")
+
+_DEFAULT_MAX_RETRIES = 2
+_DEFAULT_TIMEOUT = 300.0
+_RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
+
+
+def normalize_url(base_url: str, endpoint: str = "/chat/completions") -> str:
+    """Normalize a provider base URL exactly once.
+
+    ``base_url`` may already contain the concrete endpoint, stop at the
+    version segment (append only the path), or be a bare origin (append
+    ``/v1`` plus the path).
+    """
+    base = (base_url or "").strip().rstrip("/")
+    if not base:
+        return ""
+    path = "/" + endpoint.strip("/")
+    if base.endswith(path):
+        return base
+    if base.endswith("/v1"):
+        return f"{base}{path}"
+    return f"{base}/v1{path}"
+
+
+def sse_data(line: str) -> str | None:
+    """Return the payload of one SSE ``data:`` line, or ``None``."""
+    if not line.startswith("data:"):
+        return None
+    return line[5:].lstrip(" ")
+
+
+def _retry_after_seconds(value: str | None) -> float | None:
+    if not value:
+        return None
+    text = value.strip()
+    try:
+        return max(0.0, float(text))
+    except ValueError:
+        pass
+    try:
+        when = parsedate_to_datetime(text)
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        return max(0.0, (when - datetime.now(timezone.utc)).total_seconds())
+    except (TypeError, ValueError):
+        return None
+
+
+def _detail_from_body(body: bytes, secret: str) -> str:
+    text = (body or b"").decode("utf-8", errors="replace")
+    try:
+        payload = json.loads(text)
+        message = payload.get("error", {}).get("message") if isinstance(payload, dict) else None
+        if isinstance(message, str) and message.strip():
+            text = message
+    except (ValueError, AttributeError):
+        pass
+    return redact(text, secret)
+
+
+def _is_cancelled(cancel_event: Any) -> bool:
+    return bool(cancel_event is not None and getattr(cancel_event, "is_set", lambda: False)())
+
+
+class HttpJsonClient:
+    """Async HTTP/SSE helper shared by all HTTP adapters.
+
+    The client is intentionally per-request: creating an ``httpx.AsyncClient``
+    at call time means tests can patch the transport (or ``httpx.AsyncClient``)
+    without a stale client surviving between calls.  ``aclose`` exists for the
+    application lifecycle contract.
+    """
+
+    def __init__(
+        self,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+        timeout: float = _DEFAULT_TIMEOUT,
+        max_retries: int = _DEFAULT_MAX_RETRIES,
+        backoff_base: float = 0.25,
+        backoff_max: float = 2.0,
+        sleep: Callable[[float], Any] | None = None,
+        retry_statuses: frozenset[int] = _RETRY_STATUSES,
+    ) -> None:
+        self._transport = transport
+        self._default_timeout = timeout
+        self._max_retries = max(0, int(max_retries))
+        self._backoff_base = max(0.0, float(backoff_base))
+        self._backoff_max = max(0.0, float(backoff_max))
+        self._sleep = sleep or asyncio.sleep
+        self._retry_statuses = retry_statuses
+        self._closed = False
+
+    async def aclose(self) -> None:
+        """Mark the client closed for the application lifecycle."""
+        self._closed = True
+
+    def _make_client(self, timeout: float | None) -> httpx.AsyncClient:
+        kwargs: dict[str, Any] = {
+            "timeout": self._default_timeout if timeout is None else timeout,
+        }
+        if self._transport is not None:
+            kwargs["transport"] = self._transport
+        return httpx.AsyncClient(**kwargs)
+
+    def _delay(self, attempt: int, retry_after: float | None) -> float:
+        if retry_after is not None:
+            return max(0.0, retry_after)
+        return min(self._backoff_max, self._backoff_base * (2 ** attempt))
+
+    def _guard_cancel(self, cancel_event: Any, *, provider: str, capability: str, model: str) -> None:
+        if _is_cancelled(cancel_event):
+            from .errors import CancelledError
+
+            raise CancelledError(
+                "调用已取消", provider=provider, capability=capability, model=model
+            )
+
+    async def iter_sse(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: Mapping[str, str] | None = None,
+        json: Any = None,
+        timeout: float | None = None,
+        cancel_event: Any = None,
+        provider: str = "",
+        capability: str = "",
+        model: str = "",
+        retryable: bool = True,
+        secret: str = "",
+        allow_empty: bool = False,
+    ) -> AsyncIterator[str]:
+        """Stream decoded SSE ``data:`` payloads.
+
+        Raises a :class:`ProviderError` subclass for transport failures, HTTP
+        errors and (unless ``allow_empty``) a stream that produced no data.
+        """
+        attempt = 0
+        while True:
+            self._guard_cancel(
+                cancel_event, provider=provider, capability=capability, model=model
+            )
+            data_seen = False
+            try:
+                async with self._make_client(timeout) as client:
+                    async with client.stream(method, url, headers=headers, json=json) as response:
+                        if response.status_code != 200:
+                            body = await response.aread()
+                            detail = _detail_from_body(body, secret)
+                            retry_after = _retry_after_seconds(
+                                response.headers.get("retry-after")
+                            )
+                            if (
+                                retryable
+                                and attempt < self._max_retries
+                                and response.status_code in self._retry_statuses
+                            ):
+                                log.info(
+                                    "provider retry provider=%s capability=%s status=%s attempt=%s",
+                                    provider, capability, response.status_code, attempt + 1,
+                                )
+                                await self._sleep(self._delay(attempt, retry_after))
+                                attempt += 1
+                                continue
+                            raise error_for_status(
+                                response.status_code,
+                                detail=detail,
+                                retry_after=retry_after,
+                                provider=provider,
+                                capability=capability,
+                                model=model,
+                            )
+
+                        async for line in response.aiter_lines():
+                            self._guard_cancel(
+                                cancel_event, provider=provider, capability=capability, model=model
+                            )
+                            payload = sse_data(line)
+                            if payload is None:
+                                continue
+                            data_seen = True
+                            yield payload
+
+                if not data_seen and not allow_empty:
+                    raise UpstreamError(
+                        "模型未返回内容",
+                        provider=provider,
+                        capability=capability,
+                        model=model,
+                        detail="empty stream",
+                        code="empty_stream",
+                        retryable=False,
+                    )
+                return
+            except ProviderError:
+                raise
+            except httpx.TimeoutException as exc:
+                if retryable and attempt < self._max_retries and not data_seen:
+                    log.info(
+                        "provider timeout retry provider=%s capability=%s attempt=%s",
+                        provider, capability, attempt + 1,
+                    )
+                    await self._sleep(self._delay(attempt, None))
+                    attempt += 1
+                    continue
+                raise ProviderTimeoutError(
+                    "Provider 请求超时",
+                    provider=provider,
+                    capability=capability,
+                    model=model,
+                    detail=redact(type(exc).__name__, secret),
+                ) from None
+            except httpx.HTTPError as exc:
+                if retryable and attempt < self._max_retries and not data_seen:
+                    log.info(
+                        "provider transport retry provider=%s capability=%s attempt=%s",
+                        provider, capability, attempt + 1,
+                    )
+                    await self._sleep(self._delay(attempt, None))
+                    attempt += 1
+                    continue
+                raise UpstreamError(
+                    "Provider 上游连接失败",
+                    provider=provider,
+                    capability=capability,
+                    model=model,
+                    detail=redact(type(exc).__name__, secret),
+                ) from None
