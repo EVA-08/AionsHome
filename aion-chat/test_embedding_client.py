@@ -65,6 +65,16 @@ class EmbeddingClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("authorization", self.requests[-1].headers)
         self.assertEqual(len(self.clients), 1)
 
+    async def test_base_url_ending_in_v1_is_not_duplicated(self):
+        self.config.update(base_url="https://embed.test/v1")
+        self.assertEqual(await memory.get_embedding("text"), [0.5])
+        self.assertEqual(str(self.requests[-1].url), "https://embed.test/v1/embeddings")
+
+    async def test_base_url_ending_in_concrete_endpoint_is_used_as_is(self):
+        self.config.update(base_url="https://embed.test/v1/embeddings")
+        self.assertEqual(await memory.get_embedding("text"), [0.5])
+        self.assertEqual(str(self.requests[-1].url), "https://embed.test/v1/embeddings")
+
     async def test_missing_key_does_not_create_client(self):
         self.config["api_key"] = ""
         self.assertIsNone(await memory.get_embedding("one"))

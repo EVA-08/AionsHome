@@ -157,6 +157,33 @@ def save_settings(data: dict):
 
 SETTINGS = load_settings()
 
+# Gemini 安全设置（全局关闭内容过滤）。chat / sentinel 文本 / sentinel 视觉 /
+# 生图共用这一份定义，避免各自漂移。
+GEMINI_SAFETY_SETTINGS = [
+    {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"},
+    {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"},
+    {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE"},
+    {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"},
+]
+
+
+def openai_compatible_url(base_url: str, endpoint: str = "/chat/completions") -> str:
+    """Build one OpenAI-compatible endpoint URL, normalizing ``/v1`` once.
+
+    ``base_url`` may already contain the concrete endpoint (used as-is),
+    stop at the version segment (append only the path), or be a bare origin
+    (append ``/v1`` plus the path).
+    """
+    base = (base_url or "").strip().rstrip("/")
+    if not base:
+        return ""
+    path = "/" + endpoint.strip("/")
+    if base.endswith(path):
+        return base
+    if base.endswith("/v1"):
+        return f"{base}{path}"
+    return f"{base}/v1{path}"
+
 SENTINEL_ROUTES = {"original", "codex_luna"}
 
 

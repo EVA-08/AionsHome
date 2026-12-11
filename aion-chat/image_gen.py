@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from config import SETTINGS, get_key, PUBLIC_DIR
+from config import SETTINGS, get_key, PUBLIC_DIR, GEMINI_SAFETY_SETTINGS
 from album import save_generated_image
 from system_logs import logged_ai_call
 
@@ -635,12 +635,7 @@ async def generate_image(prompt: str, is_selfie: bool = False, source_identity: 
         "generationConfig": {
             "responseModalities": ["IMAGE", "TEXT"],
         },
-        "safetySettings": [
-            {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"},
-            {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"},
-            {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE"},
-            {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"},
-        ]
+        "safetySettings": GEMINI_SAFETY_SETTINGS,
     }
 
     try:
