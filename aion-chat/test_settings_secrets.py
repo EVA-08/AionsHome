@@ -20,10 +20,13 @@ ROUTE_SECRET = "ROUTE_SECRET_1234567890"
 ASR_SECRET = "ASR_SECRET_1234567890"
 ELEVEN_SECRET = "ELEVEN_SECRET_1234567890"
 LUCKIN_SECRET = "LUCKIN_SECRET_1234567890"
+# Exactly 8 characters: first4 + last4 would reproduce the raw value.
+EIGHT_SECRET = "8CHARSEC"
 
 ALL_IMPLANTED = (
     TOP_SECRET,
     SHORT_SECRET,
+    EIGHT_SECRET,
     IMAGE_SECRET,
     IMAGE_SECRET_TWO,
     ROUTE_SECRET,
@@ -46,6 +49,7 @@ def seed_values() -> dict:
         "asr_api_key": ASR_SECRET,
         "elevenlabs_tts_key": ELEVEN_SECRET,
         "luckin_mcp_token": LUCKIN_SECRET,
+        "tavily_api_key": EIGHT_SECRET,
         "image_gen_provider": "existing",
         "image_gen_api_presets": [
             {
@@ -117,6 +121,9 @@ def test_mask_secret_rules():
     assert mask_secret(None) == ""
     assert mask_secret("short") == "****"
     assert mask_secret("1234567") == "****"
+    # Exactly 8 would be first4 + zero stars + last4 without this guard.
+    assert mask_secret("12345678") == "****"
+    assert mask_secret(EIGHT_SECRET) == "****"
     assert mask_secret("123456789") == "1234*6789"
     assert mask_secret(TOP_SECRET) == expected_mask(TOP_SECRET)
 
@@ -146,8 +153,11 @@ def test_get_settings_hides_every_secret_shape(seeded_settings, app_client):
     assert body["luckin_mcp_token_masked"] == expected_mask(LUCKIN_SECRET)
     # Active preset key is exposed only through the masked top-level field.
     assert body["image_gen_api_key_masked"] == expected_mask(IMAGE_SECRET)
+    # A secret of exactly 8 characters still gets a fixed mask, never itself.
+    assert body["tavily_api_key_masked"] == "****"
+    assert EIGHT_SECRET not in json.dumps(body, ensure_ascii=False)
     # Absent secrets still get a mask field, and it is empty.
-    assert body["tavily_api_key_masked"] == ""
+    assert body["gemini_free_key_masked"] == ""
 
     presets = _presets_by_id(body["image_gen_api_presets"])
     assert "api_key" not in presets["img1"]
