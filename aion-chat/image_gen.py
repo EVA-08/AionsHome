@@ -256,6 +256,40 @@ def _prepare_image_references(is_selfie: bool, source_identity: str, references)
     return tuple(prepared), reference_bytes
 
 
+def _prepare_cli_image_references(is_selfie: bool, source_identity: str, references):
+    """Prepare references for the Codex / Flow AI CLI routes.
+
+    Unlike the HTTP and Gemini routes, these routes historically require the
+    selfie anchor to exist (a missing anchor fails instead of silently drawing
+    a new face) and label it ``自拍主角``.
+    """
+    from image_anchors import format_reference_label
+
+    refs = list(references or [])
+    reference_bytes = None
+    has_character_ref = any(r.get('kind') != 'user_ref' for r in refs)
+    if is_selfie and not has_character_ref:
+        path = _selfie_reference_path(source_identity)
+        reference_bytes = path.read_bytes()
+        refs.insert(0, {'name': '自拍主角', 'path': str(path)})
+
+    prepared = []
+    for index, ref in enumerate(refs, 1):
+        path = Path(ref.get('path') or '')
+        prepared.append(
+            ImageReference(
+                path=str(path),
+                name=str(ref.get('name') or ''),
+                kind=str(ref.get('kind') or ''),
+                purpose=str(ref.get('purpose') or ''),
+                mime_type=mimetypes.guess_type(path.name)[0] or 'image/jpeg',
+                label_inline=format_reference_label(index, ref, inline=True),
+                label_indexed=format_reference_label(index, ref, inline=False),
+            )
+        )
+    return tuple(prepared), reference_bytes
+
+
 def _rejection_message(detail: str, code) -> str:
     # Keep the error code, not the raw message (which may echo private inputs).
     if not isinstance(code, str) or not re.fullmatch(r'[a-z][a-z0-9_]{0,79}', code):
@@ -377,15 +411,81 @@ async def _generate_gemini_image(prompt: str, is_selfie: bool, source_identity: 
         return None
 
 
+def _legacy_codex_error(exc):
+    """Map a normalized Codex image error back to the legacy exception type."""
+    if isinstance(exc, ProviderTimeoutError):
+        return TimeoutError(str(exc) or 'Codex 生图请求超时')
+    if isinstance(exc, ProviderConfigError):
+        if exc.code == 'not_enabled':
+            return ValueError(str(exc))
+        return RuntimeError(str(exc))
+    if isinstance(exc, ProviderError):
+        return RuntimeError(str(exc) or 'Codex 生图失败')
+    return exc
+
+
 async def _generate_codex_image(prompt, is_selfie, source_identity, *, references=None, raise_errors=False):
-    from codex_image_gen import generate_codex_image
     started = time.monotonic()
     try:
-        return await generate_codex_image(prompt, is_selfie, source_identity, references=references)
+        prepared, reference_bytes = _prepare_cli_image_references(
+            is_selfie, source_identity, references
+        )
+        request = ImageRequest(
+            prompt=prompt,
+            model='codex/image-generation',
+            is_selfie=is_selfie,
+            references=prepared,
+        )
+        print(f"[image_gen] Codex 请求开始，参考图 {len(prepared)} 张")
+        result = await _runtime_image_registry().image('codex').generate(request)
+        return await save_generated_image(
+            result.data, prompt=prompt, model='codex/image-generation',
+            actor=source_identity, kind="selfie" if is_selfie else "draw",
+            reference_bytes=reference_bytes,
+        )
     except Exception as exc:
         print(f"[image_gen] Codex 生图失败（{type(exc).__name__}，{time.monotonic()-started:.1f}s），未切换至其他接口")
         if raise_errors:
-            raise
+            raise _legacy_codex_error(exc) from None
+        return None
+
+
+def _legacy_flowai_error(exc):
+    """Map a normalized Flow AI error back to the legacy ValueError/TimeoutError."""
+    if isinstance(exc, ProviderTimeoutError):
+        return TimeoutError(str(exc) or 'Flow AI 生图请求超时')
+    if isinstance(exc, ProviderError):
+        return ValueError(str(exc) or 'Flow AI 生图失败')
+    return exc
+
+
+async def _generate_flowai_image(prompt, is_selfie, source_identity, *, references=None,
+                                 model=None, flow_job_id=None, on_flow_job=None,
+                                 raise_errors=False):
+    try:
+        if not flow_job_id:
+            from config import validate_flowai_model
+            model = validate_flowai_model(model or FLOWAI_PRESET_MODELS[0][0])
+        prepared, reference_bytes = _prepare_cli_image_references(
+            is_selfie, source_identity, references
+        )
+        request = ImageRequest(
+            prompt=prompt,
+            model=model,
+            is_selfie=is_selfie,
+            references=prepared,
+            metadata={'flow_job_id': flow_job_id, 'on_flow_job': on_flow_job},
+        )
+        result = await _runtime_image_registry().image('flowai').generate(request)
+        return await save_generated_image(
+            result.data, prompt=prompt, model=f'flowai/{model}',
+            actor=source_identity, kind="selfie" if is_selfie else "draw",
+            reference_bytes=reference_bytes,
+        )
+    except Exception as exc:
+        print(f"[image_gen] Flow AI 生图失败（{type(exc).__name__}）")
+        if raise_errors:
+            raise _legacy_flowai_error(exc) from None
         return None
 
 
@@ -515,24 +615,24 @@ async def generate_image(prompt: str, is_selfie: bool = False, source_identity: 
     elif output_format == 'gif' and (flow_model or not supports_gif_generation()):
         raise ValueError('当前生图线路不支持 GIF，请使用 GPT Image 2.6 的图片 API。')
 
-    # ── CLI / non-HTTP routes (P3-T10 / #59 migrates these) ──
+    # ── CLI image routes (Codex / Flow AI) via the Provider Registry ──
     use_flowai = (provider == 'flowai') if provider is not None else bool(flow_model or SETTINGS.get('image_gen_provider') == 'flowai')
     if use_flowai:
-        from flowai_image_gen import generate_flowai_image, FLARE
-        try:
-            return await generate_flowai_image(prompt, is_selfie, source_identity, references=references,
-                                               model=flow_model or SETTINGS.get('flowai_image_model', FLARE),
-                                               flow_job_id=flow_job_id, on_flow_job=on_flow_job)
-        except Exception as exc:
-            print(f'[image_gen] Flow AI 生图失败（{type(exc).__name__}）')
-            if raise_errors:
-                raise
-            return None
+        return await _generate_flowai_image(
+            prompt, is_selfie, source_identity,
+            references=references,
+            model=flow_model or SETTINGS.get('flowai_image_model', FLOWAI_PRESET_MODELS[0][0]),
+            flow_job_id=flow_job_id, on_flow_job=on_flow_job,
+            raise_errors=raise_errors,
+        )
     use_codex = (provider == 'codex') if provider is not None else (SETTINGS.get('image_gen_provider') == 'codex')
     if use_codex:
+        options = {'references': references}
         if raise_errors:
-            return await _generate_codex_image(prompt, is_selfie, source_identity, references=references, raise_errors=True)
-        return await _generate_codex_image(prompt, is_selfie, source_identity, references=references)
+            options['raise_errors'] = True
+        return await _generate_codex_image(
+            prompt, is_selfie, source_identity, **options
+        )
 
     # ── HTTP routes (Gemini / custom image API) via the Provider Registry ──
     if provider == 'openai_api':

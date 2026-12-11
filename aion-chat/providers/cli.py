@@ -43,18 +43,28 @@ class CliRequest:
     timeout: float | None = None
     system_identity: str = ""
     cancel_event: Any = None
+    # Image turns opt into ``image_started``/``image`` events.  Chat keeps the
+    # historical default, where those App Server items are non-visible activity.
+    image_results: bool = False
     metadata: Mapping[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
 class CliEvent:
-    """One normalized CLI stream event."""
+    """One normalized CLI stream event.
 
-    kind: str  # text_delta | reasoning_delta | usage | activity | exit
+    ``kind`` is one of ``text_delta``, ``reasoning_delta``, ``usage``,
+    ``activity``, ``status``, ``image_started``, ``image`` or ``exit``.
+    ``image`` carries an adapter-safe image payload (never a secret or a signed
+    URL); ``status`` carries a short user-safe progress label in ``text``.
+    """
+
+    kind: str  # text_delta | reasoning_delta | usage | activity | status | image_started | image | exit
     text: str = ""
     usage: Mapping[str, Any] | None = None
     exit_code: int | None = None
     error: str = ""
+    image: Mapping[str, Any] | None = None
 
 
 CliStreamFactory = Callable[[CliRequest], AsyncIterator[CliEvent]]
@@ -89,6 +99,14 @@ def default_cli_stream_factory(provider: str) -> CliStreamFactory:
         return _stream_codex_app_server
     if provider == "antigravity_acp":
         return _stream_antigravity_acp
+    if provider == "codex_image":
+        from codex_image_gen import codex_image_event_stream
+
+        return codex_image_event_stream
+    if provider == "flowai_image":
+        from flowai_image_gen import flowai_image_event_stream
+
+        return flowai_image_event_stream
     raise CliTransportError("config", f"未知 CLI Provider: {provider}", code="unknown_provider")
 
 
@@ -105,6 +123,7 @@ async def _stream_codex_app_server(request: CliRequest) -> AsyncIterator[CliEven
             image_paths=list(request.image_paths),
             reasoning_summary=request.reasoning_summary,
             developer_instructions=request.developer_instructions or None,
+            image_results=request.image_results,
         )) as events:
             async for event in events:
                 if event.kind == "text_delta":
@@ -113,6 +132,10 @@ async def _stream_codex_app_server(request: CliRequest) -> AsyncIterator[CliEven
                     yield CliEvent("reasoning_delta", text=event.text)
                 elif event.kind == "usage":
                     yield CliEvent("usage", usage=dict(event.usage or {}))
+                elif event.kind == "image_started":
+                    yield CliEvent("image_started")
+                elif event.kind == "image":
+                    yield CliEvent("image", image=dict(event.image or {}))
                 elif event.kind == "completed":
                     yield CliEvent("exit", exit_code=0)
                 else:

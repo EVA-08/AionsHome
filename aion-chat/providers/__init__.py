@@ -52,6 +52,7 @@ from .errors import (
     redact,
 )
 from .http import HttpJsonClient, normalize_url, sse_data
+from .image.codex import CodexImageProvider
 from .image.contracts import (
     ImageCapabilities,
     ImageProvider,
@@ -60,6 +61,7 @@ from .image.contracts import (
     ImageResult,
     ProgressCallback,
 )
+from .image.flowai import FlowAIImageProvider, flowai_capabilities
 from .image.gemini import DEFAULT_IMAGE_MODEL, GeminiImageProvider
 from .image.openai_api import (
     GIF_MODELS,
@@ -143,6 +145,9 @@ __all__ = [
     "ImageRequest",
     "ImageResult",
     "ProgressCallback",
+    "CodexImageProvider",
+    "FlowAIImageProvider",
+    "flowai_capabilities",
     "DEFAULT_IMAGE_MODEL",
     "GeminiImageProvider",
     "GIF_MODELS",
