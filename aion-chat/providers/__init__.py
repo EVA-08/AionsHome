@@ -39,10 +39,20 @@ from .errors import (
 from .http import HttpJsonClient, normalize_url, sse_data
 from .registry import (
     BoundChatProvider,
+    BoundSearchProvider,
     BoundTtsProvider,
     ProviderRegistry,
     RegistryStatus,
     build_registry,
+)
+from .search import (
+    ExtractResult,
+    SearchItem,
+    SearchProvider,
+    SearchResult,
+    TAVILY_EXTRACT_URL,
+    TAVILY_SEARCH_URL,
+    TavilySearchProvider,
 )
 from .tts.contracts import (
     SILICONFLOW_PROVIDER,
@@ -93,6 +103,7 @@ __all__ = [
     "normalize_url",
     "sse_data",
     "BoundChatProvider",
+    "BoundSearchProvider",
     "BoundTtsProvider",
     "ProviderRegistry",
     "RegistryStatus",
@@ -108,6 +119,13 @@ __all__ = [
     "ElevenLabsTtsProvider",
     "MinimaxTtsProvider",
     "SiliconFlowTtsProvider",
+    "SearchProvider",
+    "SearchItem",
+    "SearchResult",
+    "ExtractResult",
+    "TavilySearchProvider",
+    "TAVILY_SEARCH_URL",
+    "TAVILY_EXTRACT_URL",
     "CollectingUsageSink",
     "NullUsageSink",
     "UsageRecord",
