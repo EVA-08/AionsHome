@@ -290,7 +290,7 @@ def smoke_fake_providers(
     """Replace every external provider with a deterministic fake.
 
     Centralised patch points (P3 changes only these):
-      * ``routes.chat.stream_ai``              - chat model stream
+      * ``routes.chat.legacy.stream_ai``        - chat model stream
       * ``routes.settings._request_tts_audio`` - TTS synthesis
       * ``image_gen.generate_chat_image``      - image generation
       * ``routes.memory_library.get_embedding`` - memory embeddings (the only
@@ -336,7 +336,7 @@ def smoke_fake_providers(
         return None
 
     # Centralised provider patch points: P3 only retargets these four lines.
-    monkeypatch.setattr(chat_routes, "stream_ai", fake_stream_ai)
+    monkeypatch.setattr(chat_routes.legacy, "stream_ai", fake_stream_ai)
     monkeypatch.setattr(settings_routes, "_request_tts_audio", fake_tts)
     monkeypatch.setattr(image_gen, "generate_chat_image", fake_generate_chat_image)
     monkeypatch.setattr(memory_library_routes, "get_embedding", fake_get_embedding)

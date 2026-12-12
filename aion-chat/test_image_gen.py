@@ -622,7 +622,7 @@ class ChatroomImageGenerationTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn('pose only', codex_captured['prompt'])
 
     async def test_private_and_chatroom_routes_forward_user_references(self):
-        from routes import chat as chat_routes
+        from routes.chat import legacy as chat_routes
         with (
             patch('image_gen.generate_chat_image', AsyncMock(return_value=None)) as gen,
         ):

@@ -10,7 +10,9 @@ import aiosqlite
 from fastapi import HTTPException
 
 import context_builder
-from routes import chat, chatroom
+from routes import chat as chat_package, chatroom
+from routes.chat import history as chat_history_routes
+from services import chat_history as chat_history_service
 
 
 class AiMessageEditTests(unittest.IsolatedAsyncioTestCase):
@@ -27,11 +29,12 @@ class AiMessageEditTests(unittest.IsolatedAsyncioTestCase):
                     content TEXT, created_at REAL, attachments TEXT, reasoning_content TEXT);
                 INSERT INTO chatroom_rooms VALUES('group','group'),('private','connor_1v1');
             """)
-        for target in (chat, chatroom, context_builder):
+        for target in (chat_history_service, chatroom, context_builder):
             p = patch.object(target, 'get_db', self.db)
             p.start()
             self.addCleanup(p.stop)
-        for target, name in ((chat.manager, 'broadcast'), (chat, 'export_conversation'),
+        for target, name in ((chat_package.manager, 'broadcast'),
+                             (chat_history_routes, 'export_conversation'),
                              (chatroom, 'broadcast_synced')):
             p = patch.object(target, name, AsyncMock())
             p.start()
@@ -57,7 +60,7 @@ class AiMessageEditTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_edits_in_all_chats_preserve_other_fields_and_reach_context(self):
         for table, room, sender, who, route in (
-            ('messages', 'main', 'assistant', 'aion', chat),
+            ('messages', 'main', 'assistant', 'aion', chat_history_routes),
             ('chatroom_messages', 'group', 'aion', 'aion', chatroom),
             ('chatroom_messages', 'group', 'connor', 'connor', chatroom),
             ('chatroom_messages', 'private', 'connor', 'connor', chatroom),
@@ -80,7 +83,7 @@ class AiMessageEditTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(any('旧错字' in m['content'] for m in history))
 
     async def test_invalid_edits_leave_messages_unchanged(self):
-        for table, route, ai_sender in (('messages', chat, 'assistant'),
+        for table, route, ai_sender in (('messages', chat_history_routes, 'assistant'),
                                         ('chatroom_messages', chatroom, 'connor')):
             await self.insert(table, 'ai', 'private', ai_sender)
             await self.insert(table, 'system', 'private', 'system')

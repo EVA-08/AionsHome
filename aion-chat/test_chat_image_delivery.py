@@ -12,7 +12,7 @@ from chatroom_image_retry import init_storage
 async def setup_drawing_history(test):
     root = test.enterContext(tempfile.TemporaryDirectory())
     test.enterContext(patch.object(database, 'DB_PATH', Path(root) / 'drawing.db'))
-    test.enterContext(patch('routes.chat.export_conversation', new_callable=AsyncMock))
+    test.enterContext(patch('routes.chat.legacy.export_conversation', new_callable=AsyncMock))
     async with database.get_db() as db:
         await db.executescript("""
             CREATE TABLE messages(id PRIMARY KEY,conv_id,role,created_at,content,attachments);

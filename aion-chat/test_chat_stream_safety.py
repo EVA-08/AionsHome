@@ -4,11 +4,11 @@ from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, patch
 
 import aiosqlite
-import routes.chat as chat_routes
+import routes.chat.legacy as chat_routes
 from message_reactions import intercept_reaction_stream
 from stream_safety import StreamSafetyResult
 
-from routes.chat import _consume_chat_realtime_stream, _consume_chat_stream
+from routes.chat.legacy import _consume_chat_realtime_stream, _consume_chat_stream
 from stream_safety import StreamActivity
 
 
@@ -54,8 +54,13 @@ class ChatStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
             pass
 
         checked = 0
-        for filename in ('chat.py', 'chatroom.py'):
-            tree = ast.parse((Path(__file__).parent / 'routes' / filename).read_text(encoding='utf-8'))
+        for path in (
+            Path(__file__).parent / 'routes' / 'chat' / 'legacy.py',
+            Path(__file__).parent / 'routes' / 'chat' / 'history.py',
+            Path(__file__).parent / 'routes' / 'chatroom.py',
+        ):
+            filename = path.name
+            tree = ast.parse(path.read_text(encoding='utf-8'))
             for fn in ast.walk(tree):
                 if not isinstance(fn, ast.AsyncFunctionDef) or fn.name != 'content_stream':
                     continue

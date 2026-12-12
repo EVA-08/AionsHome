@@ -38,7 +38,7 @@ class MiBandBackgroundCommandTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_shared_background_processor_dispatches_band_command(self):
         band_processor = AsyncMock(return_value="后台叫你")
-        with patch("routes.chat._process_home_commands", AsyncMock(return_value="后台叫你 [BAND_NOTE_CALL:快看我]")), \
+        with patch("routes.chat.legacy._process_home_commands", AsyncMock(return_value="后台叫你 [BAND_NOTE_CALL:快看我]")), \
              patch.object(schedule, "_process_background_wechat_commands", AsyncMock(return_value="后台叫你 [BAND_NOTE_CALL:快看我]")), \
              patch.object(schedule, "process_band_vibration", band_processor):
             cleaned = await schedule._process_background_reply_commands(
@@ -63,7 +63,7 @@ class MiBandBackgroundCommandTest(unittest.IsolatedAsyncioTestCase):
         queue = asyncio.Queue()
         with patch.object(chatroom, "process_wechat_outbound_commands", AsyncMock(return_value=("群里叫你 [BAND_NOTE_SINGLE:看手环]", []))), \
              patch.object(chatroom, "process_schedule_commands", AsyncMock(side_effect=lambda text, *args, **kwargs: text)), \
-             patch("routes.chat._process_home_commands", AsyncMock(side_effect=lambda text: text)), \
+             patch("routes.chat.legacy._process_home_commands", AsyncMock(side_effect=lambda text: text)), \
              patch.object(chatroom, "handle_luckin_commands", AsyncMock(side_effect=lambda text: (text, []))), \
              patch.object(chatroom, "process_band_vibration", band_processor):
             cleaned, _ = await chatroom._process_chatroom_commands(

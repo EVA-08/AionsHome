@@ -124,7 +124,7 @@ def test_command_notices_persist_but_never_enter_model_history(isolated, tmp_pat
 
 
 def test_real_private_and_group_prompt_assembly(isolated):
-    from routes import chat
+    from routes.chat import legacy as chat
     import chatroom
     isolated.setattr(chat, 'with_current_device_context', lambda history, **kwargs: history)
     isolated.setattr(chatroom, 'with_current_device_context', lambda history, **kwargs: history)
@@ -166,7 +166,7 @@ def test_shared_master_switch_endpoints(isolated):
 
 
 def test_control_tags_never_reach_saved_chat_text_even_when_truncated(isolated):
-    from routes.chat import _visible_ai_text
+    from routes.chat.legacy import _visible_ai_text
     from routes.chatroom import _visible_chatroom_text
     for tag in ('[SVAKOM:LOOP:3,1,0,0,2]', '[svakom:STOP]', '[SVAKOM:LOOP:3,1,0', '[SVAKOM'):
         raw = '正文。' + tag

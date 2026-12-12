@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from routes import chat as chat_routes
+from routes.chat import legacy as chat_routes
 from safe_live_stream import SAFE_LIVE_QUARANTINE_CHARS
 
 
@@ -81,25 +81,25 @@ class ChatRegenerateTests(unittest.IsolatedAsyncioTestCase):
         ]
 
         patches = [
-            patch("routes.chat.get_db", new=fake_get_db),
-            patch("routes.chat.resolve_model_key", return_value="unit-model"),
-            patch("routes.chat.fetch_merged_timeline", new=AsyncMock(return_value=[])),
-            patch("routes.chat.render_merged_timeline", return_value=list(rendered_history)),
-            patch("routes.chat.load_worldbook", return_value={}),
-            patch("routes.chat._insert_private_ability_block", new=AsyncMock(return_value=0)),
-            patch("routes.chat.instant_digest", new=fake_instant_digest),
-            patch("routes.chat.build_health_summary", new=AsyncMock(return_value="")),
-            patch("routes.chat.build_surfacing_memories", new=AsyncMock(return_value=([], set()))),
-            patch("routes.chat._build_recall_query", side_effect=fake_build_recall_query),
-            patch("routes.chat.recall_memories", new=AsyncMock(return_value=([], []))),
-            patch("routes.chat.stream_ai", new=fake_stream_ai),
-            patch("routes.chat.process_schedule_commands", new=AsyncMock(side_effect=lambda text, *a, **k: text)),
-            patch("routes.chat._process_home_commands", new=AsyncMock(side_effect=lambda text: text)),
-            patch("routes.chat.handle_luckin_commands", new=AsyncMock(side_effect=lambda text: (text, []))),
-            patch("routes.chat._process_wish_commands", new=AsyncMock(side_effect=lambda text, **k: text)),
-            patch("routes.chat._extract_reply_image_attachments", side_effect=lambda text: (text, [])),
-            patch("routes.chat.luckin_payment_attachments", return_value=[]),
-            patch("routes.chat.export_conversation", new=AsyncMock()),
+            patch("routes.chat.legacy.get_db", new=fake_get_db),
+            patch("routes.chat.legacy.resolve_model_key", return_value="unit-model"),
+            patch("routes.chat.legacy.fetch_merged_timeline", new=AsyncMock(return_value=[])),
+            patch("routes.chat.legacy.render_merged_timeline", return_value=list(rendered_history)),
+            patch("routes.chat.legacy.load_worldbook", return_value={}),
+            patch("routes.chat.legacy._insert_private_ability_block", new=AsyncMock(return_value=0)),
+            patch("routes.chat.legacy.instant_digest", new=fake_instant_digest),
+            patch("routes.chat.legacy.build_health_summary", new=AsyncMock(return_value="")),
+            patch("routes.chat.legacy.build_surfacing_memories", new=AsyncMock(return_value=([], set()))),
+            patch("routes.chat.legacy._build_recall_query", side_effect=fake_build_recall_query),
+            patch("routes.chat.legacy.recall_memories", new=AsyncMock(return_value=([], []))),
+            patch("routes.chat.legacy.stream_ai", new=fake_stream_ai),
+            patch("routes.chat.legacy.process_schedule_commands", new=AsyncMock(side_effect=lambda text, *a, **k: text)),
+            patch("routes.chat.legacy._process_home_commands", new=AsyncMock(side_effect=lambda text: text)),
+            patch("routes.chat.legacy.handle_luckin_commands", new=AsyncMock(side_effect=lambda text: (text, []))),
+            patch("routes.chat.legacy._process_wish_commands", new=AsyncMock(side_effect=lambda text, **k: text)),
+            patch("routes.chat.legacy._extract_reply_image_attachments", side_effect=lambda text: (text, [])),
+            patch("routes.chat.legacy.luckin_payment_attachments", return_value=[]),
+            patch("routes.chat.legacy.export_conversation", new=AsyncMock()),
             patch.object(chat_routes.manager, "broadcast", new=AsyncMock()),
             patch.object(chat_routes.manager, "set_tts_fallback", new=Mock()),
         ]
@@ -141,31 +141,31 @@ class ChatRegenerateTests(unittest.IsolatedAsyncioTestCase):
         ]
 
         patches = [
-            patch("routes.chat.get_db", new=recording_get_db),
-            patch("routes.chat.resolve_model_key", return_value="unit-model"),
-            patch("routes.chat.fetch_merged_timeline", new=AsyncMock(return_value=[])),
-            patch("routes.chat.render_merged_timeline", return_value=list(rendered_history)),
-            patch("routes.chat.load_worldbook", return_value={}),
-            patch("routes.chat._insert_private_ability_block", new=AsyncMock(return_value=0)),
-            patch("routes.chat.instant_digest", new=AsyncMock(return_value={
+            patch("routes.chat.legacy.get_db", new=recording_get_db),
+            patch("routes.chat.legacy.resolve_model_key", return_value="unit-model"),
+            patch("routes.chat.legacy.fetch_merged_timeline", new=AsyncMock(return_value=[])),
+            patch("routes.chat.legacy.render_merged_timeline", return_value=list(rendered_history)),
+            patch("routes.chat.legacy.load_worldbook", return_value={}),
+            patch("routes.chat.legacy._insert_private_ability_block", new=AsyncMock(return_value=0)),
+            patch("routes.chat.legacy.instant_digest", new=AsyncMock(return_value={
                 "keywords": [],
                 "topic": "unit topic",
                 "is_search_needed": False,
                 "status": "ok",
             })),
-            patch("routes.chat.build_health_summary", new=AsyncMock(return_value="")),
-            patch("routes.chat.build_surfacing_memories", new=AsyncMock(return_value=([], set()))),
-            patch("routes.chat._build_recall_query", return_value="unit recall query"),
-            patch("routes.chat.recall_memories", new=AsyncMock(return_value=([], []))),
-            patch("routes.chat.stream_ai", new=interrupted_stream),
-            patch("routes.chat.process_schedule_commands", new=AsyncMock(side_effect=lambda text, *a, **k: text)),
-            patch("routes.chat._process_home_commands", new=AsyncMock(side_effect=lambda text: text)),
-            patch("routes.chat.handle_luckin_commands", new=AsyncMock(side_effect=lambda text: (text, []))),
-            patch("routes.chat._process_wish_commands", new=AsyncMock(side_effect=lambda text, **k: text)),
-            patch("routes.chat._extract_reply_image_attachments", side_effect=lambda text: (text, [])),
-            patch("routes.chat.luckin_payment_attachments", return_value=[]),
-            patch("routes.chat.with_band_vibration_attachment", new=AsyncMock(side_effect=lambda _id, attachments: attachments)),
-            patch("routes.chat.export_conversation", new=AsyncMock()),
+            patch("routes.chat.legacy.build_health_summary", new=AsyncMock(return_value="")),
+            patch("routes.chat.legacy.build_surfacing_memories", new=AsyncMock(return_value=([], set()))),
+            patch("routes.chat.legacy._build_recall_query", return_value="unit recall query"),
+            patch("routes.chat.legacy.recall_memories", new=AsyncMock(return_value=([], []))),
+            patch("routes.chat.legacy.stream_ai", new=interrupted_stream),
+            patch("routes.chat.legacy.process_schedule_commands", new=AsyncMock(side_effect=lambda text, *a, **k: text)),
+            patch("routes.chat.legacy._process_home_commands", new=AsyncMock(side_effect=lambda text: text)),
+            patch("routes.chat.legacy.handle_luckin_commands", new=AsyncMock(side_effect=lambda text: (text, []))),
+            patch("routes.chat.legacy._process_wish_commands", new=AsyncMock(side_effect=lambda text, **k: text)),
+            patch("routes.chat.legacy._extract_reply_image_attachments", side_effect=lambda text: (text, [])),
+            patch("routes.chat.legacy.luckin_payment_attachments", return_value=[]),
+            patch("routes.chat.legacy.with_band_vibration_attachment", new=AsyncMock(side_effect=lambda _id, attachments: attachments)),
+            patch("routes.chat.legacy.export_conversation", new=AsyncMock()),
             patch.object(chat_routes.manager, "broadcast", new=AsyncMock()),
             patch.object(chat_routes.manager, "set_tts_fallback", new=Mock()),
         ]

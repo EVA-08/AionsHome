@@ -13,7 +13,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from ai_providers import build_multimodal_messages, call_custom_openai, call_gemini
-from routes import chat as chat_routes
+from routes.chat import legacy as chat_routes
 from stream_safety import StreamActivity
 
 
