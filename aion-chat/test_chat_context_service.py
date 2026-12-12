@@ -9,6 +9,8 @@ after the move; the assertions describe behavior, not file layout.
 
 from __future__ import annotations
 
+import asyncio
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -17,6 +19,42 @@ from unittest.mock import AsyncMock, Mock, patch
 import aiosqlite
 
 from services import chat_context
+
+
+def _sse_events(raw: str) -> list[dict]:
+    """Parse the server-sent events out of a fully buffered stream body."""
+    events = []
+    for block in raw.split("\n\n"):
+        block = block.strip()
+        if not block or block.startswith(":"):
+            continue
+        for line in block.splitlines():
+            if not line.startswith("data:"):
+                continue
+            payload = line[len("data:"):].strip()
+            if payload:
+                events.append(json.loads(payload))
+    return events
+
+
+async def _noop(*args, **kwargs):
+    return None
+
+
+def _assistant_contents(conv_id: str) -> list[str]:
+    import database
+
+    async def _fetch() -> list[str]:
+        async with database.get_db() as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                "SELECT content FROM messages WHERE conv_id=? AND role='assistant' "
+                "ORDER BY created_at, rowid",
+                (conv_id,),
+            )
+            return [row["content"] for row in await cursor.fetchall()]
+
+    return asyncio.run(_fetch())
 
 
 def _db_factory(path: Path):
@@ -386,6 +424,135 @@ def test_cam_check_trigger_route_reports_in_progress_and_starts(app_client):
     assert accepted.json() == {"ok": True}
     guard.assert_called_once_with("conv-free", "m")
     spawn.assert_called_once_with(guarded)
+
+
+class TestFollowupTriggerHttpSeam:
+    """The reply-driven follow-up triggers at the real HTTP/SSE boundary."""
+
+    def test_reply_commands_emit_followup_events_in_order(
+        self, smoke_app, smoke_fake_providers
+    ):
+        fakes = smoke_fake_providers
+        fakes.reply_chunks = (
+            "稍等。",
+            "[CAM_CHECK]",
+            "[POI_SEARCH:美食][POI_SEARCH:咖啡]",
+            "[WEB_SEARCH:天气]",
+            "[WEB_EXTRACT:https://example.com/x]",
+            "[查看动态:99]",
+            "好了。",
+        )
+        conv = smoke_app.post("/api/conversations", json={"title": "followup"})
+        conv_id = conv.json()["id"]
+        with (
+            patch.object(chat_context, "_delayed_cam_check", new=_noop),
+            patch.object(chat_context, "perform_poi_check", new=_noop),
+            patch.object(chat_context, "perform_web_search_check", new=_noop),
+            patch.object(chat_context, "_web_search_sys_msg", AsyncMock()),
+            patch.object(chat_context, "perform_activity_check", new=_noop),
+        ):
+            response = smoke_app.post(
+                f"/api/conversations/{conv_id}/send",
+                json={"content": "在吗", "fast_mode": True},
+            )
+        assert response.status_code == 200
+
+        events = _sse_events(response.text)
+        followups = [
+            event
+            for event in events
+            if event.get("type")
+            in {"cam_check", "poi_search", "web_search", "activity_check"}
+        ]
+        assert [event["type"] for event in followups] == [
+            "cam_check",
+            "poi_search",
+            "web_search",
+            "activity_check",
+        ]
+        cam, poi, web, activity = followups
+        assert cam["content"] == "监控查看"
+        assert cam["conv_id"] == conv_id
+        assert cam["model_key"]
+        assert poi["categories"] == ["美食", "咖啡"]
+        assert poi["conv_id"] == conv_id
+        assert web["searches"] == ["天气"]
+        assert web["extracts"] == ["https://example.com/x"]
+        assert web["conv_id"] == conv_id
+        # 99 is clamped to the existing 12-window ceiling.
+        assert activity["n"] == 12
+        assert activity["conv_id"] == conv_id
+
+        contents = _assistant_contents(conv_id)
+        assert len(contents) == 1
+        for command in (
+            "[CAM_CHECK]",
+            "[POI_SEARCH:",
+            "[WEB_SEARCH:",
+            "[WEB_EXTRACT:",
+            "[查看动态:",
+        ):
+            assert command not in contents[0]
+        assert "稍等。" in contents[0]
+        assert "好了。" in contents[0]
+
+    def test_memory_search_reply_emits_event_and_saves_preface(
+        self, smoke_app, smoke_fake_providers
+    ):
+        fakes = smoke_fake_providers
+        fakes.reply_chunks = ("我去翻翻。", "[MEMORY_SEARCH:过敏药|latest]")
+        conv = smoke_app.post("/api/conversations", json={"title": "memory"})
+        conv_id = conv.json()["id"]
+        with (
+            patch.object(chat_context, "is_capability_enabled", return_value=True),
+            patch.object(
+                chat_context,
+                "_private_memory_search_sys_msg",
+                AsyncMock(return_value="status-1"),
+            ) as status_msg,
+            patch.object(
+                chat_context, "_save_private_memory_preface", new=AsyncMock()
+            ) as preface,
+            patch.object(chat_context, "perform_private_memory_search", new=_noop),
+        ):
+            response = smoke_app.post(
+                f"/api/conversations/{conv_id}/send",
+                json={"content": "还记得吗", "fast_mode": True},
+            )
+        assert response.status_code == 200
+        events = _sse_events(response.text)
+        memory_events = [
+            event for event in events if event.get("type") == "memory_search"
+        ]
+        assert len(memory_events) == 1
+        assert memory_events[0]["queries"] == ["过敏药"]
+        assert memory_events[0]["msg_id"] == "status-1"
+        assert memory_events[0]["conv_id"] == conv_id
+        preface.assert_awaited_once()
+        assert preface.await_args.args[2] == "我去翻翻。"
+        status_msg.assert_awaited_once_with(conv_id, after_msg_id=preface.await_args.args[1])
+
+    def test_plain_reply_does_not_emit_followup_events(
+        self, smoke_app, smoke_fake_providers
+    ):
+        fakes = smoke_fake_providers
+        fakes.reply_chunks = ("普通", "回复。")
+        conv = smoke_app.post("/api/conversations", json={"title": "plain"})
+        conv_id = conv.json()["id"]
+        response = smoke_app.post(
+            f"/api/conversations/{conv_id}/send",
+            json={"content": "在吗", "fast_mode": True},
+        )
+        assert response.status_code == 200
+        events = _sse_events(response.text)
+        followups = [
+            event
+            for event in events
+            if event.get("type")
+            in {"cam_check", "poi_search", "web_search", "activity_check"}
+        ]
+        assert followups == []
+        assert _assistant_contents(conv_id) == ["普通回复。"]
 
 
 if __name__ == "__main__":

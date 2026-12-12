@@ -37,16 +37,16 @@ class CameraPhoneScreenFreshnessTests(unittest.TestCase):
         self.assertEqual(456.5, combine.call_args.kwargs["phone_screen_after"])
 
     def test_patrol_and_scheduled_monitor_use_condition_waiting(self):
-        camera_source = Path(camera.__file__).with_name("legacy.py").read_text(encoding="utf-8")
-        patrol_start = camera_source.index("    def _monitor_loop(self):")
-        patrol_end = camera_source.index("    async def _analyze_and_log", patrol_start)
-        patrol = camera_source[patrol_start:patrol_end]
+        wake_source = Path(camera.__file__).with_name("wake.py").read_text(encoding="utf-8")
+        monitor_source = Path(camera.__file__).with_name("monitor.py").read_text(encoding="utf-8")
+        patrol_start = monitor_source.index("    def _monitor_loop(self):")
+        patrol = monitor_source[patrol_start:]
         self.assertIn("wait_for_phone_screen_after_sync", patrol)
         self.assertNotIn("time.sleep(5)", patrol)
 
-        context_start = camera_source.index("async def acquire_prompt_monitor_context")
-        context_end = camera_source.index("\ndef acquire_monitor_image_sync", context_start)
-        shared_monitor_context = camera_source[context_start:context_end]
+        context_start = wake_source.index("async def acquire_prompt_monitor_context")
+        context_end = wake_source.index("\ndef acquire_monitor_image_sync", context_start)
+        shared_monitor_context = wake_source[context_start:context_end]
         self.assertIn("wait_for_phone_screen_after", shared_monitor_context)
         self.assertNotIn("await asyncio.sleep(5)", shared_monitor_context)
 

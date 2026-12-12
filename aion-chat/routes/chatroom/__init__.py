@@ -2,14 +2,15 @@
 
 ``router`` is the single assembly point consumed by ``main`` and therefore keeps
 the public HTTP surface unchanged after the module became a package.  Rooms,
-settings and messages route submodules do HTTP only; AI turns, memory, uploads
-and Connor endpoints still live in ``legacy`` until later tickets move them.
+settings, messages and Connor route submodules do HTTP only; AI turns, memory
+and uploads still live in ``legacy`` until later tickets move them.
 """
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from peer_dm import ROOM_ID as PEER_ROOM_ID
 
+from . import connor
 from . import legacy
 from . import messages
 from . import rooms
@@ -29,6 +30,7 @@ router.include_router(settings.router)
 router.include_router(messages.router)
 router.include_router(legacy.router)
 router.include_router(rooms.router)
+router.include_router(connor.router)
 
 
 def __getattr__(name):
@@ -36,9 +38,10 @@ def __getattr__(name):
 
     This shim is for imports only.  Patch targets must point at the defining
     submodule (``routes.chatroom.legacy``, ``routes.chatroom.rooms``,
-    ``routes.chatroom.settings``, or the owning service module).
+    ``routes.chatroom.settings``, ``routes.chatroom.connor``, or the owning
+    service module).
     """
-    for module in (legacy, messages, rooms, settings):
+    for module in (legacy, messages, rooms, settings, connor):
         if hasattr(module, name):
             return getattr(module, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

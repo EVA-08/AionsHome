@@ -164,8 +164,8 @@ class SharedMonitorContextTests(unittest.IsolatedAsyncioTestCase):
             root = Path(temp_dir)
             with patch.object(camera.capture, "SCREENSHOTS_DIR", root / "screenshots"), \
                  patch.dict(camera.cam.cfg, {"active_source": "phone"}), \
-                 patch.object(camera.legacy.manager, "broadcast", new=AsyncMock()) as broadcast, \
-                 patch.object(camera.legacy, "acquire_monitor_image", new=AsyncMock(return_value=image_result)) as acquire:
+                 patch.object(camera.wake.manager, "broadcast", new=AsyncMock()) as broadcast, \
+                 patch.object(camera.wake, "acquire_monitor_image", new=AsyncMock(return_value=image_result)) as acquire:
                 context = await camera.acquire_prompt_monitor_context(
                     "autonomy_wake",
                     alert_content="自主唤醒查看",
@@ -206,8 +206,8 @@ class SharedMonitorContextTests(unittest.IsolatedAsyncioTestCase):
                 old.touch()
             with patch.object(camera.capture, "SCREENSHOTS_DIR", screenshots), \
                  patch.dict(camera.cam.cfg, {"active_source": "phone", "max_screenshots": 3}), \
-                 patch.object(camera.legacy.manager, "broadcast", new=AsyncMock()), \
-                 patch.object(camera.legacy, "acquire_monitor_image", new=AsyncMock(return_value=image_result)):
+                 patch.object(camera.wake.manager, "broadcast", new=AsyncMock()), \
+                 patch.object(camera.wake, "acquire_monitor_image", new=AsyncMock(return_value=image_result)):
                 await camera.acquire_prompt_monitor_context(
                     "autonomy_wake", alert_content="自主唤醒查看"
                 )
@@ -613,7 +613,7 @@ class AutonomyPlannerCharacterizationTests(unittest.IsolatedAsyncioTestCase):
             autonomy.planner,
             "_home_dynamics_snapshot",
             new=AsyncMock(return_value=("text", [{"id": 1}, {"id": 2}])),
-        ), patch("xhs_lite.load_config", return_value={"target_nickname": "小鱼"}):
+        ), patch("xhs.config.load_config", return_value={"target_nickname": "小鱼"}):
             descriptions = await autonomy._build_action_descriptions(
                 "aion", offered, reading_choices=[{}, {}], unseen_photos=3
             )

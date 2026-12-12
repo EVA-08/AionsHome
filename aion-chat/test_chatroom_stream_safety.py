@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 import aiosqlite
 import routes.chatroom.legacy as chatroom_routes
 import routes.chatroom.messages as chatroom_message_routes
+import services.chatroom_connor as chatroom_connor_service
 import services.chatroom_messages as chatroom_message_service
 
 from routes.chatroom import (
@@ -157,8 +158,9 @@ class ChatroomStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
 
             with (
                 patch.object(chatroom_routes, "get_db", get_db),
+                patch.object(chatroom_connor_service, "get_db", get_db),
                 patch.object(chatroom_message_service, "get_db", get_db),
-                patch.object(chatroom_routes, "_get_or_create_connor_private_room", new=AsyncMock(return_value="private")),
+                patch.object(chatroom_connor_service, "_get_or_create_connor_private_room", new=AsyncMock(return_value="private")),
                 patch.object(chatroom_message_service, "broadcast_synced", new=AsyncMock()),
                 patch.object(chatroom_message_service, "connor_1v1_on_message"),
                 patch.object(chatroom_message_service, "_with_link_previews", new=AsyncMock(side_effect=lambda text, atts, **_kwargs: atts)),
