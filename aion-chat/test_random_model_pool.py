@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, patch
 import aiosqlite
 import chatroom
 import database
-from routes import chat as chat_routes
+from routes.chat import legacy as chat_routes
 from routes import chatroom as chatroom_routes
 
 
