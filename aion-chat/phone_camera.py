@@ -13,9 +13,6 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable
 
-import cv2
-import numpy as np
-
 from config import DATA_DIR, SCREENSHOTS_DIR
 
 
@@ -348,6 +345,11 @@ class PhoneCameraCoordinator:
                 request_id=normalized_id,
                 error="empty_upload",
             )
+        # Deferred optional dependency: the coordinator stays importable without
+        # the camera group so core code can load it safely (#94).
+        import cv2
+        import numpy as np
+
         image = cv2.imdecode(np.frombuffer(payload, dtype=np.uint8), cv2.IMREAD_COLOR)
         if image is None or image.size == 0:
             return PhoneCameraResult(

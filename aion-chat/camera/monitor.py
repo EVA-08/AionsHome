@@ -10,8 +10,6 @@ import random
 import threading
 import time
 
-import cv2
-
 from config import load_cam_config, save_cam_config
 from ws import manager
 
@@ -23,6 +21,8 @@ from .wake import WakeMixin
 class MonitorLoopMixin:
     def _capture_loop(self):
         """采集循环：读帧失败或绿屏超时后触发重连（只重连用户配置的摄像头）"""
+        import cv2
+
         fail_count = 0
         max_fails = 100  # ~10 秒
         reconnect_attempts = 0
