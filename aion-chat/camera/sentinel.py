@@ -29,14 +29,11 @@ from .logs import (
     cleanup_old_logs,
     read_logs_since,
 )
-from .types import SENTINEL_LEGACY_WAKE_TARGETS, SENTINEL_WAKE_TARGETS
-
-
-def _monitor_cam():
-    """Resolve the monitor singleton without an import cycle."""
-    from .monitor import cam
-
-    return cam
+from .types import (
+    SENTINEL_LEGACY_WAKE_TARGETS,
+    SENTINEL_WAKE_TARGETS,
+    resolve_monitor_cam as _monitor_cam,
+)
 
 
 def build_monitor_layout_guidance(include_pc_screen: bool) -> str:

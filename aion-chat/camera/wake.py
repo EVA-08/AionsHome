@@ -42,15 +42,9 @@ from .types import (
     MonitorImageResult,
     MonitorPromptContext,
     PHONE_CAMERA_NO_IMAGE_CONTEXT,
+    resolve_monitor_cam as _monitor_cam,
 )
 from .wake_core import WakeCoreMixin
-
-
-def _monitor_cam():
-    """Resolve the monitor singleton without an import cycle."""
-    from .monitor import cam
-
-    return cam
 
 
 class WakeMixin(WakeCoreMixin):

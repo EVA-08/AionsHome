@@ -166,7 +166,7 @@ def test_shared_master_switch_endpoints(isolated):
 
 
 def test_control_tags_never_reach_saved_chat_text_even_when_truncated(isolated):
-    from routes.chat.legacy import _visible_ai_text
+    from services.chat_context import _visible_ai_text
     from services.chatroom_turn_stream import _visible_chatroom_text
     for tag in ('[SVAKOM:LOOP:3,1,0,0,2]', '[svakom:STOP]', '[SVAKOM:LOOP:3,1,0', '[SVAKOM'):
         raw = '正文。' + tag

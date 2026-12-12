@@ -8,11 +8,12 @@ from unittest.mock import AsyncMock, patch
 import aiosqlite
 import chatroom
 import database
-from routes.chat import legacy as chat_routes
+from repositories.chat_repository import insert_private_assistant_message
 from routes.chatroom import ai_turns as chatroom_turn_routes
 from services import connor as connor_service
 from routes.chatroom import memory as chatroom_memory_routes
 from services import connor as connor_service
+import services.chat_attachments as chat_attachments_service
 from services import chatroom_ai_turns as chatroom_turn_service
 from services import chatroom_replies as chatroom_reply_service
 from services import chatroom_memory as chatroom_memory_service
@@ -316,7 +317,7 @@ class RandomModelPoolRouteTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(chatroom_message_service, "get_db", fake_db),
                 patch.object(chatroom_message_service, "broadcast_synced", new=AsyncMock()),
                 patch.object(chatroom_message_service, "connor_1v1_on_message"),
-                patch.object(chatroom_message_service, "_with_link_previews", new=AsyncMock(side_effect=lambda _t, a, **_kw: a)),
+                patch.object(chat_attachments_service, "with_link_previews", new=AsyncMock(side_effect=lambda _t, a, **_kw: a)),
                 patch.object(chatroom_message_service, "with_band_vibration_attachment", new=AsyncMock(side_effect=lambda _id, a: a)),
             ):
                 saved = await chatroom_message_service.save_message(
@@ -326,7 +327,7 @@ class RandomModelPoolRouteTests(unittest.IsolatedAsyncioTestCase):
             cur = await db.execute("SELECT model_key FROM chatroom_messages WHERE id='m_cr_1'")
             self.assertEqual((await cur.fetchone())[0], "Pool-A1")
 
-            await chat_routes._insert_private_assistant_message(
+            await insert_private_assistant_message(
                 db,
                 msg_id="m_priv_1",
                 conv_id="c1",

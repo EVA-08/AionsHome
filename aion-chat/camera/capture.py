@@ -15,16 +15,7 @@ import numpy as np
 from config import SCREENSHOTS_DIR, save_cam_config
 from ws import manager
 
-
-def _monitor_cam():
-    """Resolve the single monitor singleton without an import cycle.
-
-    The singleton lives in ``camera.monitor``, which imports these capture
-    helpers at module load; import lazily inside the call instead.
-    """
-    from .monitor import cam
-
-    return cam
+from .types import resolve_monitor_cam as _monitor_cam
 
 
 def _is_readable_camera_frame(frame) -> bool:

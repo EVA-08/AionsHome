@@ -34,7 +34,7 @@ class WebSearchReplyPromptTests(unittest.TestCase):
         )
 
         prompt_markers = {
-            "services/chat_context.py": ("web_prompt = (", "messages ="),
+            "services/chat_followup_checks.py": ("web_prompt = (", "messages ="),
             "services/chatroom_turn_followups.py": ("web_prompt = (", "messages ="),
             "autonomy/actions.py": ("[上网冲浪搜索完成]", "reply = clean_web_command_text"),
         }

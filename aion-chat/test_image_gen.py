@@ -622,11 +622,11 @@ class ChatroomImageGenerationTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn('pose only', codex_captured['prompt'])
 
     async def test_private_and_chatroom_routes_forward_user_references(self):
-        from routes.chat import legacy as chat_routes
+        from services.chat_stream import _do_image_gen
         with (
             patch('image_gen.generate_chat_image', AsyncMock(return_value=None)) as gen,
         ):
-            await chat_routes._do_image_gen('conv-1', 'msg-1', 'ref=pose | Scene', False, user_references=['/uploads/p.png'])
+            await _do_image_gen('conv-1', 'msg-1', 'ref=pose | Scene', False, user_references=['/uploads/p.png'])
             await chatroom_routes._chatroom_image_gen('room-1', 'aion', 'ref=scene | Scene', True, user_references=['/cr-uploads/s.png'])
         self.assertEqual(gen.await_args_list[0].kwargs['user_references'], ['/uploads/p.png'])
         self.assertEqual(gen.await_args_list[1].kwargs['user_references'], ['/cr-uploads/s.png'])

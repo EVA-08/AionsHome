@@ -64,6 +64,7 @@ from schedule import process_schedule_commands
 from services import chat_context
 from stream_safety import StreamActivity
 from services.chat_attachments import (
+    decode_message_attachments,
     dedupe_attachments as _dedupe_attachments,
     extract_reply_image_attachments as _extract_reply_image_attachments,
     process_voice_attachments_in_history as _process_voice_attachments_in_history,
@@ -143,8 +144,7 @@ async def edit_resend_message(msg_id: str, body):
     updated_d["created_at"] = resent_at
     updated_d["reactions"] = []
     updated_d["read_receipts"] = []
-    try: updated_d["attachments"] = json.loads(updated_d.get("attachments") or "[]") if updated_d.get("attachments") else []
-    except: updated_d["attachments"] = []
+    updated_d["attachments"] = decode_message_attachments(updated_d.get("attachments"))
     await manager.broadcast({"type": "msg_updated", "data": updated_d})
     await broadcast_reaction_update("private", conv_id, msg_id, {"reactions": [], "read_receipts": []})
     for lm in later_msgs:

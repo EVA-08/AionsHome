@@ -8,10 +8,11 @@ here.  Every database query for these endpoints goes through
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from config import default_model_key
-from generation_control import cancellable
+from generation_control import cancellable, stream_generation_queue
 from message_reactions import extract_single_emoji
 from message_validation import (
     normalize_feedback,
@@ -192,9 +193,14 @@ async def stamp_private_message_read(msg_id: str, body: UserReadStampRequest):
     conv_id = target["conv_id"]
     conv_model = await chat_history.get_conversation_model(conv_id)
     state = await chat_history.mark_user_read(msg_id, conv_id)
-    return await legacy.stream_read_stamp_reply(
+    queue = await chat_history.stream_read_stamp_reply(
         target=target,
         conv_model=conv_model,
         body=body,
         state=state,
+    )
+    return StreamingResponse(
+        stream_generation_queue(queue),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

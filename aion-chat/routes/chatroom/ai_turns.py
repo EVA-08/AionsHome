@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from book import ReadingContextRef
 from config import default_model_key
 from generation_control import cancellable, stream_generation_queue
-from services import chatroom_ai_turns, chatroom_regeneration
+from services import chatroom_ai_turns, chatroom_ambient_voice, chatroom_regeneration
 
 router = APIRouter()
 
@@ -104,8 +104,8 @@ class AmbientVoiceListenerRelease(BaseModel):
 
 def _done_streaming_response() -> StreamingResponse:
     async def generate():
-        if False:
-            yield ""
+        for _chunk in ():
+            yield _chunk
 
     return StreamingResponse(generate(), media_type="text/event-stream")
 
@@ -173,23 +173,23 @@ async def regenerate_chatroom_message(msg_id: str, body: MsgRegenerate):
 
 @router.get("/ambient-voice/listener")
 async def ambient_voice_listener_state():
-    return {"ok": True, "listener": chatroom_ai_turns._ambient_listener_state()}
+    return {"ok": True, "listener": chatroom_ambient_voice._ambient_listener_state()}
 
 
 @router.post("/ambient-voice/claim")
 async def ambient_voice_listener_claim(body: AmbientVoiceListenerClaim):
     try:
-        return await chatroom_ai_turns.claim_ambient_listener(body)
-    except chatroom_ai_turns.ChatroomAIError as exc:
+        return await chatroom_ambient_voice.claim_ambient_listener(body)
+    except chatroom_ambient_voice.ChatroomAIError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail)
 
 
 @router.post("/ambient-voice/release")
 async def ambient_voice_listener_release(body: AmbientVoiceListenerRelease):
-    return await chatroom_ai_turns.release_ambient_listener(body.client_id)
+    return await chatroom_ambient_voice.release_ambient_listener(body.client_id)
 
 
 @router.post("/rooms/{room_id}/ambient-voice/evaluate")
 async def ambient_voice_evaluate(room_id: str, body: AmbientVoiceEvaluate):
     """当前前端环境侦听：ASR 文本先经哨兵筛选，必要时随机唤醒一位群聊 AI。"""
-    return await chatroom_ai_turns.evaluate_ambient_voice(room_id, body)
+    return await chatroom_ambient_voice.evaluate_ambient_voice(room_id, body)

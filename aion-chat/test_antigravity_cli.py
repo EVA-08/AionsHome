@@ -481,7 +481,7 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
     async def test_acp_route_passes_gemini_voice_and_labels_it(self):
         import ai_providers
         import config
-        from routes.chat.legacy import _process_voice_attachments_in_history
+        from services.chat_attachments import _process_voice_attachments_in_history
 
         before = dict(config.ANTIGRAVITY_MODELS)
         self.addCleanup(config.replace_antigravity_models, before)

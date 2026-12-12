@@ -6,6 +6,7 @@ the public HTTP surface unchanged after the module became a package.
 
 from fastapi import APIRouter
 
+from . import attachments
 from . import commands
 from . import legacy
 from . import history

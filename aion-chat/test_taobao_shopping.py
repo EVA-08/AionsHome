@@ -141,7 +141,7 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
         with patch("autonomy.planner._select_action", new=AsyncMock(return_value={"action": "taobao_roam", "reason": "想逛逛"})), \
              patch("autonomy._actor_label", return_value="测试角色"), \
              patch("taobao_shopping.autonomous_roam", new=AsyncMock(return_value=outcome)), \
-             patch("autonomy.append_idle_event", new=AsyncMock(return_value={"id": "event"})) as append:
+             patch("autonomy.reports.append_idle_event", new=AsyncMock(return_value={"id": "event"})) as append:
             await autonomy._run_actor_once("aion")
         summary = append.await_args_list[-1].args
         self.assertIn("没有搜索", summary[2])

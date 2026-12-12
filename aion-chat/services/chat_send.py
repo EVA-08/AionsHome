@@ -15,16 +15,12 @@ from datetime import datetime
 
 from active_window_state import record_aion_private_active
 from ai_providers import CLI_STATUS_PREFIX, stream_ai
-from app_supervision_ai import (
-    broadcast_app_supervision_command,
-    queue_app_supervision_reply_command,
-)
-from band_commands import process_band_vibration, with_band_vibration_attachment
+from app_supervision_ai import queue_app_supervision_reply_command
+from band_commands import process_band_vibration
 from book import load_reading_selection_context
 from capabilities import is_capability_enabled, process_pat_commands
 from chat_ambience import process_ambience_commands
 from chat_web_cards import chat_stream as kitchen_stream
-from chat_web_cards import finish_reply as finish_kitchen_reply
 from compositions import process_compositions
 from config import default_model_key, load_worldbook, resolve_model_transport_mode
 from context_builder import (
@@ -38,8 +34,7 @@ from context_builder import (
 from database import get_db
 from game_invites import process_game_invites
 from generation_control import GenerationQueue, spawn_generation_task
-from link_preview import strip_urls_for_message
-from luckin import handle_luckin_commands, luckin_payment_attachments
+from luckin import handle_luckin_commands
 from memory import (
     _pack_embedding,
     build_surfacing_memories,
@@ -62,11 +57,9 @@ from reply_timing import model_started
 from rps import attach_to_message, notification_message, process_rps_commands, reply_round_id
 from schedule import process_schedule_commands
 from services import chat_context
+from services.chat_send_persistence import apply_user_transfers, finalize_private_reply
 from stream_safety import StreamActivity
 from services.chat_attachments import (
-    dedupe_attachments as _dedupe_attachments,
-    extract_reply_image_attachments as _extract_reply_image_attachments,
-    parse_request_attachments,
     process_voice_attachments_in_history as _process_voice_attachments_in_history,
     with_link_previews as _with_link_previews,
 )
@@ -76,16 +69,12 @@ from services.chat_commands import (
     process_pillow_commands,
     process_private_wechat_commands,
     process_wish_commands,
-    publish_music_cards,
-    publish_pet_command,
-    publish_toy_command,
-    publish_video_call,
     search_music_commands,
     strip_pet_commands,
     strip_toy_commands,
     strip_video_call_command,
 )
-from services.chat_context import TRANSFER_CMD_PATTERN, _visible_ai_text, export_conversation
+from services.chat_context import TRANSFER_CMD_PATTERN
 from services.chat_stream import (
     DRAW_CMD_PATTERN,
     MEMORY_CMD_PATTERN,
@@ -94,8 +83,6 @@ from services.chat_stream import (
     THEATER_ITEM_PATTERN,
     THEATER_STAT_PATTERN,
     _consume_chat_realtime_stream,
-    _do_image_gen,
-    _do_song_gen,
     _extract_song_gen_prompt,
     _finalize_private_reactions,
     _insert_private_ability_block,
@@ -105,10 +92,7 @@ from services.chat_stream import (
     active_generations,
 )
 from song_gen import clean_song_visible_reply
-from system_logs import emit_chat_debug
-from toy_profiles import allow_legacy as allow_legacy_toy
 from tts import TTSStreamer
-from widget_control import process_widget_control_commands
 from ws import manager
 from camera import cam
 
@@ -133,7 +117,7 @@ async def send_message(conv_id: str, body):
         body.content = user_msg["content"]
         duplicate_msg = None
     else:
-        request_atts = parse_request_attachments(body.attachments)
+        request_atts = list(body.attachments)
         user_atts = await _with_link_previews(body.content, request_atts, resolve_xhs=True)
         from xhs.types import strip_xhs_share_text
         saved_user_content = strip_xhs_share_text(body.content, user_atts)
@@ -200,29 +184,7 @@ async def send_message(conv_id: str, body):
     cam.reset_patrol_timer()
 
     # 检测用户消息中的 [转账：N元] → 入账
-    user_transfer_matches = TRANSFER_CMD_PATTERN.findall(body.content)
-    for t_amount_str in user_transfer_matches:
-        try:
-            t_val = float(t_amount_str)
-            _wb_t = load_worldbook()
-            _u_name = _wb_t.get('user_name', '用户')
-            _a_name = _wb_t.get('ai_name', 'AI')
-            async with get_db() as t_db:
-                t_now = time.time()
-                t_id = f"wt_{int(t_now*1000)}"
-                await repository.insert_bookkeeping_record(
-                    t_db,
-                    record_id=t_id,
-                    record_type='wallet_user',
-                    amount=t_val,
-                    description=f'{_u_name}转账 {t_val}元',
-                    created_at=t_now,
-                )
-                await t_db.commit()
-            await manager.broadcast({"type": "wallet_update"})
-            print(f"[WALLET] 用户转账: {t_val}元")
-        except (ValueError, Exception):
-            pass
+    await apply_user_transfers(body.content)
 
     async with get_db() as db:
         conv = await repository.get_conversation_model(db, conv_id)
@@ -760,92 +722,39 @@ async def send_message(conv_id: str, body):
                             theater_updates.append({"type": "item", "name": item_name})
                             print(f"[剧场] 道具赠送: {item_name}")
 
-            # 清洗 AI 回复中模仿产生的 <meta> 标签
-            full_text, kitchen_atts = await finish_kitchen_reply(full_text, actor='aion', state=kitchen_state)
-            full_text = await process_widget_control_commands(full_text, "aion")
-            full_text = _visible_ai_text(full_text)
-
-            # 将音乐点歌信息存入 attachments，刷新后可显示胶囊
-            music_atts = [{"type": "music", "name": s["name"], "artist": s["artist"], "id": s["id"]} for s in music_cards] if music_cards else []
-            full_text, image_atts = _extract_reply_image_attachments(full_text)
-            reply_atts = _dedupe_attachments(music_atts + luckin_payment_attachments(luckin_results) + image_atts + kitchen_atts)
-            reply_atts = await _with_link_previews(full_text, reply_atts)
-            full_text = strip_urls_for_message(full_text)
-            reply_atts = await with_band_vibration_attachment(ai_msg_id, reply_atts)
-            att_json = json.dumps(reply_atts, ensure_ascii=False) if reply_atts else ""
-
-            now2 = time.time()
-            async with get_db() as db2:
-                await repository.insert_private_assistant_message(
-                    db2,
-                    msg_id=ai_msg_id,
-                    conv_id=conv_id,
-                    content=full_text,
-                    created_at=now2,
-                    attachments_json=att_json,
-                    reasoning_content=usage_meta.get("reasoning_content", "").strip(),
-                    model_key=model_key,
-                )
-                await repository.touch_conversation(db2, conv_id, now2)
-                await db2.commit()
-
-            ai_msg = {"id": ai_msg_id, "conv_id": conv_id, "role": "assistant", "content": full_text, "created_at": now2, "attachments": reply_atts, "reasoning_content": usage_meta.get("reasoning_content", "").strip(), "model_key": model_key}
-            await manager.broadcast({"type": "msg_created", "data": ai_msg})
-            await broadcast_app_supervision_command(supervision_command)
-            await export_conversation(conv_id)
-
-            # 推送 [TOY:x] 指令到前端
-            if toy_matches and allow_legacy_toy():
-                await publish_toy_command(_q, conv_id, ai_msg_id, toy_matches)
-
-            # 推送 [PET:xxx] 桌宠指令到前端
-            await publish_pet_command(pet_matches)
-
-            await chat_context.dispatch_followup_triggers(
-                _followups, conv_id=conv_id, model_key=model_key,
-                ai_msg_id=ai_msg_id, queue=_q,
+            await finalize_private_reply(
+                conv_id=conv_id,
+                ai_msg_id=ai_msg_id,
+                model_key=model_key,
+                aion_from_pool=aion_from_pool,
+                full_text=full_text,
+                kitchen_state=kitchen_state,
+                music_cards=music_cards,
+                luckin_results=luckin_results,
+                supervision_command=supervision_command,
+                toy_matches=toy_matches,
+                pet_matches=pet_matches,
+                followups=_followups,
+                video_call_triggered=video_call_triggered,
+                image_gen_prompt=image_gen_prompt,
+                image_gen_is_selfie=image_gen_is_selfie,
+                user_ref_images=user_ref_images,
+                song_gen_prompt=song_gen_prompt,
+                theater_updates=theater_updates,
+                theater_session_id=body.theater_session_id,
+                queue=_q,
+                has_error=has_error,
+                error_text=error_text,
+                usage_meta=usage_meta,
+                debug_extra={
+                    "recall_keywords": recall_keywords_str,
+                    "recall_query": recall_query,
+                    "recall_topic": topic,
+                    "is_search_needed": is_search_needed,
+                    "recalled_memories": debug_recalled,
+                    "debug_top6": debug_top6_data,
+                },
             )
-
-            # [视频电话] 延迟 10 秒后定向推送到最后发消息的客户端
-            if video_call_triggered:
-                await publish_video_call(_q, conv_id, ai_msg_id)
-
-            # 推送音乐卡片
-            if music_cards:
-                await publish_music_cards(_q, conv_id, ai_msg_id, music_cards)
-
-            if image_gen_prompt:
-                spawn_generation_task(_do_image_gen(conv_id, ai_msg_id, image_gen_prompt, image_gen_is_selfie, user_references=user_ref_images), background=True)
-
-            if song_gen_prompt:
-                sg_data = {'type': 'song_gen_start', 'conv_id': conv_id, 'msg_id': ai_msg_id}
-                await _q.put(sg_data)
-                await manager.broadcast({"type": "song_gen_start", "data": sg_data})
-                spawn_generation_task(_do_song_gen(conv_id, ai_msg_id, song_gen_prompt), background=True)
-
-            debug_data = {
-                "type": "debug",
-                "model": model_key,
-                "model_key": model_key,
-                "random_pool": aion_from_pool,
-                "msg_id": ai_msg_id,
-                "recall_keywords": recall_keywords_str,
-                "recall_query": recall_query,
-                "recall_topic": topic,
-                "is_search_needed": is_search_needed,
-                "recalled_memories": debug_recalled,
-                "debug_top6": debug_top6_data,
-                "usage": {k: v for k, v in usage_meta.items() if not k.startswith("_")} or None,
-                "has_error": has_error,
-                "error_text": error_text if has_error else None,
-            }
-
-            # 推送剧场指令结果到前端
-            if theater_updates:
-                tu_data = {'type': 'theater_update', 'updates': theater_updates, 'session_id': body.theater_session_id, 'msg_id': ai_msg_id}
-                await _q.put(tu_data)
-
-            await emit_chat_debug(_q, debug_data, manager)
         except Exception:
             import traceback
             traceback.print_exc()

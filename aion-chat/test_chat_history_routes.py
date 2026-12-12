@@ -9,10 +9,15 @@ they stay valid regardless of how the package is laid out internally.
 from __future__ import annotations
 
 import asyncio
+from contextlib import ExitStack
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
 
 import aiosqlite
 
 import database
+import services.chat_context as chat_context
+import services.chat_history as chat_history
 
 
 def _run(coro):
@@ -276,6 +281,90 @@ def test_user_reaction_and_read_stamp_contract(app_client):
     )
     assert stamp_wrong_actor.status_code == 400
     assert stamp_wrong_actor.json()["detail"] == "only AI messages can be stamped"
+
+
+def test_user_read_stamp_success_path_persists_the_acknowledgement(app_client):
+    """The read-stamp SSE path must build, persist and broadcast its reply."""
+    seed_conversation()
+    seed_message("stamp-target", role="assistant", content="晚安")
+
+    stream_result = SimpleNamespace(
+        committed_text="看见了，早点休息。",
+        notice="",
+        stop_reason=None,
+        diagnostic_error=None,
+    )
+
+    async def passthrough(text, *args, **kwargs):
+        return text
+
+    async def finalize(text, **kwargs):
+        return text
+
+    async def consume(*args, **kwargs):
+        return stream_result, "看见了，早点休息。", False, False
+
+    patches = [
+        patch.object(chat_history, "record_aion_private_active", new=AsyncMock()),
+        patch.object(chat_history.cam, "reset_patrol_timer", new=Mock()),
+        patch.object(
+            chat_history.chat_context,
+            "_resolve_private_chat_model",
+            return_value=("unit-model", False),
+        ),
+        patch.object(chat_history, "fetch_merged_timeline", new=AsyncMock(return_value=[])),
+        patch.object(
+            chat_history,
+            "with_family_dynamics",
+            new=AsyncMock(side_effect=lambda merged: merged),
+        ),
+        patch.object(chat_history, "render_merged_timeline", return_value=[]),
+        patch.object(
+            chat_history,
+            "load_worldbook",
+            return_value={"ai_name": "A", "user_name": "U"},
+        ),
+        patch.object(chat_history, "_insert_private_ability_block", new=AsyncMock(return_value=0)),
+        patch.object(chat_history, "build_health_summary", new=AsyncMock(return_value="")),
+        patch.object(chat_history, "_consume_chat_realtime_stream", new=consume),
+        patch.object(chat_history, "_is_ai_error_text", return_value=False),
+        patch.object(chat_history, "_finalize_private_reactions", new=finalize),
+        patch.object(chat_history, "process_pat_commands", new=passthrough),
+        patch.object(chat_history, "process_ambience_commands", new=passthrough),
+        patch.object(
+            chat_history,
+            "finish_kitchen_reply",
+            new=AsyncMock(side_effect=lambda text, **kwargs: (text, [])),
+        ),
+        patch.object(chat_history, "process_widget_control_commands", new=passthrough),
+        patch.object(
+            chat_history,
+            "_extract_reply_image_attachments",
+            side_effect=lambda text: (text, []),
+        ),
+        patch.object(
+            chat_history,
+            "_with_link_previews",
+            new=AsyncMock(side_effect=lambda content, atts: list(atts or [])),
+        ),
+        patch.object(chat_history, "strip_urls_for_message", side_effect=lambda text: text),
+        patch.object(chat_history.manager, "broadcast", new=AsyncMock()),
+        patch.object(chat_history.chat_context, "export_conversation", new=AsyncMock()),
+        patch.object(chat_history, "emit_chat_debug", new=AsyncMock()),
+    ]
+    with ExitStack() as stack:
+        for item in patches:
+            stack.enter_context(item)
+        response = app_client.post("/api/messages/stamp-target/user-read-stamp", json={})
+
+    assert response.status_code == 200
+    messages = app_client.get("/api/conversations/conv_hist/messages?limit=50").json()
+    replies = [
+        message for message in messages
+        if message["role"] == "assistant" and message["content"] == "看见了，早点休息。"
+    ]
+    assert len(replies) == 1
+    assert replies[0]["model_key"] == "unit-model"
 
 
 def test_chat_router_keeps_the_documented_route_table():

@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 import aiosqlite
 import routes.chatroom.ai_turns as chatroom_ai_turn_routes
 import routes.chatroom.messages as chatroom_message_routes
+import services.chat_attachments as chat_attachments_service
 import services.chatroom_regeneration as chatroom_regeneration_service
 import services.chatroom_connor as chatroom_connor_service
 import services.chatroom_messages as chatroom_message_service
@@ -171,7 +172,7 @@ class ChatroomStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
                 patch.object(chatroom_connor_service, "_get_or_create_connor_private_room", new=AsyncMock(return_value="private")),
                 patch.object(chatroom_message_service, "broadcast_synced", new=AsyncMock()),
                 patch.object(chatroom_message_service, "connor_1v1_on_message"),
-                patch.object(chatroom_message_service, "_with_link_previews", new=AsyncMock(side_effect=lambda text, atts, **_kwargs: atts)),
+                patch.object(chat_attachments_service, "with_link_previews", new=AsyncMock(side_effect=lambda text, atts, **_kwargs: atts)),
                 patch.object(chatroom_message_service, "with_band_vibration_attachment", new=AsyncMock(side_effect=lambda msg_id, atts: atts)),
                 patch.object(chatroom_message_service, "_chatroom_auto_tts_voice", return_value="voice"),
                 patch.object(chatroom_message_service, "synthesize_message_tts_later") as synthesize,
@@ -276,7 +277,7 @@ class ChatroomStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
                 patch.object(chatroom_message_service, "get_db", get_db),
                 patch.object(chatroom_message_service, "broadcast_synced", new=AsyncMock()),
                 patch.object(chatroom_message_service, "connor_1v1_on_message"),
-                patch.object(chatroom_message_service, "_with_link_previews", new=AsyncMock(side_effect=lambda text, atts, **_kwargs: atts)),
+                patch.object(chat_attachments_service, "with_link_previews", new=AsyncMock(side_effect=lambda text, atts, **_kwargs: atts)),
                 patch.object(chatroom_message_service, "with_band_vibration_attachment", new=AsyncMock(side_effect=lambda msg_id, atts: atts)),
                 patch.object(chatroom_message_service, "synthesize_message_tts_later") as synthesize,
                 patch.object(chatroom_regeneration_service, "_reply_aion", new=AsyncMock()) as aion,

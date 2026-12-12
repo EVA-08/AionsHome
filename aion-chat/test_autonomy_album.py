@@ -22,7 +22,7 @@ class AutonomyAlbumTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(autonomy.actions, "get_album_store", return_value=self.store), \
              patch.object(autonomy, "_actor_context", new=AsyncMock(return_value=[])), \
              patch.object(autonomy.planner, "_select_action", new=AsyncMock(return_value={"action": "album_browse", "reason": "想看看照片"})), \
-             patch.object(autonomy, "append_idle_event", new=AsyncMock(return_value={"id": "event-1"})) as event, \
+             patch.object(autonomy.reports, "append_idle_event", new=AsyncMock(return_value={"id": "event-1"})) as event, \
              patch.object(autonomy, "_call_actor", new=AsyncMock(return_value='{"reflection":"这些照片让我想起温柔的日常。"}')) as call:
             payload = await autonomy._run_actor_once("aion")
             self.assertTrue(payload["ok"])
@@ -45,7 +45,7 @@ class AutonomyAlbumTests(unittest.IsolatedAsyncioTestCase):
                  patch.object(autonomy.actions, "get_album_store", return_value=self.store), \
                  patch.object(autonomy, "_actor_context", new=AsyncMock(return_value=[])), \
                  patch.object(autonomy.planner, "_select_action", new=AsyncMock(return_value={"action": "album_browse"})), \
-                 patch.object(autonomy, "append_idle_event", new=AsyncMock(return_value={"id": "event-1"})) as event, \
+                 patch.object(autonomy.reports, "append_idle_event", new=AsyncMock(return_value={"id": "event-1"})) as event, \
                  patch.object(autonomy, "_call_actor", new=AsyncMock(return_value=json.dumps({
                      "reflection": "安静的日常。", "share": True, "share_message": "  想和你再一起散散步。  "}))) as call, \
                  patch.object(autonomy.actions, "_save_private_message", new=AsyncMock(return_value={"id": "message-1"})) as send:
@@ -75,7 +75,7 @@ class AutonomyAlbumTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(autonomy.actions, "get_album_store", return_value=self.store), \
              patch.object(autonomy, "_actor_context", new=AsyncMock(return_value=[])), \
              patch.object(autonomy.planner, "_select_action", new=AsyncMock(return_value={"action": "album_browse"})), \
-             patch.object(autonomy, "append_idle_event", new=AsyncMock(return_value={"id": "event-1"})) as event, \
+             patch.object(autonomy.reports, "append_idle_event", new=AsyncMock(return_value={"id": "event-1"})) as event, \
              patch.object(autonomy, "_call_actor", new=AsyncMock(return_value=json.dumps({
                  "reflection": "这些瞬间值得留下。", "share": True, "share_message": "想你了。"}))), \
              patch.object(autonomy.actions, "_save_private_message", new=AsyncMock(side_effect=RuntimeError("offline"))):
@@ -100,7 +100,7 @@ class AutonomyAlbumTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("album_browse", autonomy.ACTION_DEFS)
         config = {"actions": {"album_browse": True}}
         with patch.object(autonomy.planner, "get_album_store", return_value=self.store), \
-             patch.object(autonomy.planner, "get_actor_config", new=AsyncMock(return_value=config)), \
+             patch.object(autonomy.state, "get_actor_config", new=AsyncMock(return_value=config)), \
              patch.object(autonomy.planner, "recent_niche_index", new=AsyncMock(return_value=[])), \
              patch.object(autonomy, "_ask_actor_json", new=AsyncMock(return_value={"action": "album_browse"})) as ask:
             self.assertEqual((await autonomy._select_action("aion"))["action"], "album_browse")
@@ -117,7 +117,7 @@ class AutonomyAlbumTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(1, self.store.count_unseen_photos("aion"))
         config = {"actions": {"album_browse": True}}
         with patch.object(autonomy.planner, "get_album_store", return_value=self.store), \
-             patch.object(autonomy.planner, "get_actor_config", new=AsyncMock(return_value=config)), \
+             patch.object(autonomy.state, "get_actor_config", new=AsyncMock(return_value=config)), \
              patch.object(autonomy.planner, "recent_niche_index", new=AsyncMock(return_value=[])), \
              patch.object(autonomy.planner, "_recent_actor_actions", new=AsyncMock(return_value=[])), \
              patch.object(autonomy, "_ask_actor_json", new=AsyncMock(return_value={"action": "album_browse"})) as ask:

@@ -26,6 +26,7 @@ from message_reactions import (
     clear_message_reactions_and_reads,
 )
 from repositories import chatroom_repository as repository
+from services.chat_attachments import decode_message_attachments
 from services.chatroom_ai_turns import _is_manual_group_reply_mode
 from services.chatroom_messages import load_room_and_messages as _load_room_and_messages
 from services.chatroom_replies import (
@@ -71,10 +72,7 @@ async def edit_resend_message(msg_id: str, body):
     updated["created_at"] = resent_at
     updated["reactions"] = []
     updated["read_receipts"] = []
-    try:
-        updated["attachments"] = json.loads(updated.get("attachments") or "[]") if updated.get("attachments") else []
-    except Exception:
-        updated["attachments"] = []
+    updated["attachments"] = decode_message_attachments(updated.get("attachments"))
     await broadcast_synced(manager, {"type": "chatroom_msg_updated", "data": updated})
     await broadcast_reaction_update("chatroom", room_id, msg_id, {"reactions": [], "read_receipts": []})
     for later_id in later_ids:

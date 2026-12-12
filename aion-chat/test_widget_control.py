@@ -124,8 +124,9 @@ class WidgetControlTests(unittest.IsolatedAsyncioTestCase):
         private_source = "".join(
             (base / path).read_text(encoding="utf-8")
             for path in (
-                "routes/chat/legacy.py",
+                "services/chat_history.py",
                 "services/chat_send.py",
+                "services/chat_send_persistence.py",
                 "services/chat_generation.py",
                 "services/chat_edit_resend.py",
             )

@@ -20,6 +20,7 @@ from rps import validate_send
 from services import chat_edit_resend, chat_generation, chat_send
 
 from . import legacy
+from .attachments import parse_request_attachments
 
 router = APIRouter()
 
@@ -65,6 +66,7 @@ class MsgEditResend(BaseModel):
 @cancellable("private", legacy._save_cancelled_reply)
 async def send_message(conv_id: str, body: MsgCreate):
     await validate_send('private', conv_id, body.rps_round_id)
+    body.attachments = parse_request_attachments(body.attachments)
     queue = await chat_send.send_message(conv_id, body)
     if queue is None:
         return legacy._done_streaming_response()

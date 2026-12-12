@@ -18,7 +18,9 @@ services/                     (业务编排；不 import FastAPI/starlette)
 - `services/` 使用 config 快照、共享纯函数模块与现有基础设施，但不 import FastAPI / starlette。
 - `repositories/` 不 import FastAPI、HTTP 客户端、Provider、`services/` 或 `routes/`；不发起子进程。
 - `camera/`、`xhs/`、`autonomy/` 是能力包，位于路由之下，不得 import P4 路由包（尤其 camera 旧有的 `routes.chatroom` 反向依赖已移除）。
-- 规模上限：普通运行时模块 ≤1000 行；路由子模块 ≤400 行。
+- 规模上限对 P4 范围（`camera/`、`xhs/`、`autonomy/`、`routes/chat/`、`routes/chatroom/`、`services/`、`repositories/`）生效：普通运行时模块 ≤1000 行；路由子模块 ≤400 行；`services/` ≤800 行。
+
+**范围例外（#62 Out of Scope）**：根目录的 `schedule.py`、`context_builder.py`、`database.py`、`location.py`，以及 `routes/seeky.py`、`memory.py`、`doodle_board.py` 等既有巨型模块不在 P4 拆分范围内，不参与上述规模检查。它们的大小沿用历史状态，后续单独评估。
 
 ## 五个 P4 包
 
@@ -72,11 +74,12 @@ Node worker 文件与调用协议保持独立、内容不变。根目录不再�
 
 | 模块 | 职责 |
 | --- | --- |
-| `send.py` | 发送、重新生成、编辑重发、中止与 SSE 响应封装。 |
-| `history.py` | 对话/消息 CRUD、星标、前后窗口、反馈、已读、反应。 |
+| `send.py` | 发送、重新生成、编辑重发、中止与 SSE 响应封装；请求附件字段在此规范化。 |
+| `attachments.py` | HTTP 边界的 `attachments` 解析（`parse_request_attachments`）；去重与解码仍在 `services.chat_attachments`。 |
+| `history.py` | 对话/消息 CRUD、星标、前后窗口、反馈、已读、反应；已阅回应委托给 `services.chat_history`。 |
 | `commands.py` | 家居、愿望、微信、玩具、视频通话等命令的 HTTP 入口。 |
 | `context.py` | 服务端监控检查（`cam-check-trigger`）。 |
-| `legacy.py` | 亲密关系、订单查询、已读回应流（仅剩的未归位路由，不是 shim）。 |
+| `legacy.py` | 亲密关系、订单查询与共享取消助手（不再包含已阅回应流，不是 shim）。 |
 
 `routes/chat/__init__.py` 组装唯一 `router`，路由数量与路径保持不变（27 条）。
 
@@ -100,13 +103,18 @@ Node worker 文件与调用协议保持独立、内容不变。根目录不再�
 私聊：
 
 - `chat_send` / `chat_generation` / `chat_edit_resend`：发送、重新生成、编辑重发的编排与生成队列。
+- `chat_send_persistence`：发送路径的用户转账入账、回复附件序列化、消息落库、广播、侧任务启动与 debug 帧。
 - `chat_stream`：流消费、回复收尾、停止回复保存等共享助手。
-- `chat_history`：对话与消息历史业务操作。
+- `chat_history`：对话与消息历史业务操作，以及已阅回应的后台生成流。
 - `chat_commands` / `chat_attachments` / `chat_context`：命令、附件、模型解析与回复后上下文流程。
+- `chat_followup_checks`：回复后的联网搜索、POI 与设备动态检查执行器；`chat_context` 保留触发分发并 re-export 这些执行器，两者通过惰性 wrapper 互相引用以避免循环 import。
 
 聊天室：
 
 - `chatroom_ai_turns` / `chatroom_replies` / `chatroom_turn_stream` / `chatroom_turn_commands` / `chatroom_turn_followups`：AI 回合、回复生成、流消费、命令与后台后续。
+- `chatroom_reply_debug`：聊天室回复的 debug payload 与发送助手；`chatroom_replies` 继续 re-export 供既有调用点/测试使用。
+- `chatroom_turn_helpers`：系统消息气泡、记忆搜索完成状态、最近消息渲染与命令附件构造；`chatroom_turn_commands` 继续 re-export 供命令处理器使用。
+- `chatroom_ambient_voice`：环境语音监听状态、哨兵判定、冷却/去重与后台回复流程（从 `chatroom_ai_turns` 拆出）。
 - `chatroom_regeneration`：重新生成、编辑重发与中止。
 - `chatroom_rooms` / `chatroom_messages` / `chatroom_memory` / `chatroom_settings` / `chatroom_uploads`：房间、消息、记忆、配置、上传。
 - `chatroom_connor` / `connor`：Connor 业务与稳定的模型解析/流路由（camera 等后台能力依赖这里，而不是路由模块）。
@@ -127,10 +135,14 @@ Node worker 文件与调用协议保持独立、内容不变。根目录不再�
 
 `aion-chat/test_structural_guard.py` 在默认 pytest 套件中运行，只读源码（`ast` 解析），不 import 应用、不访问网络或数据库。它检查：
 
-1. 普通运行时模块 ≤1000 行，路由子模块 ≤400 行。
+1. 普通运行时模块 ≤1000 行，路由子模块 ≤400 行，`services/` ≤800 行。
 2. `services/` 不 import FastAPI / starlette。
 3. `repositories/` 不 import FastAPI、HTTP 客户端、Provider、`services/` 或 `routes/`。
 4. `services/` 不反向 import 路由模块；`camera/`、`xhs/`、`autonomy/` 不 import P4 路由包。
 5. 不存在根级兼容 shim、`__getattr__` shim、重复实现文件或纯 re-export 模块（包根 `__init__.py` 的公开 re-export 是唯一例外）。
 
-**显式例外**：`services/` 中 7 处对 `routes.files`、`routes.lounge_friends`、`routes.moments` 的既有惰性 import 指向 P4 之外的模块，#62 明确不服务化这些辅助文件；守卫以 `(文件, 模块)` 白名单逐条记录，新增反向 import 仍会失败。
+**显式例外**：
+
+- `services/` 中 7 处对 `routes.files`、`routes.lounge_friends`、`routes.moments` 的既有惰性 import 指向 P4 之外的模块，#62 Out of Scope 明确不服务化这些辅助文件；守卫以 `(文件, 模块)` 白名单逐条记录，新增反向 import 仍会失败。
+- 根目录 `schedule.py`、`context_builder.py`、`database.py`、`location.py` 与 `routes/seeky.py`、`memory.py`、`doodle_board.py` 属于 #62 Out of Scope 的既有模块，不参与 P4 规模检查，也不要求在 P4 内拆分。
+- 包根 `__init__.py` 的公开 re-export 是唯一允许的 re-export 例外；行为模块内为既有调用点保留的 re-export 不构成 shim。

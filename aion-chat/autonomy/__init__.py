@@ -23,6 +23,7 @@ from peer_dm import start_peer_dm
 from tts import synthesize_message_tts_later
 from web_search import WEB_SEARCH_CMD_PATTERN, clean_web_command_text, is_web_search_available, run_web_commands
 from ws import manager
+from autonomy import reports, state
 from autonomy.state import (
     ACTION_DEFS,
     ACTOR_IDS,
@@ -530,7 +531,7 @@ async def _run_actor_once(actor: str, *, manual: bool = False, idle_minutes: int
         except Exception as exc:
             return {"ok": False, "actor": actor, "action": action, "error": type(exc).__name__}
         return {"ok": True, "actor": actor, "action": action}
-    await append_idle_event(
+    await reports.append_idle_event(
         actor, "select", f"{actor_name}进行了空闲行动",
         selected.get("reason", ""),
         metadata={"selected_action": action, "manual": manual, "session_id": session_id},
@@ -553,7 +554,7 @@ async def _run_actor_once(actor: str, *, manual: bool = False, idle_minutes: int
             result = await actions._run_album_browse(actor)
         elif action == "book_read":
             from autonomy.reading import choose_book, read_one, shelf
-            if (await get_actor_config(actor)).get("actions", {}).get("book_read"):
+            if (await state.get_actor_config(actor)).get("actions", {}).get("book_read"):
                 reading = selected.get("reading")
                 if not reading:
                     reading = await choose_book(actor, await shelf(actor))
@@ -660,7 +661,7 @@ async def _run_actor_once(actor: str, *, manual: bool = False, idle_minutes: int
             detail_parts = [result["message"]]
     if error:
         detail_parts.append(f"中断原因：{error}")
-    event = await append_idle_event(
+    event = await reports.append_idle_event(
         actor,
         "wake_summary",
         title,
@@ -723,7 +724,7 @@ class IdleAutonomyManager:
         if lock.locked():
             return {"ok": False, "actor": actor, "error": "autonomy already running"}
         async with lock:
-            cfg = await get_actor_config(actor)
+            cfg = await state.get_actor_config(actor)
             if not cfg.get("enabled"):
                 return {"ok": False, "actor": actor, "skipped": "disabled"}
             now = time.time()
@@ -748,7 +749,7 @@ class IdleAutonomyManager:
                 timer = cfg
             if not timer:
                 return {"ok": False, "actor": actor, "skipped": "not due"}
-            if not (await get_actor_config(actor)).get("enabled"):
+            if not (await state.get_actor_config(actor)).get("enabled"):
                 return {"ok": False, "actor": actor, "skipped": "disabled"}
             idle_minutes = max(0, int((now - latest_user) // 60)) if latest_user else 0
             try:
@@ -770,7 +771,7 @@ class IdleAutonomyManager:
                     _AUTONOMY_WAKE_INTERNAL.reset(wake_token)
                     _AUTONOMY_WAKE_MONITOR_CONTEXT.reset(monitor_token)
             except Exception as exc:
-                await append_idle_event(
+                await reports.append_idle_event(
                     actor,
                     "wake_summary",
                     f"{_actor_label(actor)}的这次旅行没有完成",

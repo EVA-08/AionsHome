@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import aiosqlite
 
 from services import chat_context
+from services import chat_followup_checks
 
 
 def _sse_events(raw: str) -> list[dict]:
@@ -178,26 +179,26 @@ class WebSearchFollowupTest(unittest.IsolatedAsyncioTestCase):
 
             with (
                 patch.object(
-                    chat_context,
+                    chat_followup_checks,
                     "run_web_commands",
                     AsyncMock(return_value=["【搜索结果】星河面馆在车站旁"]),
                 ),
                 patch.object(
-                    chat_context,
+                    chat_followup_checks,
                     "load_worldbook",
                     return_value={"user_name": "用户", "ai_name": "AI"},
                 ),
-                patch.object(chat_context, "get_db", side_effect=_db_factory(path)),
-                patch.object(chat_context, "stream_ai", new=fake_stream),
-                patch.object(chat_context.manager, "any_tts_enabled", return_value=False),
-                patch.object(chat_context.manager, "broadcast", AsyncMock()),
+                patch.object(chat_followup_checks, "get_db", side_effect=_db_factory(path)),
+                patch.object(chat_followup_checks, "stream_ai", new=fake_stream),
+                patch.object(chat_followup_checks.manager, "any_tts_enabled", return_value=False),
+                patch.object(chat_followup_checks.manager, "broadcast", AsyncMock()),
                 patch.object(
-                    chat_context, "with_band_vibration_attachment", AsyncMock(return_value=[])
+                    chat_followup_checks, "with_band_vibration_attachment", AsyncMock(return_value=[])
                 ),
-                patch.object(chat_context, "export_conversation", AsyncMock()),
+                patch.object(chat_followup_checks, "export_conversation", AsyncMock()),
                 patch("schedule._process_background_reply_commands", new=passthrough),
             ):
-                await chat_context.perform_web_search_check(
+                await chat_followup_checks.perform_web_search_check(
                     "conv-1", "model-x", ["星河面馆"], []
                 )
 
@@ -215,10 +216,10 @@ class WebSearchFollowupTest(unittest.IsolatedAsyncioTestCase):
             await _init_conversation_db(path)
             stream = AsyncMock()
             with (
-                patch.object(chat_context, "get_db", side_effect=_db_factory(path)),
-                patch.object(chat_context, "stream_ai", new=stream),
+                patch.object(chat_followup_checks, "get_db", side_effect=_db_factory(path)),
+                patch.object(chat_followup_checks, "stream_ai", new=stream),
             ):
-                await chat_context.perform_web_search_check("conv-1", "model-x", [], [])
+                await chat_followup_checks.perform_web_search_check("conv-1", "model-x", [], [])
             stream.assert_not_called()
             row = await _fetch_one(
                 path, "SELECT COUNT(*) FROM messages WHERE id LIKE '%_web_reply'"
@@ -271,21 +272,21 @@ class PoiFollowupTest(unittest.IsolatedAsyncioTestCase):
                 patch("location.save_location_status"),
                 patch("location.format_location_for_prompt", return_value="当前位置：某街"),
                 patch.object(
-                    chat_context,
+                    chat_followup_checks,
                     "load_worldbook",
                     return_value={"user_name": "用户", "ai_name": "AI"},
                 ),
-                patch.object(chat_context, "get_db", side_effect=_db_factory(path)),
-                patch.object(chat_context, "stream_ai", new=fake_stream),
-                patch.object(chat_context.manager, "any_tts_enabled", return_value=False),
-                patch.object(chat_context.manager, "broadcast", AsyncMock()),
+                patch.object(chat_followup_checks, "get_db", side_effect=_db_factory(path)),
+                patch.object(chat_followup_checks, "stream_ai", new=fake_stream),
+                patch.object(chat_followup_checks.manager, "any_tts_enabled", return_value=False),
+                patch.object(chat_followup_checks.manager, "broadcast", AsyncMock()),
                 patch.object(
-                    chat_context, "with_band_vibration_attachment", AsyncMock(return_value=[])
+                    chat_followup_checks, "with_band_vibration_attachment", AsyncMock(return_value=[])
                 ),
-                patch.object(chat_context, "export_conversation", AsyncMock()),
+                patch.object(chat_followup_checks, "export_conversation", AsyncMock()),
                 patch("schedule._process_background_reply_commands", new=passthrough),
             ):
-                await chat_context.perform_poi_check("conv-1", "model-x", ["美食"])
+                await chat_followup_checks.perform_poi_check("conv-1", "model-x", ["美食"])
 
             prompt = captured[0][-1]["content"]
             self.assertIn("星河面馆", prompt)
@@ -316,12 +317,12 @@ class ActivityFollowupTest(unittest.IsolatedAsyncioTestCase):
 
             with (
                 patch.object(
-                    chat_context,
+                    chat_followup_checks,
                     "get_activity_summary_for_prompt",
                     return_value="使用了微信；刷了视频",
                 ),
                 patch.object(
-                    chat_context,
+                    chat_followup_checks,
                     "get_user_dynamics_for_prompt",
                     return_value="在楼下散步",
                 ),
@@ -330,21 +331,21 @@ class ActivityFollowupTest(unittest.IsolatedAsyncioTestCase):
                     AsyncMock(return_value="心率 72"),
                 ),
                 patch.object(
-                    chat_context,
+                    chat_followup_checks,
                     "load_worldbook",
                     return_value={"user_name": "用户", "ai_name": "AI"},
                 ),
-                patch.object(chat_context, "get_db", side_effect=_db_factory(path)),
-                patch.object(chat_context, "stream_ai", new=fake_stream),
-                patch.object(chat_context.manager, "any_tts_enabled", return_value=False),
-                patch.object(chat_context.manager, "broadcast", AsyncMock()),
+                patch.object(chat_followup_checks, "get_db", side_effect=_db_factory(path)),
+                patch.object(chat_followup_checks, "stream_ai", new=fake_stream),
+                patch.object(chat_followup_checks.manager, "any_tts_enabled", return_value=False),
+                patch.object(chat_followup_checks.manager, "broadcast", AsyncMock()),
                 patch.object(
-                    chat_context, "with_band_vibration_attachment", AsyncMock(return_value=[])
+                    chat_followup_checks, "with_band_vibration_attachment", AsyncMock(return_value=[])
                 ),
-                patch.object(chat_context, "export_conversation", AsyncMock()),
+                patch.object(chat_followup_checks, "export_conversation", AsyncMock()),
                 patch("schedule._process_background_reply_commands", new=passthrough),
             ):
-                await chat_context.perform_activity_check("conv-1", "model-x", 3)
+                await chat_followup_checks.perform_activity_check("conv-1", "model-x", 3)
 
             prompt = captured[0][-1]["content"]
             self.assertIn("使用了微信；刷了视频", prompt)

@@ -5,6 +5,18 @@ camera 包的共享类型与常量：监控图像结果、提示上下文、唤�
 from dataclasses import dataclass
 
 
+def resolve_monitor_cam():
+    """Resolve the single ``CameraMonitor`` singleton without an import cycle.
+
+    The singleton lives in :mod:`camera.monitor`, which imports the capture /
+    sentinel / wake helpers at module load.  Import it lazily inside the call
+    instead of importing ``camera.monitor`` at module scope.
+    """
+    from .monitor import cam
+
+    return cam
+
+
 SENTINEL_WAKE_TARGETS = {"main_ai", "second_ai", "both"}
 SENTINEL_LEGACY_WAKE_TARGETS = {
     "aion": "main_ai",

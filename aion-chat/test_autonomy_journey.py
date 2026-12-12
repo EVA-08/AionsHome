@@ -15,12 +15,12 @@ class AutonomyJourneyTests(unittest.IsolatedAsyncioTestCase):
             events.append((args, kwargs))
             return {"id": "failed-event"}
 
-        with patch.object(autonomy, "get_actor_config", new=AsyncMock(return_value=config)), \
+        with patch.object(autonomy.state, "get_actor_config", new=AsyncMock(return_value=config)), \
              patch.object(autonomy, "_latest_user_message_ts_for_actor", new=AsyncMock(return_value=900)), \
              patch.object(autonomy, "_capture_autonomy_monitor_context", new=AsyncMock(return_value=None)), \
              patch.object(autonomy, "_save_autonomy_monitor_card", new=AsyncMock()), \
              patch.object(autonomy, "_run_actor_once", new=AsyncMock(side_effect=RuntimeError("断线"))), \
-             patch.object(autonomy, "append_idle_event", new=append), \
+             patch.object(autonomy.reports, "append_idle_event", new=append), \
              patch.object(autonomy, "schedule_actor_wake", new=AsyncMock()):
             result = await manager.run_actor_once("aion", manual=True)
 
@@ -58,7 +58,7 @@ class AutonomyJourneyTests(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(autonomy.planner, "_select_action", new=AsyncMock(return_value={
             "action": "rest", "reason": "今晚想安静一下", "message": "",
-        })), patch.object(autonomy, "append_idle_event", new=append):
+        })), patch.object(autonomy.reports, "append_idle_event", new=append):
             result = await autonomy._run_actor_once("aion", idle_minutes=90)
 
         summaries = [event for event in events if event[0][1] == "wake_summary"]
@@ -76,7 +76,7 @@ class AutonomyJourneyTests(unittest.IsolatedAsyncioTestCase):
         recent = [
             {"date": "2026-08-20", "title": "奇怪的钟", "tags": ["博物馆"]}
         ]
-        with patch.object(autonomy.planner, "get_actor_config", new=AsyncMock(return_value={
+        with patch.object(autonomy.state, "get_actor_config", new=AsyncMock(return_value={
             "actions": {key: False for key in autonomy.ACTION_DEFS if key != "rest"},
         })), patch.object(autonomy.planner, "recent_niche_index", new=AsyncMock(return_value=recent)), \
              patch.object(autonomy, "_ask_actor_json", new=ask):

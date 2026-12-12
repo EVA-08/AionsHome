@@ -32,16 +32,6 @@ _BARE_HTTP_IMAGE_PATTERN = re.compile(r'(?<!["\'(])https?://[^\s<>"\']+\.(?:png|
 _BARE_LOCAL_IMAGE_PATTERN = re.compile(r'(?<![\w/])(?:[A-Za-z]:[\\/][^\s<>"\']+\.(?:png|jpe?g|gif|webp))', re.I)
 
 
-def parse_request_attachments(value: Any) -> list:
-    """Return the request's ``attachments`` field as a plain list.
-
-    Entries are deliberately left untouched: the external contract accepts
-    both URL strings and attachment objects, and de-duplication is owned by
-    this module.
-    """
-    return list(value) if isinstance(value, list) else []
-
-
 def process_voice_attachments_in_history(history: list, keep_idx: int = -1):
     """处理历史消息中的语音/视频附件：
     - 所有语音/视频消息的转写文本注入 content
@@ -103,7 +93,13 @@ def dedupe_attachments(items: list) -> list:
     return out
 
 
-async def with_link_previews(content: str, attachments: list | None, *, resolve_xhs: bool = False) -> list:
+async def with_link_previews(
+    content: str,
+    attachments: list | None,
+    *,
+    resolve_xhs: bool = False,
+    log_label: str = "private",
+) -> list:
     att_list = dedupe_attachments(list(attachments or []))
     if resolve_xhs:
         try:
@@ -112,7 +108,7 @@ async def with_link_previews(content: str, attachments: list | None, *, resolve_
             if xhs_cards:
                 att_list = dedupe_attachments(att_list + xhs_cards)
         except Exception as exc:
-            print(f"[xhs_lite] private share resolve failed: {exc}")
+            print(f"[xhs_lite] {log_label} share resolve failed: {exc}")
     previews = await build_link_preview_attachments(content, att_list)
     return dedupe_attachments(att_list + previews)
 
