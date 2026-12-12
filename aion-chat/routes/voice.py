@@ -1,7 +1,7 @@
 """
 语音路由：核心 ASR 上传 + 可选的本机唤醒控制
 
-``router`` (核心) 只包含不依赖声卡的上传转写端点，始终注册。
+``router`` (核心) 包含不依赖声卡的端点：上传转写与 AI 播放状态通知，始终注册。
 ``wake_router`` (voice 依赖组) 包含本机唤醒/通话控制，只有 voice 组就绪时
 由 ``optional_assembly`` 注册；组缺失时这些端点表现为 404 (#100)。
 """
@@ -43,9 +43,9 @@ async def voice_toggle(body: VoiceToggle):
     return {"ok": True, "enabled": voice.enabled}
 
 
-@wake_router.post("/api/voice/ai-speaking")
+@router.post("/api/voice/ai-speaking")
 async def voice_ai_speaking(body: AISpeakingNotify):
-    """前端通知：AI TTS 播放状态"""
+    """前端通知：AI TTS 播放状态（核心端点，云端 TTS 也需要）"""
     voice.notify_ai_speaking(body.speaking)
     return {"ok": True}
 

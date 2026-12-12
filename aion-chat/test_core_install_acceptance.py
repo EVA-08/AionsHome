@@ -26,43 +26,17 @@ well inside the 60 s per-test timeout.
 from __future__ import annotations
 
 import json
-import os
 import subprocess
-import sys
-import textwrap
-from pathlib import Path
 
 import pytest
 
-pytestmark = pytest.mark.unit
-
-ROOT = Path(__file__).resolve().parent
-
-# Every optional group's import names, expressed as top-level packages because
-# the finder matches ``fullname.split(".", 1)[0]``.  ``google`` blocks the
-# ``google.auth`` group module; ``numpy`` is shared by voice and camera.
-OPTIONAL_GROUP_MODULES = (
-    # voice
-    "sounddevice",
-    "webrtcvad",
-    "numpy",
-    "edge_tts",
-    # camera
-    "cv2",
-    # reading
-    "ebooklib",
-    "bs4",
-    "docx",
-    # music
-    "pyncm",
-    # finance
-    "akshare",
-    "chinese_calendar",
-    # mcp
-    "mcp",
-    # google (covers google.auth)
-    "google",
+from p5_test_support import (
+    OPTIONAL_GROUP_MODULES,
+    report as read_report,
+    run_blocked,
 )
+
+pytestmark = pytest.mark.unit
 
 # Expected values straight from the single dependency-group table contract.
 EXPECTED_OPTIONAL_GROUPS = {
@@ -120,62 +94,6 @@ MCP_ROUTES = (
     "/api/playground/connect",
     "/api/lounge-friends",
 )
-
-_PREAMBLE = """
-import importlib.abc
-import sys
-
-
-class _BlockOptionalDependencies(importlib.abc.MetaPathFinder):
-    def __init__(self, blocked):
-        self._blocked = set(blocked)
-
-    def find_spec(self, fullname, path=None, target=None):
-        top_level = fullname.split(".", 1)[0]
-        if top_level in self._blocked:
-            raise ModuleNotFoundError(
-                f"No module named {top_level!r}", name=top_level
-            )
-        return None
-
-
-sys.meta_path.insert(0, _BlockOptionalDependencies(__BLOCKED__))
-"""
-
-
-# Force the child's stdout/stderr to UTF-8 regardless of the Windows console
-# code page; the parent then decodes deterministically.  Some harnesses preset
-# ``PYTHONIOENCODING`` to ``utf-8:surrogateescape``; pinning it here keeps the
-# test stable in both cases.
-_SUBPROCESS_ENV = {**os.environ, "PYTHONIOENCODING": "utf-8"}
-
-
-def _run_all_blocked(body: str) -> subprocess.CompletedProcess:
-    preamble = _PREAMBLE.replace(
-        "__BLOCKED__", repr(list(OPTIONAL_GROUP_MODULES))
-    )
-    script = preamble + textwrap.dedent(body)
-    return subprocess.run(
-        [sys.executable, "-c", script],
-        cwd=str(ROOT),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        env=_SUBPROCESS_ENV,
-        timeout=60,
-    )
-
-
-def _report(process: subprocess.CompletedProcess) -> dict:
-    for line in reversed(process.stdout.splitlines()):
-        line = line.strip()
-        if line.startswith("REPORT "):
-            return json.loads(line[len("REPORT ") :])
-    raise AssertionError(
-        "subprocess produced no report\n"
-        f"stdout:\n{process.stdout}\nstderr:\n{process.stderr}"
-    )
 
 
 def _startup_lines(process: subprocess.CompletedProcess) -> list[str]:
@@ -278,10 +196,10 @@ class TestCoreInstallWithEveryOptionalGroupMissing:
             "__BLOCKED_MODULES__", repr(list(OPTIONAL_GROUP_MODULES))
         )
 
-        process = _run_all_blocked(body)
+        process = run_blocked(OPTIONAL_GROUP_MODULES, body)
 
         assert process.returncode == 0, process.stderr
-        report = _report(process)
+        report = read_report(process)
 
         # 1. Core import and build succeeded; core endpoints answer.
         assert report["settings_status"] == 200

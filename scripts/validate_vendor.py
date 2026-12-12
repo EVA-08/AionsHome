@@ -28,16 +28,17 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
+from packaging.specifiers import InvalidSpecifier, SpecifierSet  # noqa: E402
 from packaging.utils import parse_wheel_filename  # noqa: E402
 from packaging.version import Version  # noqa: E402
 
 from vendor_wheels import (  # noqa: E402
     SCHEMA_VERSION,
+    build_parser,
     build_resolution,
+    manifest_path_for,
     sha256_file,
 )
-
-REPO_ROOT = _SCRIPT_DIR.parent
 
 REQUIRED_ENTRY_FIELDS = (
     "file",
@@ -52,41 +53,7 @@ REQUIRED_ENTRY_FIELDS = (
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="校验 vendor 离线安装清单")
-    parser.add_argument(
-        "--vendor",
-        type=Path,
-        default=REPO_ROOT / "vendor",
-        help="包含 wheel 的目录（默认仓库 vendor/）",
-    )
-    parser.add_argument(
-        "--manifest",
-        type=Path,
-        default=None,
-        help="清单文件（默认 <vendor>/manifest.json）",
-    )
-    parser.add_argument(
-        "--requirements-full",
-        type=Path,
-        default=REPO_ROOT / "aion-chat" / "requirements-full.txt",
-    )
-    parser.add_argument(
-        "--requirements-dev",
-        type=Path,
-        default=REPO_ROOT / "aion-chat" / "requirements-dev.txt",
-    )
-    parser.add_argument(
-        "--requirements-core",
-        type=Path,
-        default=REPO_ROOT / "aion-chat" / "requirements.txt",
-        help="core 组清单，用于给条目分组",
-    )
-    parser.add_argument(
-        "--optional-dir",
-        type=Path,
-        default=REPO_ROOT / "aion-chat" / "requirements-optional",
-        help="可选组清单目录（*.txt，文件名即组名）",
-    )
+    parser = build_parser("校验 vendor 离线安装清单")
     parser.add_argument(
         "--verify-hashes",
         action="store_true",
@@ -109,8 +76,15 @@ def _load_manifest(manifest_path: Path) -> dict[str, object]:
             f"清单 schema_version 应为 {SCHEMA_VERSION}，"
             f"实际为 {document.get('schema_version')!r}"
         )
-    if not isinstance(document.get("target_python"), str):
+    target_python = document.get("target_python")
+    if not isinstance(target_python, str):
         raise ValueError("清单缺少 target_python")
+    try:
+        SpecifierSet(target_python)
+    except InvalidSpecifier as error:
+        raise ValueError(
+            f"target_python 必须是合法的版本范围，实际为 {target_python!r}"
+        ) from error
     entries = document.get("entries")
     if not isinstance(entries, list):
         raise ValueError("清单缺少 entries 数组")
@@ -235,7 +209,7 @@ def validate_vendor(
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
-    manifest_path = args.manifest or (args.vendor / "manifest.json")
+    manifest_path = manifest_path_for(args)
 
     try:
         issues = validate_vendor(

@@ -51,9 +51,7 @@ from wechat_bridge import (
 log = logging.getLogger("schedule")
 BACKGROUND_CLI_META = {"antigravity_print_timeout": "90s"}
 
-# Same public pattern as ``routes.music``; kept local so the core schedule
-# module never imports the optional music routes (#102).
-MUSIC_CMD_PATTERN = re.compile(r"\[MUSIC:(.+?)\]")
+from music_commands import MUSIC_CMD_PATTERN
 
 
 def _music_available() -> bool:

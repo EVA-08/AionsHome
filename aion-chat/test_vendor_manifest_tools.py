@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import subprocess
 import sys
 import zipfile
@@ -17,15 +16,13 @@ from pathlib import Path
 
 import pytest
 
+from p5_test_support import SUBPROCESS_ENV
+
 pytestmark = pytest.mark.unit
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 GENERATOR = REPO_ROOT / "scripts" / "generate_vendor_manifest.py"
 VALIDATOR = REPO_ROOT / "scripts" / "validate_vendor.py"
-
-# Decode child output deterministically regardless of the Windows console code
-# page (harnesses may preset PYTHONIOENCODING to utf-8:surrogateescape).
-_SUBPROCESS_ENV = {**os.environ, "PYTHONIOENCODING": "utf-8"}
 
 
 def _write_wheel(
@@ -123,7 +120,7 @@ def _run(script: Path, *args: str) -> subprocess.CompletedProcess[str]:
         text=True,
         encoding="utf-8",
         errors="replace",
-        env=_SUBPROCESS_ENV,
+        env=SUBPROCESS_ENV,
         timeout=60,
     )
 
@@ -174,7 +171,7 @@ def test_generator_writes_complete_manifest_and_validator_accepts_it(fixture):
 
     manifest = json.loads(fixture["manifest"].read_text(encoding="utf-8"))
     assert manifest["schema_version"] == 1
-    assert manifest["target_python"] == f"{sys.version_info.major}.{sys.version_info.minor}"
+    assert manifest["target_python"] == ">=3.12,<3.15"
 
     entries = {entry["name"]: entry for entry in manifest["entries"]}
     expected = {

@@ -52,7 +52,7 @@ python -m pip install -r aion-chat/requirements.txt
 python -m pip install -r aion-chat/requirements-optional/voice.txt
 ```
 
-根目录的 `install.bat`、`一键安装环境.bat`、`离线安装环境.bat` 都安装 `requirements-full.txt`，文件名、启动入口与参数不变。离线脚本在 pip 之前先运行 `scripts/validate_vendor.py` 做清单结构校验（不哈希全部文件），缺包或版本不符时直接失败并列出相关包名。开发与测试依赖（`pytest`、`pytest-timeout`、`packaging`）见 `aion-chat/requirements-dev.txt` 与 `aion-chat/TESTING.md`。
+根目录的 `install.bat`、`一键安装环境.bat`、`离线安装环境.bat` 都安装 `requirements-full.txt`，文件名、启动入口与参数不变。三个脚本在发现 `vendor/` 时都会在 pip 之前先运行 `scripts/validate_vendor.py` 做清单结构校验（不哈希全部文件），缺包或版本不符时直接失败并列出相关包名。提交的 `vendor/` 覆盖 Windows x64 上的 Python 3.12–3.14（cp312 / cp313 / cp314 ABI wheel），因此 `>=3.12` 的运行时都能纯离线安装。开发与测试依赖（`pytest`、`pytest-timeout`、`packaging`）见 `aion-chat/requirements-dev.txt` 与 `aion-chat/TESTING.md`。
 
 ## 配置与密钥
 

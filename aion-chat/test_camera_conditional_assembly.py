@@ -21,72 +21,17 @@ real ``app_client`` fixture and skips when the camera group is not installed.
 from __future__ import annotations
 
 import importlib.util
-import json
-import os
 import subprocess
-import sys
-import textwrap
-from pathlib import Path
 
 import pytest
 
+from p5_test_support import report as read_report, run_blocked
+
 pytestmark = pytest.mark.unit
-
-ROOT = Path(__file__).resolve().parent
-
-# Decode child output deterministically regardless of the Windows console code
-# page (harnesses may preset PYTHONIOENCODING to utf-8:surrogateescape).
-_SUBPROCESS_ENV = {**os.environ, "PYTHONIOENCODING": "utf-8"}
 
 CAMERA_BLOCKED = ("cv2",)
 CAMERA_GROUP_MODULES = ("cv2", "numpy")
 CAMERA_INSTALL = "python -m pip install -r aion-chat/requirements-optional/camera.txt"
-
-_PREAMBLE = """
-import importlib.abc
-import sys
-
-
-class _BlockOptionalDependencies(importlib.abc.MetaPathFinder):
-    def __init__(self, blocked):
-        self._blocked = set(blocked)
-
-    def find_spec(self, fullname, path=None, target=None):
-        top_level = fullname.split(".", 1)[0]
-        if top_level in self._blocked:
-            raise ModuleNotFoundError(
-                f"No module named {top_level!r}", name=top_level
-            )
-        return None
-
-
-sys.meta_path.insert(0, _BlockOptionalDependencies(__BLOCKED__))
-"""
-
-
-def _run_blocked(blocked: tuple[str, ...], body: str) -> subprocess.CompletedProcess:
-    preamble = _PREAMBLE.replace("__BLOCKED__", repr(list(blocked)))
-    script = preamble + textwrap.dedent(body)
-    return subprocess.run(
-        [sys.executable, "-c", script],
-        cwd=str(ROOT),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        env=_SUBPROCESS_ENV,
-        timeout=60,
-    )
-
-
-def _report(process: subprocess.CompletedProcess) -> dict:
-    for line in reversed(process.stdout.splitlines()):
-        line = line.strip()
-        if line.startswith("REPORT "):
-            return json.loads(line[len("REPORT "):])
-    raise AssertionError(
-        f"subprocess produced no report\nstdout:\n{process.stdout}\nstderr:\n{process.stderr}"
-    )
 
 
 def _camera_log_lines(process: subprocess.CompletedProcess) -> list[str]:
@@ -134,10 +79,10 @@ class TestMissingCameraGroup:
             "monitor_loop_started": __import__("camera").cam.monitoring,
         }))
         """
-        process = _run_blocked(CAMERA_BLOCKED, body)
+        process = run_blocked(CAMERA_BLOCKED, body)
 
         assert process.returncode == 0, process.stderr
-        report = _report(process)
+        report = read_report(process)
 
         # A core endpoint answered, so the app imported and assembled.
         assert report["settings_status"] == 200
@@ -205,10 +150,10 @@ class TestReadableDegradationWithoutCameraGroup:
             "cv2_loaded": "cv2" in sys.modules,
         }))
         """
-        process = _run_blocked(CAMERA_BLOCKED, body)
+        process = run_blocked(CAMERA_BLOCKED, body)
 
         assert process.returncode == 0, process.stderr
-        report = _report(process)
+        report = read_report(process)
 
         for status in (report["status"], report["sync_status"], report["prompt_status"]):
             assert status == "unavailable"
@@ -285,7 +230,7 @@ class TestAssemblySeam:
         )
         assembled.start(object())
 
-        assert assembled.is_ready("camera") is False
+        assert assembled.is_assembled("camera") is False
         assert started == []
 
         present = optional_assembly.assemble_optional_groups(

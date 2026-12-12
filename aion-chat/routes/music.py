@@ -2,7 +2,6 @@
 音乐路由：搜索 + 获取歌曲信息 + 代理推流
 """
 
-import re
 from fastapi import APIRouter, Query
 from fastapi.responses import StreamingResponse, Response
 from pydantic import BaseModel
@@ -10,10 +9,9 @@ from pydantic import BaseModel
 import httpx
 
 from music import search_songs, get_song_detail, get_audio_url
+from music_commands import MUSIC_CMD_PATTERN
 
 router = APIRouter()
-
-MUSIC_CMD_PATTERN = re.compile(r"\[MUSIC:(.+?)\]")
 
 
 @router.get("/api/music/search")

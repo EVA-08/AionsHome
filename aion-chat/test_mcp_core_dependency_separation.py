@@ -14,67 +14,12 @@ call assertion drives the public ``MCPManager`` seam.
 from __future__ import annotations
 
 import json
-import os
-import subprocess
-import sys
-import textwrap
 import unittest
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
-
-# Decode child output deterministically regardless of the Windows console code
-# page (harnesses may preset PYTHONIOENCODING to utf-8:surrogateescape).
-_SUBPROCESS_ENV = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+from p5_test_support import report as read_report, run_blocked
 
 MCP_REASON = "缺少依赖组：MCP（mcp）"
 MCP_INSTALL = "python -m pip install -r aion-chat/requirements-optional/mcp.txt"
-
-_PREAMBLE = """
-import importlib.abc
-import sys
-
-
-class _BlockOptionalDependencies(importlib.abc.MetaPathFinder):
-    def __init__(self, blocked):
-        self._blocked = set(blocked)
-
-    def find_spec(self, fullname, path=None, target=None):
-        top_level = fullname.split(".", 1)[0]
-        if top_level in self._blocked:
-            raise ModuleNotFoundError(
-                f"No module named {top_level!r}", name=top_level
-            )
-        return None
-
-
-sys.meta_path.insert(0, _BlockOptionalDependencies(__BLOCKED__))
-"""
-
-
-def _run_blocked(blocked: tuple[str, ...], body: str) -> subprocess.CompletedProcess:
-    preamble = _PREAMBLE.replace("__BLOCKED__", repr(list(blocked)))
-    script = preamble + textwrap.dedent(body)
-    return subprocess.run(
-        [sys.executable, "-c", script],
-        cwd=str(ROOT),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        env=_SUBPROCESS_ENV,
-        timeout=60,
-    )
-
-
-def _report(process: subprocess.CompletedProcess) -> dict:
-    for line in reversed(process.stdout.splitlines()):
-        line = line.strip()
-        if line.startswith("{"):
-            return json.loads(line)
-    raise AssertionError(
-        f"subprocess produced no report\nstdout:\n{process.stdout}\nstderr:\n{process.stderr}"
-    )
 
 
 class MCPClientWithoutThePackageTests(unittest.TestCase):
@@ -117,10 +62,10 @@ class MCPClientWithoutThePackageTests(unittest.TestCase):
         })
         print(json.dumps(report, ensure_ascii=False))
         """
-        process = _run_blocked(("mcp",), body)
+        process = run_blocked(("mcp",), body)
 
         self.assertEqual(0, process.returncode, process.stderr)
-        report = _report(process)
+        report = read_report(process, marker="")
         self.assertFalse(report["mcp_loaded_after_import"])
         self.assertFalse(report["mcp_loaded_after_call"])
         self.assertEqual("MCPUnavailableError", report["error_type"])
@@ -138,10 +83,10 @@ class MCPClientWithoutThePackageTests(unittest.TestCase):
 
         print(json.dumps({"mcp_loaded": "mcp" in sys.modules}))
         """
-        process = _run_blocked(("mcp",), body)
+        process = run_blocked(("mcp",), body)
 
         self.assertEqual(0, process.returncode, process.stderr)
-        self.assertFalse(_report(process)["mcp_loaded"])
+        self.assertFalse(read_report(process, marker="")["mcp_loaded"])
 
 
 class CoreAppWithoutMCPTests(unittest.TestCase):
@@ -179,10 +124,10 @@ class CoreAppWithoutMCPTests(unittest.TestCase):
             "mcp_loaded": "mcp" in sys.modules,
         }, ensure_ascii=False))
         """.replace("__ROUTES__", repr(list(self.MCP_ROUTES)))
-        process = _run_blocked(("mcp",), body)
+        process = run_blocked(("mcp",), body)
 
         self.assertEqual(0, process.returncode, process.stderr)
-        report = _report(process)
+        report = read_report(process, marker="")
         self.assertFalse(report["mcp_loaded"])
         self.assertEqual(200, report["settings_status"])
         self.assertEqual(

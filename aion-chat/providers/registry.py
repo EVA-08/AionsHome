@@ -1072,7 +1072,7 @@ class ProviderRegistry:
             reason="" if ready else "缺少 Gemini 密钥",
         )
 
-    def _dependency_gap(self, group_id: str) -> str:
+    def _dependency_reason(self, group_id: str) -> str:
         """The shared dependency-group reason for an incomplete optional group."""
         group = dependency_groups.GROUPS_BY_ID[group_id]
         missing = dependency_groups.missing_modules(group, self._find_spec)
@@ -1080,7 +1080,7 @@ class ProviderRegistry:
 
     def _vertex_status(self) -> RegistryStatus:
         # A missing google-auth group blocks Vertex before credential checks.
-        dependency_reason = self._dependency_gap("google")
+        dependency_reason = self._dependency_reason("google")
         if dependency_reason:
             return self._status(
                 "vertex", "chat", enabled=True, ready=False,
@@ -1494,7 +1494,7 @@ class ProviderRegistry:
         silicon_ready = bool(self._get_secret("siliconflow_key"))
         # Edge TTS readiness follows the voice dependency group; other voice
         # modules (sounddevice, webrtcvad, numpy) belong to the same group.
-        edge_reason = self._dependency_gap("voice")
+        edge_reason = self._dependency_reason("voice")
         edge_ready = not edge_reason
 
         elevenlabs_section = self._section("integrations", "elevenlabs")

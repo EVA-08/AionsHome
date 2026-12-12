@@ -183,7 +183,7 @@ async def lifespan(app: FastAPI):
         logging.getLogger(__name__).exception("Post-sentinel startup skipped")
     await kitchen_sentinel.start()
     # The 点歌台 storage belongs to the optional music group (#102).
-    if assembled_groups.is_ready("music"):
+    if assembled_groups.is_assembled("music"):
         from music_station import init_music_station
 
         imported_music_requests = await init_music_station()
@@ -477,17 +477,6 @@ async def album_page():
     return FileResponse(BASE_DIR / "static" / "album.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
 
-if assembled_groups.is_ready("music"):
-    @app.get("/music-station")
-    async def music_station_page():
-        return FileResponse(BASE_DIR / "static" / "music-station.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
-
-
-    @app.get("/music-box")
-    async def music_box_page():
-        return FileResponse(BASE_DIR / "static" / "music-box.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
-
-
 @app.get("/taobao")
 async def taobao_page():
     return FileResponse(BASE_DIR / "static" / "taobao.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
@@ -561,15 +550,6 @@ async def memory_compression_page():
 async def schedule_page():
     return FileResponse(BASE_DIR / "static" / "schedule.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-if assembled_groups.is_ready("camera"):
-    @app.get("/camera")
-    async def camera_page():
-        return FileResponse(BASE_DIR / "static" / "camera.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
-
-    @app.get("/monitor-logs")
-    async def monitor_logs_page():
-        return FileResponse(BASE_DIR / "static" / "monitor-logs.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
-
 @app.get("/location")
 async def location_page():
     return FileResponse(BASE_DIR / "static" / "location.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
@@ -598,11 +578,6 @@ async def family_dynamics_page():
 async def theater_page():
     return FileResponse(BASE_DIR / "static" / "theater.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-if assembled_groups.is_ready("reading"):
-    @app.get("/reading")
-    async def reading_page():
-        return FileResponse(BASE_DIR / "static" / "reading.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
-
 @app.get("/date-theater")
 async def date_theater_page():
     return FileResponse(BASE_DIR / "static" / "date_theater.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
@@ -614,11 +589,6 @@ async def ghost_forest_page():
 @app.get("/gift")
 async def gift_page():
     return FileResponse(BASE_DIR / "static" / "gift.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
-
-if assembled_groups.is_ready("finance"):
-    @app.get("/fund")
-    async def fund_page():
-        return FileResponse(BASE_DIR / "static" / "fund.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
 @app.get("/wallpaper")
 async def wallpaper_page():

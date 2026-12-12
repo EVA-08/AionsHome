@@ -44,7 +44,7 @@ from message_reactions import (
     attach_reactions_to_timeline,
     format_reaction_context_note,
 )
-MUSIC_CMD_PATTERN = re.compile(r'\[MUSIC:([^\]]+)\]')
+from music_commands import MUSIC_CMD_PATTERN
 MOMENT_CMD_PATTERN = re.compile(r'\[MOMENT:(.+?)(?:\|(true|false))?\]')
 MEMORY_CMD_PATTERN = re.compile(
     r'\[\s*M[\u200b\u200c\u200d\ufeff]*E[\u200b\u200c\u200d\ufeff]*M[\u200b\u200c\u200d\ufeff]*O[\u200b\u200c\u200d\ufeff]*R[\u200b\u200c\u200d\ufeff]*Y\s*[：:]\s*([^\]]+)\]',
