@@ -9,7 +9,7 @@ import aiosqlite
 import chatroom
 import database
 from routes.chat import legacy as chat_routes
-from routes import chatroom as chatroom_routes
+from routes.chatroom import legacy as chatroom_routes
 from services import connor as connor_service
 
 
@@ -259,14 +259,17 @@ class RandomModelPoolRouteTests(unittest.IsolatedAsyncioTestCase):
             )
 
     def test_config_update_normalizes_random_model_pools(self):
-        cfg = chatroom_routes._apply_config_update(
+        from routes.chatroom.settings import ConfigUpdate
+        from services import chatroom_settings
+
+        cfg = chatroom_settings.apply_config_update(
             chatroom._normalize_chatroom_config({}),
-            chatroom_routes.ConfigUpdate(
+            ConfigUpdate(
                 aion_random_model_enabled=True,
                 aion_random_models=[" M1 ", "M1", "", "M2"],
                 connor_random_model_enabled=False,
                 connor_random_models=["Codex", "Codex "],
-            ),
+            ).model_dump(),
         )
         self.assertTrue(cfg["aion_random_model_enabled"])
         self.assertEqual(cfg["aion_random_models"], ["M1", "M2"])

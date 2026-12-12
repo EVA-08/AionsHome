@@ -66,8 +66,8 @@ class CoreadingTests(unittest.IsolatedAsyncioTestCase):
              patch.object(autonomy, '_ask_actor_json', decision), \
              patch.object(autonomy, '_latest_group_room_id', AsyncMock(return_value='group')), \
              patch.object(autonomy.actions, '_save_autonomy_chatroom_message', AsyncMock()) as group, \
-             patch('routes.chatroom._load_room_and_messages', AsyncMock(return_value=({}, []))), \
-             patch('routes.chatroom._reply_connor', AsyncMock()) as reply, \
+             patch('routes.chatroom.legacy._load_room_and_messages', AsyncMock(return_value=({}, []))), \
+             patch('routes.chatroom.legacy._reply_connor', AsyncMock()) as reply, \
              patch.object(autonomy, 'append_idle_event', AsyncMock()):
             result = await autonomy._run_actor_once('aion', manual=True)
             self.assertEqual(result['action'], 'book_read')
@@ -172,10 +172,10 @@ class CoreadingTests(unittest.IsolatedAsyncioTestCase):
                 INSERT INTO chatroom_rooms VALUES('group1','group',3),('solo','connor_1v1',1);
             """)
         with patch.object(autonomy, 'get_db', db_factory), patch.object(autonomy.actions, 'get_db', db_factory), \
-             patch.object(chatroom, 'get_db', db_factory), \
+             patch.object(chatroom.legacy, 'get_db', db_factory), \
              patch.object(context_builder, 'get_db', db_factory), patch('routes.files.export_conversation', AsyncMock()), \
-             patch.object(chatroom, 'with_band_vibration_attachment', AsyncMock(return_value=[])), \
-             patch.object(chatroom, 'connor_1v1_on_message'), patch.object(chatroom, 'broadcast_synced', AsyncMock()), \
+             patch.object(chatroom.legacy, 'with_band_vibration_attachment', AsyncMock(return_value=[])), \
+             patch.object(chatroom.legacy, 'connor_1v1_on_message'), patch.object(chatroom.legacy, 'broadcast_synced', AsyncMock()), \
              patch.object(autonomy.manager, 'broadcast', AsyncMock()), \
              patch.object(autonomy.manager, 'get_aion_last_active', side_effect=['private', 'chatroom:group1']), \
              patch.object(autonomy.manager, 'get_connor_last_active', side_effect=['group1', 'solo']):

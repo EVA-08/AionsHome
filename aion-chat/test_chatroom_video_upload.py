@@ -21,7 +21,7 @@ class ChatroomVideoUploadTests(unittest.IsolatedAsyncioTestCase):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             upload_dir = Path(tmpdir)
-            with patch("routes.chatroom._cr_upload_dir", return_value=upload_dir):
+            with patch("routes.chatroom.legacy._cr_upload_dir", return_value=upload_dir):
                 result = await chatroom_upload(upload)
 
             self.assertNotIn("error", result)

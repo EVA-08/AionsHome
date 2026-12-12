@@ -527,10 +527,10 @@ class IdleAutonomyRoleChatTests(unittest.IsolatedAsyncioTestCase):
              patch.object(autonomy, "_ask_actor_json", new=AsyncMock()) as ask_actor, \
              patch.object(autonomy.actions, "append_idle_event", new=fake_append), \
              patch.object(autonomy, "append_idle_event", new=fake_append), \
-             patch("routes.chatroom._save_msg", new=AsyncMock()) as save_msg, \
-             patch("routes.chatroom._load_room_and_messages", new=AsyncMock(return_value=({"context_minutes": 30}, []))), \
-             patch("routes.chatroom._reply_connor", new=AsyncMock()) as reply_connor, \
-             patch("routes.chatroom._reply_aion", new=AsyncMock()) as reply_aion:
+             patch("routes.chatroom.legacy._save_msg", new=AsyncMock()) as save_msg, \
+             patch("routes.chatroom.legacy._load_room_and_messages", new=AsyncMock(return_value=({"context_minutes": 30}, []))), \
+             patch("routes.chatroom.legacy._reply_connor", new=AsyncMock()) as reply_connor, \
+             patch("routes.chatroom.legacy._reply_aion", new=AsyncMock()) as reply_aion:
             result = await autonomy._run_actor_once("aion", manual=True)
 
         self.assertEqual(result["action"], "role_chat")

@@ -57,8 +57,8 @@ class ChatroomImageRetryTests(unittest.IsolatedAsyncioTestCase):
             app.include_router(chatroom.router)
             route = '/api/chatroom/rooms/room/messages/msg/retry-image'
             edited_prompt = '  新场景\n窗边喝茶  '
-            with patch.object(chatroom, 'get_db', db), \
-                    patch.object(chatroom, 'broadcast_synced', new_callable=AsyncMock), \
+            with patch.object(chatroom.legacy, 'get_db', db), \
+                    patch.object(chatroom.legacy, 'broadcast_synced', new_callable=AsyncMock), \
                     patch.object(image_gen, 'generate_image', generate), \
                     patch.object(capabilities, 'SETTINGS', {'image_gen_enabled': True}), \
                     patch.object(retry, "SETTINGS", {'image_gen_provider': 'flowai'}), \
@@ -118,7 +118,7 @@ class ChatroomImageRetryTests(unittest.IsolatedAsyncioTestCase):
         import capabilities
         import chatroom_image_retry as retry
         import image_gen
-        from routes import chatroom
+        from routes.chatroom import legacy as chatroom
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             db = lambda: aiosqlite.connect(root / 'chat.db')
