@@ -122,7 +122,7 @@ class ChatroomImageRetryTests(unittest.IsolatedAsyncioTestCase):
         from routes.chatroom import uploads as chatroom_uploads
         from services import chatroom_messages as chatroom_message_service
         from services import chatroom_turn_commands as chatroom_commands
-        from services import chatroom_turn_followups as chatroom
+        from services import chatroom_turn_followups as chatroom_followups
         from services import chatroom_uploads as chatroom_upload_service
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -154,16 +154,16 @@ class ChatroomImageRetryTests(unittest.IsolatedAsyncioTestCase):
                 if any(isinstance(a, dict) and a.get('url') == '/uploads/album/new.png'
                        for a in event['data']['attachments']):
                     delivered.set()
-            with patch('chat_image_delivery.get_db', db), patch.object(chatroom.manager, 'broadcast', new_callable=AsyncMock) as live, \
+            with patch('chat_image_delivery.get_db', db), patch.object(chatroom_followups.manager, 'broadcast', new_callable=AsyncMock) as live, \
                     patch.object(chatroom_commands, 'get_db', db), patch.object(chatroom_upload_service, 'get_db', db), \
                     patch.object(chatroom_upload_service, 'broadcast_synced', broadcast), \
                     patch('image_anchors.resolve_chat_references', new=AsyncMock(return_value=('exact scene',refs))) as resolve, \
                     patch.object(chatroom_message_service, 'with_band_vibration_attachment', side_effect=lambda _,a:a), \
-                    patch.object(chatroom, 'connor_1v1_on_message'), patch.object(image_gen, 'generate_image', generate), \
+                    patch.object(chatroom_followups, 'connor_1v1_on_message'), patch.object(image_gen, 'generate_image', generate), \
                     patch.object(capabilities, 'SETTINGS', {'image_gen_enabled': True}), \
                     patch.object(retry, "SETTINGS", {'image_gen_provider': 'flowai'}), \
                     patch.object(image_gen, "SETTINGS", {'image_gen_enabled': True, 'image_gen_provider': 'codex'}):
-                await chatroom._chatroom_image_gen('room','connor','raw command',True)
+                await chatroom_followups._chatroom_image_gen('room','connor','raw command',True)
                 async with db() as conn:
                     msg_id, attachments = await (await conn.execute('SELECT id,attachments FROM chatroom_messages')).fetchone()
                 self.assertEqual(json.loads(attachments)[0]['type'], 'chatroom_image_retry')

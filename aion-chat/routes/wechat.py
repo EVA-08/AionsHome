@@ -110,11 +110,11 @@ async def receive_wechat_message(body: WeChatInbound, authorization: str | None 
 
     if source_type == "aion_private":
         if body.auto_reply:
-            from routes import chat as chat_routes
+            from routes.chat.send import MsgCreate, send_message
 
-            response = await chat_routes.send_message(
+            response = await send_message(
                 source_id,
-                chat_routes.MsgCreate(
+                MsgCreate(
                     content=content,
                     attachments=body.attachments,
                     context_limit=body.context_limit,
@@ -128,12 +128,12 @@ async def receive_wechat_message(body: WeChatInbound, authorization: str | None 
         return {"ok": True, "source_type": source_type, "source_id": source_id, "auto_reply": False, "message": msg}
 
     if source_type == "chatroom":
-        from routes import chatroom as chatroom_routes
+        from routes.chatroom.ai_turns import MsgSend, send_message
 
         if body.auto_reply:
-            response = await chatroom_routes.send_message(
+            response = await send_message(
                 source_id,
-                chatroom_routes.MsgSend(
+                MsgSend(
                     content=content,
                     attachments=body.attachments,
                     model=body.model or default_model_key(),
@@ -143,7 +143,9 @@ async def receive_wechat_message(body: WeChatInbound, authorization: str | None 
             asyncio.create_task(_drain_streaming_response(response))
             return {"ok": True, "source_type": source_type, "source_id": source_id, "auto_reply": True}
 
-        msg = await chatroom_routes._save_msg(source_id, "user", content, attachments=body.attachments)
+        from services.chatroom_messages import save_message as _save_msg
+
+        msg = await _save_msg(source_id, "user", content, attachments=body.attachments)
         return {"ok": True, "source_type": source_type, "source_id": source_id, "auto_reply": False, "message": msg}
 
     raise HTTPException(status_code=400, detail=f"unsupported source_type: {source_type}")

@@ -106,11 +106,12 @@ class ChatAnchorTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn('characters=', images[0])
 
     async def test_private_and_group_routes_forward_character_selection(self):
-        from routes import chat, chatroom
+        from services.chat_stream import _do_image_gen
+        from services.chatroom_turn_followups import _chatroom_image_gen
         await setup_drawing_history(self)
         with patch('image_gen.generate_chat_image', AsyncMock(return_value=None)) as generate:
-            await chat._do_image_gen('private', 'message', 'characters=anchor_u | Portrait', False)
-            await chatroom._chatroom_image_gen('group', 'connor', 'characters=anchor_u,anchor_c | Together', False)
+            await _do_image_gen('private', 'message', 'characters=anchor_u | Portrait', False)
+            await _chatroom_image_gen('group', 'connor', 'characters=anchor_u,anchor_c | Together', False)
         self.assertEqual(generate.await_count, 2)
         self.assertEqual(generate.call_args.kwargs['source_identity'], 'connor')
 
@@ -164,25 +165,27 @@ class ChatAnchorTests(unittest.IsolatedAsyncioTestCase):
         self.generate.assert_not_awaited()
 
     async def test_missing_reference_is_visible_in_private_and_group_chat(self):
-        from routes import chat, chatroom
+        from services.chat_stream import _do_image_gen
+        from services.chatroom_turn_followups import _chatroom_image_gen
         events = await setup_drawing_history(self)
         with patch('image_gen.generate_chat_image', AsyncMock(side_effect=ValueError('人物锚点照片失效'))):
-            await chat._do_image_gen('private', 'message', 'Portrait', True)
-            await chatroom._chatroom_image_gen('group', 'connor', 'Portrait', True)
+            await _do_image_gen('private', 'message', 'Portrait', True)
+            await _chatroom_image_gen('group', 'connor', 'Portrait', True)
         for event_type in ('msg_created', 'chatroom_msg_created'):
             message, = [c.args[0]['data'] for c in events.await_args_list if c.args[0]['type'] == event_type]
             self.assertIn('照片失效', message['content'])
 
     async def test_generation_timeout_and_empty_result_are_visible(self):
-        from routes import chat, chatroom
+        from services.chat_stream import _do_image_gen
+        from services.chatroom_turn_followups import _chatroom_image_gen
         events = await setup_drawing_history(self)
         for failure, reason in [(TimeoutError(), '超时'), (None, '没有返回图片')]:
             events.reset_mock()
             with self.subTest(failure=failure), patch(
                 'image_gen.generate_chat_image', AsyncMock(side_effect=failure, return_value=None)
             ):
-                await chat._do_image_gen('private', 'message', 'Portrait', True)
-                await chatroom._chatroom_image_gen('group', 'connor', 'Portrait', True)
+                await _do_image_gen('private', 'message', 'Portrait', True)
+                await _chatroom_image_gen('group', 'connor', 'Portrait', True)
                 for event_type in ('msg_created', 'chatroom_msg_created'):
                     message, = [c.args[0]['data'] for c in events.await_args_list if c.args[0]['type'] == event_type]
                     self.assertIn(reason, message['content'])

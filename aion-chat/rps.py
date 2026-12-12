@@ -161,14 +161,14 @@ async def notify_ai(row, message, options=None):
         token = reply_round_id.set(row['id'])
         try:
             if row['scope'] == 'private':
-                from routes.chat import send_message, MsgCreate
+                from routes.chat.send import send_message, MsgCreate
                 fields = {k: v for k, v in options.items() if k in MsgCreate.model_fields}
                 fields.update(content=message['content'], rps_event_id=message['id'])
                 response = await send_message(row['source_id'], MsgCreate(**fields))
             else:
                 from chatroom import load_chatroom_config
                 from config import default_model_key, SETTINGS
-                from routes.chatroom import send_message, MsgSend
+                from routes.chatroom.ai_turns import send_message, MsgSend
                 cfg = load_chatroom_config()
                 fields = {'model': cfg.get('aion_model') or SETTINGS.get('model') or default_model_key(),
                           'connor_model': cfg.get('connor_model') or 'Codex'}

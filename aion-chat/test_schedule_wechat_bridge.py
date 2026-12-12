@@ -43,7 +43,7 @@ class ScheduleWeChatBridgeTests(unittest.IsolatedAsyncioTestCase):
         passthrough = AsyncMock(side_effect=lambda text, *args, **kwargs: text)
         no_supervision = AsyncMock(side_effect=lambda text, **kwargs: (text, None))
         with patch.object(schedule, "get_db", connection), \
-             patch("routes.chat.legacy._process_home_commands", passthrough), \
+             patch("services.chat_commands.process_home_commands", passthrough), \
              patch.object(schedule, "_process_background_wechat_commands", passthrough), \
              patch.object(schedule, "process_band_vibration", passthrough), \
              patch.object(schedule, "process_hug_pillow_commands", passthrough), \
@@ -145,7 +145,7 @@ class ScheduleWeChatBridgeTests(unittest.IsolatedAsyncioTestCase):
         home_processor = AsyncMock(return_value="本地提醒。[微信消息：去看手机亮没亮]")
         wechat_processor = AsyncMock(return_value="本地提醒。")
 
-        with patch("routes.chat.legacy._process_home_commands", home_processor), \
+        with patch("services.chat_commands.process_home_commands", home_processor), \
              patch.object(schedule, "_process_background_wechat_commands", wechat_processor):
             cleaned = await schedule._process_background_reply_commands(
                 "本地提醒。[HOME:on|客厅灯][微信消息：去看手机亮没亮]",

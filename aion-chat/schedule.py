@@ -1523,7 +1523,10 @@ async def _process_background_reply_commands(
     from capabilities import is_capability_enabled
     from context_builder import extract_image_command
     from generation_control import spawn_generation_task
-    from routes.chat import _hug_pillow_sys_msg, _process_home_commands
+    from services.chat_commands import (
+        hug_pillow_sys_msg as _hug_pillow_sys_msg,
+        process_home_commands as _process_home_commands,
+    )
     from svakom_ai import process_commands as process_svakom_commands
 
     # Always extract, including disabled/revoked replies. Never grant fresh permission here.
@@ -1610,7 +1613,7 @@ async def _process_background_reply_commands(
             from services.chatroom_turn_followups import _chatroom_image_gen
             spawn_generation_task(_chatroom_image_gen(source_id, sender, image_prompt, is_selfie))
         else:
-            from routes.chat import _do_image_gen
+            from services.chat_stream import _do_image_gen
             spawn_generation_task(_do_image_gen(source_id, ai_msg_id, image_prompt, is_selfie))
     return cleaned
 

@@ -10,7 +10,7 @@ import aiosqlite
 from fastapi import HTTPException
 
 import context_builder
-from routes import chat as chat_package
+from ws import manager as chat_manager
 from routes.chatroom import messages as chatroom_message_routes
 from routes.chat import history as chat_history_routes
 from services import chat_history as chat_history_service
@@ -35,7 +35,7 @@ class AiMessageEditTests(unittest.IsolatedAsyncioTestCase):
             p = patch.object(target, 'get_db', self.db)
             p.start()
             self.addCleanup(p.stop)
-        for target, name in ((chat_package.manager, 'broadcast'),
+        for target, name in ((chat_manager, 'broadcast'),
                              (chat_history_routes, 'export_conversation'),
                              (chatroom_message_service, 'broadcast_synced')):
             p = patch.object(target, name, AsyncMock())
