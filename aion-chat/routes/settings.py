@@ -30,6 +30,7 @@ from config import EXPRESSIVE_VOICE_DIR, validate_flowai_model
 from ws import manager
 import elevenlabs_tts
 import antigravity_cli
+import dependency_groups
 import integration_registry
 from config import ANTIGRAVITY_MODELS, replace_antigravity_models
 from asr import ASR_FIELDS, normalize_asr_settings
@@ -384,8 +385,10 @@ async def get_settings():
         "config_schema_version": config.CONFIG_SCHEMA_VERSION,
         "legacy_import_detected": config.legacy_import_detected(),
         # Pure-local status: no network, subprocess, or optional imports.
-        # Registry statuses own the six capabilities; out-of-scope integrations
-        # stay with the integration registry.
+        # Dependency groups are reported from the single table; registry
+        # statuses own the six capabilities, out-of-scope integrations stay
+        # with the integration registry.
+        "dependencies": dependency_groups.dependency_statuses(),
         "integrations": {
             **integration_registry.integration_statuses(
                 config_snapshot=config.config_snapshot(),
