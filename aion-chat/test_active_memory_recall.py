@@ -389,7 +389,7 @@ class ActiveMemoryRecallTests(unittest.IsolatedAsyncioTestCase):
 
         patches = [
             patch("routes.chat.legacy.get_db", new=_fake_get_db),
-            patch("routes.chat.legacy.resolve_model_key", return_value="unit-model"),
+            patch("services.chat_context.resolve_model_key", return_value="unit-model"),
             patch("routes.chat.legacy.fetch_merged_timeline", new=AsyncMock(return_value=[
                 {"created_at": 100.0}, {"created_at": 200.0}, {"created_at": 300.0},
                 {"created_at": 400.0},

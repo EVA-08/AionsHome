@@ -8,9 +8,11 @@ from fastapi import APIRouter
 
 from . import legacy
 from . import history
+from . import context
 
 router = APIRouter()
 router.include_router(history.router)
+router.include_router(context.router)
 router.include_router(legacy.router)
 
 
@@ -18,10 +20,13 @@ def __getattr__(name):
     """Keep the pre-split import names available while callers migrate.
 
     This shim is for imports only.  Patch targets must point at the defining
-    submodule (``routes.chat.legacy`` or ``routes.chat.history``).
+    submodule (``routes.chat.legacy``, ``routes.chat.history`` or
+    ``routes.chat.context``).
     """
     if hasattr(legacy, name):
         return getattr(legacy, name)
     if hasattr(history, name):
         return getattr(history, name)
+    if hasattr(context, name):
+        return getattr(context, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
