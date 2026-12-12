@@ -130,7 +130,7 @@ class WidgetControlTests(unittest.IsolatedAsyncioTestCase):
                 "services/chat_edit_resend.py",
             )
         )
-        room_source = (base / "routes" / "chatroom" / "legacy.py").read_text(encoding="utf-8")
+        room_source = (base / "services" / "chatroom_turn_commands.py").read_text(encoding="utf-8")
         background_source = (base / "schedule.py").read_text(encoding="utf-8")
         self.assertGreaterEqual(
             private_source.count("process_widget_control_commands(full_text, \"aion\")"),

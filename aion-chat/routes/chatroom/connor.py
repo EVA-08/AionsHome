@@ -34,22 +34,12 @@ from services.chatroom_connor import (
     _send_aion_private_whisper,
     _stream_connor_model,
 )
+from services.chatroom_turn_commands import (
+    _send_connor_private_whisper,
+    _send_private_whisper,
+)
 
 router = APIRouter()
-
-
-async def _send_connor_private_whisper(content: str):
-    # ``_save_msg`` stays in the message area until its ticket moves it; the
-    # service takes it as an explicit callback so it never imports a route.
-    from .legacy import _save_msg
-    return await chatroom_connor._send_connor_private_whisper(content, save_message=_save_msg)
-
-
-async def _send_private_whisper(who_identity: str, content: str):
-    if who_identity == "connor":
-        return await _send_connor_private_whisper(content)
-    else:
-        return await chatroom_connor._send_aion_private_whisper(content)
 
 
 @router.get("/connor-status")

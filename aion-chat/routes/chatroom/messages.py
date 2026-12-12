@@ -9,9 +9,10 @@ is still orchestrated by ``legacy`` until the AI-turn ticket moves it.
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from generation_control import cancellable
+from generation_control import cancellable, stream_generation_queue
 from message_reactions import extract_single_emoji
 from message_validation import (
     normalize_feedback,
@@ -19,9 +20,7 @@ from message_validation import (
     require_message,
     require_non_empty_content,
 )
-from services import chatroom_messages
-
-from . import legacy
+from services import chatroom_ai_turns, chatroom_messages
 
 router = APIRouter()
 
@@ -134,7 +133,7 @@ async def clear_chatroom_user_read_stamp(msg_id: str):
 
 
 @router.post("/messages/{msg_id}/user-read-stamp")
-@cancellable("chatroom", legacy._save_cancelled_reply)
+@cancellable("chatroom", chatroom_ai_turns._save_cancelled_reply)
 async def stamp_chatroom_message_read(msg_id: str, body: ChatroomUserReadStampRequest):
     """用户给聊天室 AI 消息盖「已阅」章，并单人通知该消息对应的 AI 响应一次。"""
     target = await chatroom_messages.get_message(msg_id)
@@ -148,9 +147,17 @@ async def stamp_chatroom_message_read(msg_id: str, body: ChatroomUserReadStampRe
     )
 
     state = await chatroom_messages.mark_user_read(msg_id, target["room_id"])
-    return await legacy.stream_read_stamp_reply(
-        target=target,
-        target_actor=target_actor,
-        body=body,
-        state=state,
+    try:
+        queue = await chatroom_ai_turns.read_stamp_reply(
+            target=target,
+            target_actor=target_actor,
+            body=body,
+            state=state,
+        )
+    except chatroom_ai_turns.ChatroomAIError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+    return StreamingResponse(
+        stream_generation_queue(queue),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

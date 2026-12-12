@@ -436,7 +436,7 @@ def test_private_chat_visit_downgrades_status_when_report_cannot_be_saved(tmp_pa
 
 def test_chatroom_visit_status_is_ordered_after_reply_and_removed_after_report(tmp_path, monkeypatch):
     async def scenario():
-        from routes.chatroom import legacy as chatroom_routes
+        from services import chatroom_turn_commands as chatroom_routes
         from routes import lounge_friends as lounge_routes
         import lounge_visit_reporting
         import lounge_visit_status

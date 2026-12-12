@@ -2,6 +2,8 @@ import importlib
 import unittest
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
+import services.chatroom_ai_turns as chatroom_turn_service
+from routes.chatroom import ai_turns as chatroom_turn_routes
 from routes.chatroom import legacy as chatroom_routes
 
 
@@ -14,23 +16,23 @@ class ChatroomVoiceConnorModelTests(unittest.IsolatedAsyncioTestCase):
     async def test_group_reply_uses_saved_aion_model_over_stale_payload(self):
         reply = AsyncMock()
         with (
-            patch.object(chatroom_routes, "_load_room_and_messages", new=AsyncMock(
+            patch.object(chatroom_turn_service, "_load_room_and_messages", new=AsyncMock(
                 return_value=({"id": "room-1", "type": "group"}, []),
             )),
-            patch.object(chatroom_routes, "load_chatroom_config", return_value={
+            patch.object(chatroom_turn_service, "load_chatroom_config", return_value={
                 "aion_model": "group-model",
             }),
             patch.object(
-                _definition_module(chatroom_routes._resolve_aion_chat_model),
+                _definition_module(chatroom_turn_service._resolve_aion_chat_model),
                 "load_chatroom_config",
                 return_value={"aion_model": "group-model"},
             ),
-            patch.object(chatroom_routes, "_reply_aion", new=reply),
-            patch.object(chatroom_routes.cam, "reset_patrol_timer"),
+            patch.object(chatroom_turn_service, "_reply_aion", new=reply),
+            patch.object(chatroom_turn_service.cam, "reset_patrol_timer"),
         ):
-            response = await chatroom_routes.reply_once(
+            response = await chatroom_turn_routes.reply_once(
                 "room-1",
-                chatroom_routes.ReplyOnceTrigger(speaker="aion", model="private-model"),
+                chatroom_turn_routes.ReplyOnceTrigger(speaker="aion", model="private-model"),
             )
             async for _chunk in response.body_iterator:
                 pass
@@ -40,7 +42,7 @@ class ChatroomVoiceConnorModelTests(unittest.IsolatedAsyncioTestCase):
 
     async def _capture_voice_route_model(self, room_type: str) -> str:
         captured = []
-        body = chatroom_routes.MsgSend(
+        body = chatroom_turn_routes.MsgSend(
             content="语音转写",
             voice_attachments=[{
                 "type": "voice",
@@ -84,19 +86,19 @@ class ChatroomVoiceConnorModelTests(unittest.IsolatedAsyncioTestCase):
             captured.append(connor_model_key)
 
         with (
-            patch.object(chatroom_routes, "_save_msg", new=fake_save_msg),
+            patch.object(chatroom_turn_service, "_save_msg", new=fake_save_msg),
             patch.object(
-                chatroom_routes,
+                chatroom_turn_service,
                 "_load_room_and_messages",
                 new=fake_load_room_and_messages,
             ),
             patch.object(
-                chatroom_routes,
+                chatroom_turn_service,
                 "record_chatroom_active",
                 new=AsyncMock(),
             ),
             patch.object(
-                chatroom_routes,
+                chatroom_turn_service,
                 "load_chatroom_config",
                 return_value={
                     "connor_model": "Codex-Sol",
@@ -104,28 +106,28 @@ class ChatroomVoiceConnorModelTests(unittest.IsolatedAsyncioTestCase):
                 },
             ),
             patch.object(
-                _definition_module(chatroom_routes._resolve_connor_chat_model),
+                _definition_module(chatroom_turn_service._resolve_connor_chat_model),
                 "load_chatroom_config",
                 return_value={"connor_model": "Codex-Sol"},
             ),
             patch.object(
-                _definition_module(chatroom_routes._resolve_connor_chat_model),
+                _definition_module(chatroom_turn_service._resolve_connor_chat_model),
                 "model_catalog_entries",
                 return_value={"Codex-Sol": {"provider": "codex_cli"}},
             ),
             patch.object(
-                chatroom_routes,
+                chatroom_turn_service,
                 "_generate_connor_reply",
                 new=fake_private_reply,
             ),
             patch.object(
-                chatroom_routes,
+                chatroom_turn_service,
                 "_generate_group_replies",
                 new=fake_group_replies,
             ),
-            patch.object(chatroom_routes.cam, "reset_patrol_timer"),
+            patch.object(chatroom_turn_service.cam, "reset_patrol_timer"),
         ):
-            response = await chatroom_routes.send_message("room-voice", body)
+            response = await chatroom_turn_routes.send_message("room-voice", body)
             async for _chunk in response.body_iterator:
                 pass
 

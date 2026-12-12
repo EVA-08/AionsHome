@@ -12,7 +12,7 @@ import numpy as np
 
 import camera
 import schedule
-from routes.chatroom import legacy as chatroom_routes
+from services import chatroom_turn_commands as chatroom_routes
 
 
 def _jpeg(frame: np.ndarray) -> bytes:

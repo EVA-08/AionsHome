@@ -9,7 +9,8 @@ import aiosqlite
 
 sys.path.insert(0, os.path.dirname(__file__))
 
-from routes.chatroom import legacy as chatroom
+from services import chatroom_turn_commands as chatroom
+from services import chatroom_turn_followups as chatroom_followups
 
 
 class ChatroomActiveMemorySearchTest(unittest.TestCase):
@@ -139,8 +140,8 @@ class ChatroomActiveMemoryCommandTest(unittest.IsolatedAsyncioTestCase):
                 "requests": [], "original_question": "什么时候？",
             }
         }
-        with patch.object(chatroom.asyncio, "create_task", side_effect=capture):
-            chatroom._fire_chatroom_followups(
+        with patch.object(chatroom_followups.asyncio, "create_task", side_effect=capture):
+            chatroom_followups._fire_chatroom_followups(
                 payload, "room-1", "aion", "model-1", "preface-message"
             )
         self.assertEqual(1, len(scheduled))
