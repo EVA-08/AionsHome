@@ -240,7 +240,7 @@ class PatTests(unittest.TestCase):
         import sqlite3
 
         async def exercise():
-            with patch.object(autonomy, 'get_db', pat.get_db), \
+            with patch.object(autonomy.actions, 'get_db', pat.get_db), \
                     patch.object(autonomy, '_latest_conversation', new=AsyncMock(return_value=('private', 'test'))), \
                     patch('routes.files.export_conversation', new_callable=AsyncMock):
                 return await autonomy._save_aion_private_message(
