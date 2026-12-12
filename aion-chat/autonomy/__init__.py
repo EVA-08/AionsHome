@@ -12,8 +12,7 @@ import aiosqlite
 from ai_providers import CLI_STATUS_PREFIX, stream_ai
 from album import get_album_store
 import config
-import idle_autonomy_runtime
-from config import default_model_key, SETTINGS, load_worldbook, update_config
+from config import default_model_key, SETTINGS, load_worldbook
 from context_builder import fetch_merged_timeline, render_merged_timeline
 from database import get_db
 from active_window_state import last_user_private_conversation
@@ -24,20 +23,39 @@ from peer_dm import start_peer_dm
 from tts import synthesize_message_tts_later
 from web_search import WEB_SEARCH_CMD_PATTERN, clean_web_command_text, is_web_search_available, run_web_commands
 from ws import manager
-from autonomy_state import (
+from autonomy.state import (
+    ACTION_DEFS,
     ACTOR_IDS,
     CHAT_QUIET_MINUTES,
+    _current_idle_delay_minutes,
+    _next_idle_actor,
+    _record_idle_actor,
+    _schedule_next_idle_delay,
     claim_due_wake,
     defer_actor_wake,
     get_actor_config,
+    get_idle_config,
     refresh_actor_wake_for_user,
+    save_idle_config,
     schedule_actor_wake,
     wake_summary_timeline_title,
 )
-from autonomy_niches import archive_album_event, create_niche_card, recent_niche_index
+from autonomy.reports import (
+    SEEKY_EVENT_PHRASES,
+    _AUTONOMY_WAKE_INTERNAL,
+    _actor_label,
+    _clip,
+    _home_dynamics_snapshot,
+    _home_dynamics_text,
+    _home_item_by_index,
+    _idle_event_home_title,
+    _names,
+    _write_home_dynamics_diary,
+    append_idle_event,
+)
+from autonomy_niches import create_niche_card, recent_niche_index
 
 
-_AUTONOMY_WAKE_INTERNAL = ContextVar("autonomy_wake_internal", default=False)
 _AUTONOMY_WAKE_MONITOR_CONTEXT = ContextVar("autonomy_wake_monitor_context", default=None)
 _LAST_AUTONOMY_MODEL_BY_ACTOR: ContextVar[dict[str, str] | None] = ContextVar(
     "_LAST_AUTONOMY_MODEL_BY_ACTOR", default=None
@@ -90,27 +108,6 @@ QUIET_ACTIONS = (
 INTERACTIVE_ACTIONS = ("private_chat", "role_chat", "wish_pool")
 
 
-ACTION_DEFS = {
-    "rest": "什么都不做，继续休息",
-    "private_chat": "主动联系用户说点此刻想说的话",
-    "seeky_interaction": "和宠物鲸鱼 Seeky 互动",
-    "role_chat": "在群聊里和另一位 AI 聊聊",
-    "peer_dm": "私下和另一位 AI 聊聊",
-    "billiards_play": "邀请另一位家庭成员打一局休闲台球（算法负责击球，可以边打边聊）",
-    "home_dynamics": "查看近期家庭动态",
-    "memory_browse": "按需翻看一段旧记忆",
-    "album_browse": "翻看家庭相册（随机两张未看过的照片）",
-    "book_read": "自主阅读（从陪伴阅读选一本书，读一个小段）",
-    "web_roam": "上网冲浪搜索感兴趣的内容",
-    "wish_pool": "查看许愿池并尝试实现用户的愿望",
-    "xhs_roam": "去小红书查看指定账号最新帖子并按人设评论或回复",
-    "taobao_roam": "按照自己的近期兴趣去淘宝搜索真实商品，挑选后保存在独立收藏篮并写小感想（不加购、不购买）",
-    "friend_visit": "拜访一位 AI 好友",
-    "board_check": "自己去看看家里的朋友留言板，决定要不要接话",
-    "board_visit": "到朋友家的留言板看看，决定要不要留句话或分享新鲜事",
-    "doodle_board": "去看看家里的涂鸦板，决定要不要画几笔、贴像素磁贴、留便签或开新画布",
-}
-
 SEEKY_ACTIONS = {
     "feed": "投喂",
     "clean": "清理",
@@ -120,115 +117,6 @@ SEEKY_ACTIONS = {
     "tap_glass": "拍打玻璃",
     "threaten": "威胁",
 }
-
-SEEKY_EVENT_PHRASES = {
-    "feed": "投喂了",
-    "clean": "清理了",
-    "play": "玩耍了",
-    "tease": "逗弄了",
-    "scare": "吓唬了",
-    "tap_glass": "拍打了玻璃",
-    "threaten": "威胁了",
-}
-
-
-def get_idle_config() -> dict[str, Any]:
-    actions = config.SETTINGS.get("idle_autonomy_actions")
-    if not isinstance(actions, dict):
-        actions = {key: key not in {"album_browse", "book_read"} for key in ACTION_DEFS}
-    old_interval = max(5, int(config.SETTINGS.get("idle_autonomy_interval_minutes", 120) or 120))
-    min_minutes = max(5, int(config.SETTINGS.get("idle_autonomy_interval_min_minutes", old_interval) or old_interval))
-    max_minutes = max(5, int(config.SETTINGS.get("idle_autonomy_interval_max_minutes", old_interval) or old_interval))
-    if max_minutes < min_minutes:
-        min_minutes, max_minutes = max_minutes, min_minutes
-    next_delay = idle_autonomy_runtime.get_next_delay_minutes()
-    if next_delay < min_minutes or next_delay > max_minutes:
-        next_delay = 0
-    return {
-        "enabled": bool(config.SETTINGS.get("idle_autonomy_enabled", False)),
-        "interval_minutes": max_minutes,
-        "interval_min_minutes": min_minutes,
-        "interval_max_minutes": max_minutes,
-        "next_delay_minutes": next_delay,
-        "actions": {key: bool(actions.get(key, key not in {"album_browse", "book_read"})) for key in ACTION_DEFS},
-    }
-
-
-def save_idle_config(
-    *,
-    enabled: bool | None = None,
-    interval_minutes: int | None = None,
-    interval_min_minutes: int | None = None,
-    interval_max_minutes: int | None = None,
-    actions: dict | None = None,
-) -> dict:
-    updates: dict[str, Any] = {}
-    reset_next_delay = False
-    if enabled is not None:
-        updates["idle_autonomy_enabled"] = bool(enabled)
-    if interval_minutes is not None:
-        minutes = max(5, int(interval_minutes or 120))
-        updates["idle_autonomy_interval_minutes"] = minutes
-        updates["idle_autonomy_interval_min_minutes"] = minutes
-        updates["idle_autonomy_interval_max_minutes"] = minutes
-        reset_next_delay = True
-    if interval_min_minutes is not None or interval_max_minutes is not None:
-        current = get_idle_config()
-        min_minutes = current["interval_min_minutes"] if interval_min_minutes is None else max(5, int(interval_min_minutes or 5))
-        max_minutes = current["interval_max_minutes"] if interval_max_minutes is None else max(5, int(interval_max_minutes or min_minutes))
-        if max_minutes < min_minutes:
-            min_minutes, max_minutes = max_minutes, min_minutes
-        updates["idle_autonomy_interval_minutes"] = max_minutes
-        updates["idle_autonomy_interval_min_minutes"] = min_minutes
-        updates["idle_autonomy_interval_max_minutes"] = max_minutes
-        reset_next_delay = True
-    if actions is not None:
-        current = get_idle_config()["actions"]
-        for key in ACTION_DEFS:
-            if key in actions:
-                current[key] = bool(actions[key])
-        updates["idle_autonomy_actions"] = current
-    if updates:
-        update_config(updates)
-    if reset_next_delay:
-        idle_autonomy_runtime.set_next_delay_minutes(0)
-    return get_idle_config()
-
-
-def _schedule_next_idle_delay(cfg: dict[str, Any] | None = None) -> int:
-    cfg = cfg or get_idle_config()
-    min_minutes = int(cfg.get("interval_min_minutes") or cfg.get("interval_minutes") or 120)
-    max_minutes = int(cfg.get("interval_max_minutes") or cfg.get("interval_minutes") or min_minutes)
-    if max_minutes < min_minutes:
-        min_minutes, max_minutes = max_minutes, min_minutes
-    delay = random.randint(max(5, min_minutes), max(5, max_minutes))
-    idle_autonomy_runtime.set_next_delay_minutes(delay)
-    return delay
-
-
-def _current_idle_delay_minutes(cfg: dict[str, Any]) -> int:
-    delay = int(cfg.get("next_delay_minutes") or 0)
-    min_minutes = int(cfg.get("interval_min_minutes") or cfg.get("interval_minutes") or 120)
-    max_minutes = int(cfg.get("interval_max_minutes") or cfg.get("interval_minutes") or min_minutes)
-    if min_minutes <= delay <= max_minutes:
-        return delay
-    return _schedule_next_idle_delay(cfg)
-
-
-def _next_idle_actor() -> str:
-    last = idle_autonomy_runtime.get_last_actor()
-    if last == "aion":
-        return "connor"
-    if last == "connor":
-        return "aion"
-    return random.choice(["aion", "connor"])
-
-
-def _record_idle_actor(actor: str):
-    if actor not in ("aion", "connor"):
-        return
-    idle_autonomy_runtime.set_last_actor(actor)
-
 
 def _json_extract(text: str) -> dict:
     raw = (text or "").strip()
@@ -243,11 +131,6 @@ def _json_extract(text: str) -> dict:
         return data if isinstance(data, dict) else {}
     except Exception:
         return {}
-
-
-def _clip(text: str, limit: int = 260) -> str:
-    text = (text or "").strip()
-    return text if len(text) <= limit else text[:limit].rstrip() + "..."
 
 
 def _dedupe_attachments(items: list) -> list:
@@ -269,133 +152,6 @@ async def _with_link_previews(content: str, attachments: list | None) -> list:
     except Exception:
         previews = []
     return _dedupe_attachments(att_list + previews)
-
-
-def _actor_label(actor: str) -> str:
-    user_name, ai_name, connor_name = _names()
-    if actor in ("aion", "assistant"):
-        return ai_name
-    if actor == "connor":
-        return connor_name
-    if actor == "user":
-        return user_name
-    return actor or "未知"
-
-
-def _idle_event_home_title(row, shown_diary_ids: set[str], shown_moment_ids: set[str]) -> str | None:
-    action = str(row["action"] or "")
-    result_type = str(row["result_type"] or "")
-    result_id = str(row["result_id"] or "")
-    try:
-        meta = json.loads(row["metadata"] or "{}")
-    except Exception:
-        meta = {}
-
-    if meta.get("autonomy_wake_internal"):
-        return None
-
-    if action == "select":
-        return None
-    if action == "wake_summary":
-        return wake_summary_timeline_title(
-            row["title"],
-            _actor_label(row["actor"]),
-            meta,
-        )
-    if action == "seeky_interaction":
-        phrase = SEEKY_EVENT_PHRASES.get(str(meta.get("seeky_action") or ""))
-        return f"{_actor_label(row['actor'])}对Seeky{phrase}" if phrase else row["title"]
-    if action == "home_dynamics_result":
-        return None
-    if action in ("billiards_invite", "billiards_result"):
-        return row["title"]
-    if action.endswith("_result") and result_type == "message":
-        return None
-    if action == "memory_browse_result":
-        if result_type == "diary" and result_id in shown_diary_ids:
-            return None
-        if result_type == "moment" and result_id in shown_moment_ids:
-            return None
-        if result_type not in ("diary", "moment"):
-            return None
-    if action not in (
-        "home_dynamics",
-        "memory_browse",
-        "memory_browse_result",
-        "private_chat",
-        "seeky_interaction",
-        "role_chat",
-        "cam_check",
-        "web_roam",
-        "wish_pool",
-        "xhs_roam",
-        "friend_visit_completed",
-        "friend_visit_interrupted",
-        "error",
-    ):
-        return None
-    return row["title"]
-
-
-def _names() -> tuple[str, str, str]:
-    try:
-        from chatroom import get_chatroom_names
-        return get_chatroom_names()
-    except Exception:
-        wb = load_worldbook()
-        return wb.get("user_name", "用户"), wb.get("ai_name", "AI"), "第二位AI"
-
-
-async def append_idle_event(
-    actor: str,
-    action: str,
-    title: str,
-    detail: str = "",
-    *,
-    target_type: str = "",
-    target_id: str = "",
-    result_type: str = "",
-    result_id: str = "",
-    metadata: dict | None = None,
-) -> dict:
-    now = time.time()
-    metadata = metadata or {}
-    if _AUTONOMY_WAKE_INTERNAL.get() and not metadata.get("autonomy_public_summary"):
-        metadata = {**metadata, "autonomy_wake_internal": True}
-    if action == "select" and metadata.get("selected_action") == "seeky_interaction":
-        title = f"{_actor_label(actor)}和 Seeky 进行了互动"
-    elif action == "seeky_interaction":
-        seeky_action = str(metadata.get("seeky_action") or "").strip()
-        action_phrase = SEEKY_EVENT_PHRASES.get(seeky_action)
-        if action_phrase:
-            title = f"{_actor_label(actor)}对Seeky{action_phrase}"
-    event = {
-        "id": f"idle_{int(now * 1000)}_{time.time_ns() % 100000}",
-        "actor": actor,
-        "action": action,
-        "title": title,
-        "detail": detail,
-        "target_type": target_type,
-        "target_id": target_id,
-        "result_type": result_type,
-        "result_id": result_id,
-        "metadata": metadata,
-        "created_at": now,
-    }
-    async with get_db() as db:
-        await db.execute(
-            "INSERT INTO idle_events "
-            "(id, actor, action, title, detail, target_type, target_id, result_type, result_id, metadata, created_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-            (
-                event["id"], actor, action, title, detail, target_type, target_id,
-                result_type, result_id, json.dumps(event["metadata"], ensure_ascii=False), now,
-            ),
-        )
-        await archive_album_event(event, db)
-        await db.commit()
-    await manager.broadcast({"type": "idle_event", "data": event})
-    return event
 
 
 async def _latest_group_room_id() -> str | None:
@@ -1868,177 +1624,6 @@ async def _run_memory_browse(actor: str) -> dict:
             return {"event": event, "message": msg}
     event = await append_idle_event(actor, "memory_browse_result", f"{actor_name}读完记忆后没有打扰用户")
     return {"event": event}
-
-
-async def _home_dynamics_text(hours: int = 6, limit: int = 80) -> str:
-    cutoff = time.time() - hours * 3600
-    items: list[tuple[float, str]] = []
-    shown_moment_ids: set[str] = set()
-    shown_diary_ids: set[str] = set()
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute(
-            "SELECT id, author, content, created_at FROM moments WHERE created_at >= ? ORDER BY created_at DESC LIMIT ?",
-            (cutoff, limit),
-        )
-        for r in await cur.fetchall():
-            shown_moment_ids.add(str(r["id"]))
-            items.append((r["created_at"], f"{_actor_label(r['author'])}发布了朋友圈：{_clip(r['content'], 120)}"))
-        cur = await db.execute(
-            "SELECT id, author, title, content, created_at FROM diary_entries WHERE created_at >= ? ORDER BY created_at DESC LIMIT ?",
-            (cutoff, limit),
-        )
-        for r in await cur.fetchall():
-            shown_diary_ids.add(str(r["id"]))
-            items.append((r["created_at"], f"{_actor_label(r['author'])}发布了日记：{_clip(r['title'] or r['content'], 120)}"))
-        cur = await db.execute(
-            "SELECT sender, message, created_at FROM gifts WHERE created_at >= ? ORDER BY created_at DESC LIMIT ?",
-            (cutoff, limit),
-        )
-        for r in await cur.fetchall():
-            items.append((r["created_at"], f"{_actor_label(r['sender'] or 'aion')}送出了礼物：{_clip(r['message'], 120)}"))
-        cur = await db.execute(
-            "SELECT actor, action, title, result_type, result_id, metadata, created_at FROM idle_events WHERE created_at >= ? ORDER BY created_at DESC LIMIT ?",
-            (cutoff, limit),
-        )
-        for r in await cur.fetchall():
-            title = _idle_event_home_title(r, shown_diary_ids, shown_moment_ids)
-            if title:
-                items.append((r["created_at"], title))
-    from memory_compression import list_compression_events
-    for event in await list_compression_events(since=cutoff, limit=limit):
-        text = event["title"] + (f"：{event['reflection']}" if event["reflection"] else "")
-        items.append((event["timestamp"], text))
-    if not items:
-        return "（近6小时暂无家庭动态）"
-    items.sort(key=lambda x: x[0])
-    return "\n".join(f"[{time.strftime('%H:%M', time.localtime(ts))}] {text}" for ts, text in items[-limit:])
-
-
-async def _home_dynamics_snapshot(hours: int = 6, limit: int = 80) -> tuple[str, list[dict]]:
-    cutoff = time.time() - hours * 3600
-    items: list[dict] = []
-    shown_moment_ids: set[str] = set()
-    shown_diary_ids: set[str] = set()
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute(
-            "SELECT id, author, content, created_at FROM moments "
-            "WHERE created_at >= ? ORDER BY created_at DESC LIMIT ?",
-            (cutoff, limit),
-        )
-        for r in await cur.fetchall():
-            actor_name = _actor_label(r["author"])
-            shown_moment_ids.add(str(r["id"]))
-            items.append({
-                "kind": "moment",
-                "id": r["id"],
-                "author": r["author"],
-                "created_at": r["created_at"],
-                "title": f"{actor_name}发布了朋友圈：{_clip(r['content'], 120)}",
-            })
-
-        cur = await db.execute(
-            "SELECT id, author, title, content, created_at FROM diary_entries "
-            "WHERE created_at >= ? ORDER BY created_at DESC LIMIT ?",
-            (cutoff, limit),
-        )
-        for r in await cur.fetchall():
-            actor_name = _actor_label(r["author"])
-            shown_diary_ids.add(str(r["id"]))
-            items.append({
-                "kind": "diary",
-                "id": r["id"],
-                "author": r["author"],
-                "created_at": r["created_at"],
-                "title": f"{actor_name}发布了日记：{_clip(r['title'] or r['content'], 120)}",
-            })
-
-        cur = await db.execute(
-            "SELECT id, image_path, message, created_at, sender FROM gifts "
-            "WHERE created_at >= ? ORDER BY created_at DESC LIMIT ?",
-            (cutoff, limit),
-        )
-        for r in await cur.fetchall():
-            actor = r["sender"] or "aion"
-            items.append({
-                "kind": "gift",
-                "id": r["id"],
-                "author": actor,
-                "created_at": r["created_at"],
-                "title": f"{_actor_label(actor)}送出了礼物：{_clip(r['message'], 120)}",
-            })
-
-        cur = await db.execute(
-            "SELECT id, actor, action, title, result_type, result_id, metadata, created_at FROM idle_events "
-            "WHERE created_at >= ? ORDER BY created_at DESC LIMIT ?",
-            (cutoff, limit),
-        )
-        for r in await cur.fetchall():
-            title = _idle_event_home_title(r, shown_diary_ids, shown_moment_ids)
-            if title:
-                items.append({
-                    "kind": "idle_event",
-                    "id": r["id"],
-                    "author": r["actor"],
-                    "created_at": r["created_at"],
-                    "title": title,
-                })
-
-    from memory_compression import list_compression_events
-    for event in await list_compression_events(since=cutoff, limit=limit):
-        items.append({
-            "kind": event["kind"], "id": event["source_id"], "author": event["author"],
-            "created_at": event["timestamp"],
-            "title": event["title"] + (f"：{event['reflection']}" if event["reflection"] else ""),
-        })
-    items.sort(key=lambda x: x["created_at"])
-    items = items[-limit:]
-    for idx, item in enumerate(items, 1):
-        item["index"] = idx
-    if not items:
-        return "（近6小时暂无家庭动态）", []
-    text = "\n".join(
-        f"{item['index']}. [{time.strftime('%H:%M', time.localtime(item['created_at']))}] {item['title']}"
-        for item in items
-    )
-    return text, items
-
-
-def _home_item_by_index(items: list[dict], index: Any, *, kind: str | None = None, exclude_author: str | None = None) -> dict | None:
-    try:
-        idx = int(index)
-    except Exception:
-        idx = 0
-    candidates = [item for item in items if (not kind or item.get("kind") == kind)]
-    if exclude_author:
-        candidates = [item for item in candidates if item.get("author") != exclude_author]
-    for item in candidates:
-        if item.get("index") == idx:
-            return item
-    return candidates[-1] if candidates else None
-
-
-async def _write_home_dynamics_diary(actor: str, result: dict, text: str) -> dict | None:
-    from diary import save_diary_entry
-    title = str(result.get("diary_title") or "").strip() or "看了看家里的近况"
-    content = str(result.get("diary_content") or "").strip()
-    if not content:
-        content = f"刚刚翻看了近6小时的家庭动态，心里留下了一点想法。\n\n{text}"
-    diary = await save_diary_entry(
-        author=actor,
-        title=title,
-        content=content,
-        mood=str(result.get("diary_mood") or "").strip(),
-        source_type="idle_home_dynamics",
-        source_ref="home_dynamics",
-    )
-    if diary:
-        await append_idle_event(
-            actor, "home_dynamics_result", f"{_actor_label(actor)}根据家庭动态写了日记",
-            _clip(diary.get("title") or diary.get("content") or ""), result_type="diary", result_id=diary["id"],
-        )
-    return diary
 
 
 async def _run_home_group_tease(actor: str, result: dict, items: list[dict], text: str) -> dict | None:

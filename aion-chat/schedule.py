@@ -42,7 +42,6 @@ from proactive_companionship import (
 )
 from safe_live_stream import consume_safe_live_stream
 from realtime_stream_transport import RealtimeTransportOutcome, consume_realtime_transport
-from autonomy_state import autonomy_prompt_text
 from peer_dm import PEER_DM_HINT
 from peer_dm_wake import WakePeerReply
 from wechat_bridge import (
@@ -53,6 +52,13 @@ from wechat_bridge import (
 
 log = logging.getLogger("schedule")
 BACKGROUND_CLI_META = {"antigravity_print_timeout": "90s"}
+
+
+async def autonomy_prompt_text(actor: str) -> str:
+    """Delegate lazily so importing this module does not initialize ``autonomy``."""
+    from autonomy.state import autonomy_prompt_text as _autonomy_prompt_text
+
+    return await _autonomy_prompt_text(actor)
 
 
 def proactive_monitor_card_title(actor_name: str, snapshot_attachment) -> str:

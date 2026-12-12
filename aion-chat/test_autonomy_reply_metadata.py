@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import aiosqlite
 
+import autonomy
 import autonomy_state
 from tts import _has_unclosed_tag, _strip_tags
 from sync_events import sanitize_sync_event
@@ -15,7 +16,7 @@ class AutonomyReplyMetadataTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         fd, self.path = tempfile.mkstemp(suffix=".db")
         os.close(fd)
-        self.db_patch = patch.object(autonomy_state, "DB_PATH", self.path)
+        self.db_patch = patch.object(autonomy.state, "DB_PATH", self.path)
         self.db_patch.start()
         async with aiosqlite.connect(self.path) as db:
             await autonomy_state.ensure_autonomy_tables(db)
