@@ -164,7 +164,7 @@ class HugPillowProcessingTests(unittest.IsolatedAsyncioTestCase):
 class HugPillowSystemContextTests(unittest.IsolatedAsyncioTestCase):
     async def test_private_system_notice_is_persisted_as_model_visible(self):
         from context_builder import _is_model_visible_timeline_message
-        from routes import chat
+        from routes.chat import legacy as chat
 
         with tempfile.TemporaryDirectory() as temp_dir:
             db_path = pathlib.Path(temp_dir) / "messages.db"

@@ -11,7 +11,7 @@ import aiosqlite
 from fastapi import HTTPException
 import capabilities
 from chat_web_cards import MAX_SVG, PROMPT, chat_stream, finish_reply
-from routes.chat import _consume_safe_chat_stream
+from routes.chat.legacy import _consume_safe_chat_stream
 from routes.chatroom import _consume_safe_chatroom_stream
 
 STAR = ('<svg viewBox="0 0 100 80"><title>落星</title><circle id="s" r="9"><animate attributeName="r" '
@@ -234,7 +234,7 @@ class WebCardPromptOrderTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_private_and_chatroom_context_place_web_cards_after_persona_inside_ability_block(self):
         import chatroom
-        from routes import chat as chat_routes
+        from routes.chat import legacy as chat_routes
 
         with ExitStack() as stack:
             self._ability_mocks(stack, web_cards_enabled=True)

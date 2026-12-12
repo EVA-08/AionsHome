@@ -115,7 +115,7 @@ class IntimacySkillTests(unittest.TestCase):
 
 class PrivateIntimacyInjectionTests(unittest.TestCase):
     def test_private_context_injects_nothing_when_play_prompt_is_empty(self):
-        from routes import chat as chat_routes
+        from routes.chat import legacy as chat_routes
 
         history = [{"role": "user", "content": "hello"}]
         with (
@@ -137,7 +137,7 @@ class PrivateIntimacyInjectionTests(unittest.TestCase):
         self.assertEqual(history, [{"role": "user", "content": "hello"}])
 
     def test_private_context_adds_active_play_prompt_as_a_message_pair(self):
-        from routes import chat as chat_routes
+        from routes.chat import legacy as chat_routes
 
         history = [{"role": "user", "content": "hello"}]
         with (

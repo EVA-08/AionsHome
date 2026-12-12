@@ -19,7 +19,7 @@ WORLD = {
 class SystemMessageRolesTest(unittest.IsolatedAsyncioTestCase):
     def test_private_and_followup_prefixes_use_system_without_fake_replies(self):
         # Execute the actual prefix blocks, without starting route side effects.
-        for filename in ('routes/chat.py', 'routes/chatroom.py'):
+        for filename in ('routes/chat/legacy.py', 'routes/chatroom.py'):
             tree = ast.parse((Path(__file__).parent / filename).read_text(encoding='utf-8'))
             blocks = [node for node in ast.walk(tree) if isinstance(node, ast.If)
                       and isinstance(node.test, (ast.Call, ast.BoolOp))

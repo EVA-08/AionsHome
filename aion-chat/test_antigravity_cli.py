@@ -302,7 +302,8 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
     async def test_chat_waits_for_agy_retry_in_both_stream_modes_only(self):
         import ai_providers
         from dataclasses import replace
-        from routes import chat, chatroom
+        from routes.chat import legacy as chat
+        from routes import chatroom
         import safe_live_stream
         from stream_safety import StreamActivity
 
@@ -480,7 +481,7 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
     async def test_acp_route_passes_gemini_voice_and_labels_it(self):
         import ai_providers
         import config
-        from routes.chat import _process_voice_attachments_in_history
+        from routes.chat.legacy import _process_voice_attachments_in_history
 
         before = dict(config.ANTIGRAVITY_MODELS)
         self.addCleanup(config.replace_antigravity_models, before)

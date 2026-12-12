@@ -244,7 +244,7 @@ def test_database_lounge_recovery_includes_temporary_status_messages():
 
 def test_private_chat_visit_creates_then_removes_status_after_report(tmp_path, monkeypatch):
     async def scenario():
-        from routes import chat as chat_routes
+        from routes.chat import legacy as chat_routes
         from routes import lounge_friends as lounge_routes
         import lounge_visit_reporting
 
@@ -353,7 +353,7 @@ def test_private_chat_visit_creates_then_removes_status_after_report(tmp_path, m
 
 def test_private_chat_visit_downgrades_status_when_report_cannot_be_saved(tmp_path, monkeypatch):
     async def scenario():
-        from routes import chat as chat_routes
+        from routes.chat import legacy as chat_routes
         from routes import lounge_friends as lounge_routes
         import lounge_visit_reporting
 

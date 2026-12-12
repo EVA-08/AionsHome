@@ -8,7 +8,7 @@ import aiosqlite
 
 sys.path.insert(0, os.path.dirname(__file__))
 
-from routes import chat
+from routes.chat import legacy as chat
 
 
 class PrivateActiveMemorySearchTest(unittest.TestCase):

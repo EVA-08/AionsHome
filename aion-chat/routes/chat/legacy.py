@@ -562,10 +562,6 @@ def _is_ai_error_text(text: str) -> bool:
     return False
 
 
-def _conversation_dict(row) -> dict:
-    data = dict(row)
-    data["model"] = resolve_model_key(data.get("model"))
-    return data
 
 
 def _decode_message_attachments(raw: Any) -> list:
@@ -1140,14 +1136,6 @@ async def _start_private_lounge_visit(
     return friend.id
 
 # ── Pydantic 模型 ─────────────────────────────────
-class ConvCreate(BaseModel):
-    title: str = "新对话"
-    model: str = Field(default_factory=default_model_key)
-
-class ConvUpdate(BaseModel):
-    title: Optional[str] = None
-    model: Optional[str] = None
-
 
 class IntimacyToggle(BaseModel):
     enabled: bool
@@ -1168,12 +1156,7 @@ class MsgCreate(BaseModel):
     theater_session_id: str = ""
     reading_ref: Optional[ReadingContextRef] = None
 
-class MsgUpdate(BaseModel):
-    content: str
 
-class MessageFeedbackUpdate(BaseModel):
-    rating: str
-    reason: str
 
 class MsgEditResend(BaseModel):
     content: str
@@ -1185,7 +1168,6 @@ class MsgEditResend(BaseModel):
     tts_voice: str = ""
     client_id: str = ""
 
-# ── 对话 CRUD ─────────────────────────────────────
 @router.get("/api/conversations/{conv_id}/intimacy")
 async def get_private_intimacy(conv_id: str):
     return get_intimacy_state("private", conv_id)
@@ -1209,50 +1191,6 @@ async def start_private_intimacy(conv_id: str):
         raise HTTPException(status_code=409, detail=str(exc))
 
 
-@router.get("/api/conversations")
-async def list_conversations():
-    async with get_db() as db:
-        db.row_factory = __import__('aiosqlite').Row
-        cur = await db.execute(
-            "SELECT c.*, (SELECT COUNT(*) FROM messages m WHERE m.conv_id = c.id AND m.role IN ('user','assistant')) AS message_count "
-            "FROM conversations c ORDER BY c.updated_at DESC"
-        )
-        rows = await cur.fetchall()
-        return [_conversation_dict(r) for r in rows]
-
-@router.post("/api/conversations")
-async def create_conversation(body: ConvCreate):
-    now = time.time()
-    conv_id = f"conv_{int(now*1000)}"
-    model = resolve_model_key(body.model)
-    async with get_db() as db:
-        await db.execute(
-            "INSERT INTO conversations (id, title, model, created_at, updated_at) VALUES (?,?,?,?,?)",
-            (conv_id, body.title, model, now, now)
-        )
-        await db.commit()
-    conv = {"id": conv_id, "title": body.title, "model": model, "created_at": now, "updated_at": now}
-    await manager.broadcast({"type": "conv_created", "data": conv})
-    await export_conversation(conv_id)
-    return conv
-
-@router.put("/api/conversations/{conv_id}")
-async def update_conversation(conv_id: str, body: ConvUpdate):
-    model = resolve_model_key(body.model) if body.model is not None else None
-    async with get_db() as db:
-        if body.title is not None:
-            await db.execute("UPDATE conversations SET title=?, updated_at=? WHERE id=?",
-                             (body.title, time.time(), conv_id))
-        if model is not None:
-            await db.execute("UPDATE conversations SET model=?, updated_at=? WHERE id=?",
-                             (model, time.time(), conv_id))
-        await db.commit()
-    payload = body.dict(exclude_none=True)
-    if model is not None:
-        payload["model"] = model
-    await manager.broadcast({"type": "conv_updated", "data": {"id": conv_id, **payload}})
-    await export_conversation(conv_id)
-    return {"ok": True}
 
 
 @router.get("/api/luckin/order/{order_id}")
@@ -1265,177 +1203,7 @@ async def get_luckin_order_detail(order_id: str):
         raise HTTPException(status_code=500, detail=str(exc))
 
 
-@router.delete("/api/conversations/{conv_id}")
-async def delete_conversation(conv_id: str):
-    from routes.files import delete_exported_file
-    async with get_db() as db:
-        await db.execute("PRAGMA foreign_keys = ON")
-        await db.execute("DELETE FROM conversations WHERE id=?", (conv_id,))
-        await db.commit()
-    await manager.broadcast({"type": "conv_deleted", "data": {"id": conv_id}})
-    delete_exported_file(conv_id)
-    return {"ok": True}
 
-# ── 消息 CRUD ─────────────────────────────────────
-@router.get("/api/conversations/{conv_id}/messages")
-async def list_messages(conv_id: str, limit: int = Query(50, ge=1, le=500), before: Optional[float] = Query(None)):
-    """获取消息，支持分页。limit=条数，before=时间戳(加载更早的消息)"""
-    async with get_db() as db:
-        db.row_factory = __import__('aiosqlite').Row
-        if before:
-            cur = await db.execute(
-                "SELECT * FROM messages WHERE conv_id=? AND created_at<? ORDER BY created_at DESC LIMIT ?",
-                (conv_id, before, limit)
-            )
-        else:
-            cur = await db.execute(
-                "SELECT * FROM messages WHERE conv_id=? ORDER BY created_at DESC LIMIT ?",
-                (conv_id, limit)
-            )
-        rows = await cur.fetchall()
-        rows = list(reversed(rows))  # 按时间正序返回
-        result = []
-        for r in rows:
-            d = dict(r)
-            d["attachments"] = json.loads(d.get("attachments") or "[]") if d.get("attachments") else []
-            d["starred"] = d.get("starred") or 0
-            result.append(d)
-        await attach_reactions_to_messages(db, "private", result)
-        return result
-
-@router.delete("/api/messages/{msg_id}")
-async def delete_message(msg_id: str):
-    conv_id = None
-    async with get_db() as db:
-        db.row_factory = __import__('aiosqlite').Row
-        cur = await db.execute("SELECT * FROM messages WHERE id=?", (msg_id,))
-        msg = await cur.fetchone()
-        if msg:
-            conv_id = msg["conv_id"]
-            await db.execute("DELETE FROM messages WHERE id=?", (msg_id,))
-            await clear_message_reactions_and_reads(db, "private", [msg_id])
-            await db.commit()
-            await manager.broadcast({"type": "msg_deleted", "data": {"id": msg_id, "conv_id": conv_id}})
-    if conv_id:
-        await export_conversation(conv_id)
-    return {"ok": True}
-
-@router.put("/api/messages/{msg_id}")
-async def update_message(msg_id: str, body: MsgUpdate):
-    require_non_empty_content(body.content)
-    async with get_db() as db:
-        db.row_factory = __import__('aiosqlite').Row
-        cur = await db.execute("SELECT * FROM messages WHERE id=?", (msg_id,))
-        msg = await cur.fetchone()
-        require_message(msg, detail="消息不存在")
-        require_actor(msg, field="role", allowed=("user", "assistant"), detail="只能编辑聊天消息")
-        await db.execute("UPDATE messages SET content=? WHERE id=?", (body.content, msg_id))
-        await db.commit()
-        d = _message_dict_from_row(msg)
-        d["content"] = body.content
-    await manager.broadcast({"type": "msg_updated", "data": d})
-    await export_conversation(d["conv_id"])
-    return {"ok": True, "message": d}
-
-# ── 星标消息 ─────────────────────────────────────
-@router.patch("/api/messages/{msg_id}/star")
-async def toggle_star_message(msg_id: str):
-    """切换消息星标状态"""
-    async with get_db() as db:
-        db.row_factory = __import__('aiosqlite').Row
-        cur = await db.execute("SELECT starred FROM messages WHERE id=?", (msg_id,))
-        row = await cur.fetchone()
-        if not row:
-            return {"error": "message not found"}
-        new_val = 0 if row["starred"] else 1
-        await db.execute("UPDATE messages SET starred=? WHERE id=?", (new_val, msg_id))
-        await db.commit()
-        cur2 = await db.execute("SELECT * FROM messages WHERE id=?", (msg_id,))
-        msg = await cur2.fetchone()
-        d = dict(msg)
-        try: d["attachments"] = json.loads(d.get("attachments") or "[]") if d.get("attachments") else []
-        except: d["attachments"] = []
-        await manager.broadcast({"type": "msg_updated", "data": d})
-    return {"ok": True, "starred": new_val}
-
-@router.patch("/api/messages/{msg_id}/feedback")
-async def update_message_feedback(msg_id: str, body: MessageFeedbackUpdate):
-    rating, reason = normalize_feedback(body.rating, body.reason)
-    now = time.time()
-    async with get_db() as db:
-        db.row_factory = __import__('aiosqlite').Row
-        cur = await db.execute("SELECT * FROM messages WHERE id=?", (msg_id,))
-        row = await cur.fetchone()
-        require_message(row, detail="message not found")
-        require_actor(row, field="role", allowed=("assistant",), detail="only assistant messages can be rated")
-        created_at = row["ai_feedback_created_at"] or now
-        await db.execute(
-            "UPDATE messages SET ai_feedback_rating=?, ai_feedback_reason=?, "
-            "ai_feedback_created_at=?, ai_feedback_updated_at=? WHERE id=?",
-            (rating, reason, created_at, now, msg_id),
-        )
-        await db.commit()
-        cur2 = await db.execute("SELECT * FROM messages WHERE id=?", (msg_id,))
-        msg = await cur2.fetchone()
-        d = dict(msg)
-        try:
-            d["attachments"] = json.loads(d.get("attachments") or "[]") if d.get("attachments") else []
-        except:
-            d["attachments"] = []
-        await manager.broadcast({"type": "msg_updated", "data": d})
-    return {"ok": True, "message": d}
-
-@router.get("/api/starred-messages")
-async def list_starred_messages():
-    """获取所有星标消息，按时间倒序，附带对话标题"""
-    async with get_db() as db:
-        db.row_factory = __import__('aiosqlite').Row
-        cur = await db.execute(
-            "SELECT m.*, c.title AS conv_title FROM messages m "
-            "LEFT JOIN conversations c ON m.conv_id = c.id "
-            "WHERE m.starred = 1 ORDER BY m.created_at DESC"
-        )
-        rows = await cur.fetchall()
-        result = []
-        for r in rows:
-            d = dict(r)
-            try: d["attachments"] = json.loads(d.get("attachments") or "[]") if d.get("attachments") else []
-            except: d["attachments"] = []
-            result.append(d)
-        await attach_reactions_to_messages(db, "private", result)
-        return result
-
-@router.get("/api/conversations/{conv_id}/messages-around/{msg_id}")
-async def messages_around(conv_id: str, msg_id: str, limit: int = Query(25, ge=1, le=100)):
-    """获取指定消息前后各 limit 条消息，用于跳转定位"""
-    async with get_db() as db:
-        db.row_factory = __import__('aiosqlite').Row
-        cur = await db.execute("SELECT created_at FROM messages WHERE id=?", (msg_id,))
-        target = await cur.fetchone()
-        if not target:
-            return []
-        ts = target["created_at"]
-        # 取目标消息之前（含自身）的 limit 条
-        cur_before = await db.execute(
-            "SELECT * FROM messages WHERE conv_id=? AND created_at<=? ORDER BY created_at DESC LIMIT ?",
-            (conv_id, ts, limit)
-        )
-        before = list(reversed(await cur_before.fetchall()))
-        # 取目标消息之后的 limit 条
-        cur_after = await db.execute(
-            "SELECT * FROM messages WHERE conv_id=? AND created_at>? ORDER BY created_at ASC LIMIT ?",
-            (conv_id, ts, limit)
-        )
-        after = await cur_after.fetchall()
-        rows = before + list(after)
-        result = []
-        for r in rows:
-            d = dict(r)
-            try: d["attachments"] = json.loads(d.get("attachments") or "[]") if d.get("attachments") else []
-            except: d["attachments"] = []
-            result.append(d)
-        await attach_reactions_to_messages(db, "private", result)
-        return result
 
 async def _save_cancelled_reply(scope):
     return await save_cancelled_replies(scope, _visible_ai_text)
@@ -4392,74 +4160,11 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
 
 
 
-class UserReactionRequest(BaseModel):
-    emoji: str = ""
 
 
-class UserReadStampRequest(BaseModel):
-    context_limit: int = 30
-    whisper_mode: bool = False
-    tts_enabled: bool = False
-    tts_voice: str = ""
-    client_id: str = ""
-
-
-@router.post("/api/messages/{msg_id}/user-reaction")
-async def set_private_user_reaction(msg_id: str, body: UserReactionRequest):
-    """用户给私聊 AI 消息贴/取消 emoji（静默记录，不唤醒回复）。"""
-    async with get_db() as db:
-        db.row_factory = __import__('aiosqlite').Row
-        cur = await db.execute("SELECT id, conv_id, role FROM messages WHERE id=?", (msg_id,))
-        row = await cur.fetchone()
-    require_message(row, detail="message not found")
-    require_actor(row, field="role", allowed=("assistant",), detail="only AI messages can receive user reactions")
-
-    raw_emoji = (body.emoji or "").strip()
-    if not raw_emoji:
-        state = await remove_message_reaction("private", msg_id, "user")
-    else:
-        clean_emoji = extract_single_emoji(raw_emoji)
-        if not clean_emoji:
-            raise HTTPException(status_code=400, detail="invalid emoji")
-        state = await upsert_message_reaction("private", msg_id, "user", clean_emoji)
-    await broadcast_reaction_update("private", row["conv_id"], msg_id, state)
-    return {"ok": True, "msg_id": msg_id, **state}
-
-
-@router.delete("/api/messages/{msg_id}/user-read-stamp")
-async def clear_private_user_read_stamp(msg_id: str):
-    """用户取消私聊 AI 消息上的「已阅」章（不触发回复）。"""
-    async with get_db() as db:
-        db.row_factory = __import__('aiosqlite').Row
-        cur = await db.execute("SELECT id, conv_id, role FROM messages WHERE id=?", (msg_id,))
-        row = await cur.fetchone()
-    require_message(row, detail="message not found")
-    require_actor(row, field="role", allowed=("assistant",), detail="only AI messages can be stamped")
-
-    state = await remove_message_read("private", msg_id, "user")
-    await broadcast_reaction_update("private", row["conv_id"], msg_id, state)
-    return {"ok": True, "stamped": False, "msg_id": msg_id, **state}
-
-
-@router.post("/api/messages/{msg_id}/user-read-stamp")
-@cancellable("private", _save_cancelled_reply)
-async def stamp_private_message_read(msg_id: str, body: UserReadStampRequest):
-    """用户给私聊 AI 消息盖「已阅」章并通知 Aion 响应一次。"""
-    if body.client_id:
-        manager.set_last_sender(body.client_id)
-
-    async with get_db() as db:
-        db.row_factory = __import__('aiosqlite').Row
-        cur = await db.execute("SELECT * FROM messages WHERE id=?", (msg_id,))
-        target = await cur.fetchone()
-        require_message(target, detail="message not found")
-        require_actor(target, field="role", allowed=("assistant",), detail="only AI messages can be stamped")
-        conv_id = target["conv_id"]
-        cur_c = await db.execute("SELECT model FROM conversations WHERE id=?", (conv_id,))
-        conv = await cur_c.fetchone()
-
-    state = await record_message_read("private", msg_id, "user", silent_skip=True)
-    await broadcast_reaction_update("private", conv_id, msg_id, state)
+async def stream_read_stamp_reply(*, target, conv_model, body, state) -> StreamingResponse:
+    """Stream the AI acknowledgement for a user read stamp (moved from the endpoint)."""
+    conv_id = target["conv_id"]
     await record_aion_private_active()
     cam.reset_patrol_timer()
 
@@ -4470,7 +4175,7 @@ async def stamp_private_message_read(msg_id: str, body: UserReadStampRequest):
             break
 
     model_key, aion_from_pool = _resolve_private_chat_model(
-        conv["model"] if conv else default_model_key(),
+        conv_model or default_model_key(),
         allow_random=True,
     )
     merged = await fetch_merged_timeline("aion", body.context_limit, conv_id=conv_id)
@@ -4683,3 +4388,4 @@ async def stamp_private_message_read(msg_id: str, body: UserReadStampRequest):
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
