@@ -87,6 +87,13 @@ def _stop_finance() -> None:
     fund_scheduler.stop()
 
 
+# ── reading (#101) ───────────────────────────────────────────────────────────
+def _register_reading(app: Any) -> None:
+    from routes import book as book_routes
+
+    app.include_router(book_routes.router)
+
+
 # ── camera (#103) ───────────────────────────────────────────────────────────
 # cv2 / numpy are probed through dependency_groups; the routes and the monitor
 # loop are only imported after the group is known to be installed.
@@ -145,6 +152,10 @@ GROUP_ASSEMBLIES: dict[str, GroupAssembly] = {
         register=_register_finance,
         start=_start_finance,
         stop=_stop_finance,
+    ),
+    "reading": GroupAssembly(
+        group_id="reading",
+        register=_register_reading,
     ),
     "camera": GroupAssembly(
         group_id="camera",

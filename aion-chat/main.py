@@ -66,7 +66,6 @@ from routes import heart_whispers as heart_whispers_routes
 from routes import moments as moments_routes
 from routes import diary as diary_routes
 from routes import activity as activity_routes
-from routes import book as book_routes
 from routes import theater as theater_routes
 from routes import date_theater as date_theater_routes
 from routes import ghost_forest as ghost_forest_routes
@@ -370,7 +369,6 @@ app.include_router(heart_whispers_routes.router)
 app.include_router(moments_routes.router)
 app.include_router(diary_routes.router)
 app.include_router(activity_routes.router)
-app.include_router(book_routes.router)
 app.include_router(theater_routes.router)
 app.include_router(date_theater_routes.router)
 app.include_router(ghost_forest_routes.router)
@@ -596,13 +594,14 @@ async def activity_logs_page():
 async def family_dynamics_page():
     return FileResponse(BASE_DIR / "static" / "family-dynamics.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/reading")
-async def reading_page():
-    return FileResponse(BASE_DIR / "static" / "reading.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
-
 @app.get("/theater")
 async def theater_page():
     return FileResponse(BASE_DIR / "static" / "theater.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
+
+if assembled_groups.is_ready("reading"):
+    @app.get("/reading")
+    async def reading_page():
+        return FileResponse(BASE_DIR / "static" / "reading.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
 @app.get("/date-theater")
 async def date_theater_page():

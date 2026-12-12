@@ -1,17 +1,18 @@
 """
 EPUB 解析模块 — 书籍导入、章节拆分、段落标注、图片提取
+
+``ebooklib`` / ``bs4`` are imported at the call site (``parse_epub``) so the
+core application and the reading-context loader import without the optional
+``reading`` dependency group (#101).
 """
+
+from __future__ import annotations
 
 import hashlib, json, os, re, shutil, uuid
 from pathlib import Path
 from typing import Any, List, Optional, Tuple
 
-import ebooklib
-from ebooklib import epub
-from bs4 import BeautifulSoup, NavigableString, Tag, XMLParsedAsHTMLWarning
 from pydantic import BaseModel
-import warnings
-warnings.filterwarnings("ignore", category=XMLParsedAsHTMLWarning)
 
 from config import DATA_DIR
 
@@ -74,6 +75,14 @@ def parse_epub(epub_path: str) -> ParsedBook:
     - HTML 中图片路径重写为 /api/books/{book_id}/images/{filename}
     - 纯文本版本完全剥离图片
     """
+    import warnings
+
+    import ebooklib
+    from bs4 import BeautifulSoup, XMLParsedAsHTMLWarning
+    from ebooklib import epub
+
+    warnings.filterwarnings("ignore", category=XMLParsedAsHTMLWarning)
+
     book_obj = epub.read_epub(epub_path, options={"ignore_ncx": True})
     result = ParsedBook()
     book_id = result.book_id
@@ -503,6 +512,15 @@ def format_reading_selection_context(
     return "\n\n".join(sections)
 
 
+def _reading_group_missing() -> tuple[str, ...]:
+    """Probe the shared dependency table without importing any optional package."""
+    import dependency_groups
+
+    return dependency_groups.missing_modules(
+        dependency_groups.GROUPS_BY_ID["reading"]
+    )
+
+
 async def load_reading_selection_context(
     ref: Any,
     *,
@@ -510,6 +528,10 @@ async def load_reading_selection_context(
     db_factory=None,
 ) -> str:
     if ref is None:
+        return ""
+    # Chat and chatroom reading context is optional: skip injection entirely
+    # when the reading group is not installed instead of failing the turn.
+    if _reading_group_missing():
         return ""
     if hasattr(ref, "model_dump"):
         ref_data = ref.model_dump()
