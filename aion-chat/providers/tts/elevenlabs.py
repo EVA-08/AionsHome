@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from typing import Any, Callable, Mapping
 
-from ..errors import CancelledError, ConfigError, UpstreamError
+from ..errors import CancelledError, ConfigError, ProviderError, UpstreamError
 from ..http import HttpJsonClient
 from ._config import nested
 from .contracts import TtsAudio, TtsRequest
@@ -111,3 +112,78 @@ class ElevenLabsTtsProvider:
                 retryable=False,
             )
         return TtsAudio(data=content, format=request.format or "mp3", provider=self.provider_id)
+
+    async def list_voices(self) -> list[dict[str, Any]]:
+        """Return the provider catalog, preserving the legacy paginated shape.
+
+        This is the only place the voice-list HTTP call happens.  Callers map
+        the provider errors back to their legacy visible text.
+        """
+        secret = self._get_secret("elevenlabs_tts_key") or ""
+        if not secret:
+            raise ConfigError(
+                "请先在设置中配置 ElevenLabs Key",
+                provider=self.provider_id,
+                capability="tts",
+                model=self.default_model,
+            )
+        voices: dict[str, dict[str, Any]] = {}
+        tokens: set[str] = set()
+        params: dict[str, Any] = {"page_size": 100, "include_total_count": "false"}
+        async with asyncio.timeout(35):
+            while True:
+                try:
+                    response = await self._http.request(
+                        "GET",
+                        f"{self._base_url}/v2/voices",
+                        headers={"xi-api-key": secret},
+                        params=params,
+                        timeout=35,
+                        provider=self.provider_id,
+                        capability="tts",
+                        model=self.default_model,
+                        secret=secret,
+                        retryable=False,
+                    )
+                except ProviderError as exc:
+                    if exc.status_code:
+                        raise UpstreamError(
+                            f"ElevenLabs 音色列表 HTTP {exc.status_code}",
+                            provider=self.provider_id,
+                            capability="tts",
+                            model=self.default_model,
+                            status_code=exc.status_code,
+                            detail=exc.detail,
+                        ) from None
+                    raise
+                try:
+                    payload = response.json()
+                except (ValueError, AttributeError):
+                    raise UpstreamError(
+                        "ElevenLabs 音色列表暂时不可用，请检查网络和 Key 权限",
+                        provider=self.provider_id,
+                        capability="tts",
+                        model=self.default_model,
+                        code="bad_response",
+                    ) from None
+                for voice in payload.get("voices", []) if isinstance(payload, dict) else []:
+                    voice_id = voice.get("voice_id")
+                    if voice_id:
+                        voices[voice_id] = {
+                            "uri": f"elevenlabs:{voice_id}",
+                            "customName": voice.get("name") or voice_id,
+                            "provider": "elevenlabs",
+                        }
+                if not isinstance(payload, dict) or not payload.get("has_more"):
+                    return list(voices.values())
+                token = payload.get("next_page_token")
+                if not token or token in tokens:
+                    raise UpstreamError(
+                        "ElevenLabs 音色分页不完整，请重新加载",
+                        provider=self.provider_id,
+                        capability="tts",
+                        model=self.default_model,
+                        code="pagination_incomplete",
+                    )
+                tokens.add(token)
+                params["next_page_token"] = token

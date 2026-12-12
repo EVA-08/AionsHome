@@ -363,6 +363,28 @@ class ImageProviderContractTests(unittest.IsolatedAsyncioTestCase):
             },
         )
 
+    async def test_official_openai_stream_falls_back_to_a_json_body(self):
+        calls = []
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            calls.append(request)
+            return httpx.Response(
+                200,
+                headers={"content-type": "application/json"},
+                json={"data": [{"b64_json": base64.b64encode(sample_image()).decode()}]},
+            )
+
+        result = await _registry(handler).image("openai_api").generate(
+            ImageRequest(
+                prompt="draw moon",
+                model="gpt-image-2.6-flare",
+                base_url="https://api.openai.com/v1",
+                api_key="openai-secret",
+            )
+        )
+        self.assertEqual(result.data, sample_image())
+        self.assertEqual(len(calls), 1)
+
     async def test_auth_rate_limit_timeout_and_upstream_are_normalized(self):
         cases = [
             (401, AuthError, "auth", False),

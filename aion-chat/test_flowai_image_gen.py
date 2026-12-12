@@ -10,6 +10,7 @@ import config
 import flowai_image_gen as flowai
 import chatroom_image_retry as retry
 import image_gen
+from providers.image import flowai_session
 from routes import settings
 
 
@@ -105,8 +106,8 @@ class FlowImageTests(unittest.IsolatedAsyncioTestCase):
 
         submitted = {'generation_id': 'ticket'}
         done = {'status': 'completed', 'urls': ['https://www.flowwall.ai/test.jpg']}
-        with patch.object(flowai, '_flow_session', session), \
-                patch.object(flowai, '_download_image', new_callable=AsyncMock), \
+        with patch.object(flowai_session, '_flow_session', session), \
+                patch.object(flowai_session, '_download_image', new_callable=AsyncMock), \
                 patch.object(flowai, 'save_generated_image', new_callable=AsyncMock):
             call.side_effect = [submitted, done]
             await flowai.generate_flowai_image('画树', False, '', model='seedream_5_5')

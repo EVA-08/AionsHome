@@ -69,9 +69,14 @@ def _legacy():
 
 
 def _default_integration_enabled(name: str) -> bool:
-    from config import integration_enabled
+    """Safe default for direct adapter construction.
 
-    return integration_enabled(name)
+    Production composition always injects the integration probe (the registry
+    reads its config snapshot; business shims pass ``config.integration_enabled``).
+    ``providers`` must never import ``config``, so an uninjected adapter cannot
+    know the switch and does not silently enable the integration.
+    """
+    return False
 
 
 def _default_script_provider() -> str | None:

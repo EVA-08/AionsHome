@@ -77,6 +77,7 @@ __all__ = [
     "RegistryStatus",
     "SentinelRoute",
     "build_registry",
+    "stream_fallback",
 ]
 
 
@@ -141,6 +142,40 @@ def _fallback_error(error: ProviderError, attempted: list[str]) -> ProviderError
 
 def _chat_chunk_visible(chunk: Any) -> bool:
     return isinstance(chunk, TextChunk) and bool(chunk.text)
+
+
+async def stream_fallback(
+    chain: tuple[str, ...],
+    factory: Callable[[str], AsyncIterator[Any]],
+    *,
+    is_visible: Callable[[Any], bool] | None = None,
+    label: Callable[[str], str] | None = None,
+) -> AsyncIterator[Any]:
+    """One implementation of the explicit-fallback streaming rule.
+
+    Cancellation and bad requests are never replayed; other provider failures
+    advance through the configured order, but only until the first visible
+    item.  The final failure names every attempted provider without exposing
+    secrets.  Business entry points pass the chain from
+    :meth:`ProviderRegistry.fallback_chain`; the registry method delegates
+    here so chat and non-chat callers share exactly one rule.
+    """
+    visible_emitted = False
+    attempted: list[str] = []
+    for index, name in enumerate(chain):
+        attempted.append(label(name) if label is not None else name)
+        try:
+            async for item in factory(name):
+                if is_visible is not None and is_visible(item):
+                    visible_emitted = True
+                yield item
+            return
+        except (ProviderCancelledError, BadRequestError):
+            raise
+        except ProviderError as error:
+            if visible_emitted or index == len(chain) - 1:
+                raise _fallback_error(error, attempted) from None
+            continue
 
 
 class BoundChatProvider:
@@ -513,6 +548,17 @@ class BoundTtsProvider:
     def default_model(self) -> str:
         return str(getattr(self._adapter, "default_model", "") or "")
 
+    async def list_voices(self) -> list[dict]:
+        """Delegate the provider catalog call; the adapter owns the transport."""
+        method = getattr(self._adapter, "list_voices", None)
+        if method is None:
+            raise ConfigError(
+                f"Provider 不支持音色列表: {self.provider_id}",
+                provider=self.provider_id,
+                capability=self.capability,
+            )
+        return await method()
+
     async def synthesize(self, request: TtsRequest):
         if request.voice != self._voice:
             request = replace(request, voice=self._voice)
@@ -671,6 +717,7 @@ class ProviderRegistry:
         generation: str = "0",
         usage_sink: UsageSink | None = None,
         embedding_adapter: EmbeddingProvider | None = None,
+        embedding_adapters: Mapping[str, EmbeddingProvider] | None = None,
         search_adapter: SearchProvider | None = None,
         sentinel_adapters: Mapping[str, ChatProvider] | None = None,
     ) -> None:
@@ -686,6 +733,11 @@ class ProviderRegistry:
         self._probes = dict(probes or {})
         self._usage_sink = usage_sink or NullUsageSink()
         self._embedding_adapter = embedding_adapter
+        self._embedding_adapters = dict(embedding_adapters or {})
+        if embedding_adapter is not None:
+            self._embedding_adapters.setdefault(
+                getattr(embedding_adapter, "provider_id", ""), embedding_adapter
+            )
         self._search_adapter = search_adapter
 
     def _bind(
@@ -1247,6 +1299,8 @@ class ProviderRegistry:
         return configured
 
     def fallbacks_for(self, capability: str) -> tuple[str, ...]:
+        # ``search`` has a single Tavily adapter, so an explicit fallback list
+        # for it is intentionally a no-op; callers still use the same chain.
         value = self._section("models").get("fallbacks")
         if not isinstance(value, Mapping):
             return ()
@@ -1307,24 +1361,16 @@ class ProviderRegistry:
         is_visible: Callable[[Any], bool] | None = None,
         label: Callable[[str], str] | None = None,
     ) -> AsyncIterator[Any]:
-        """Stream one provider attempt, stopping fallback after visible output."""
+        """Stream one provider attempt, stopping fallback after visible output.
+
+        Delegates to :func:`stream_fallback`; this is the single rule shared by
+        ``stream_ai`` and every registry-level streaming caller.
+        """
         chain = self.fallback_chain(capability, primary=primary)
-        visible_emitted = False
-        attempted: list[str] = []
-        for index, name in enumerate(chain):
-            attempted.append(label(name) if label is not None else name)
-            try:
-                async for item in factory(name):
-                    if is_visible is not None and is_visible(item):
-                        visible_emitted = True
-                    yield item
-                return
-            except (ProviderCancelledError, BadRequestError):
-                raise
-            except ProviderError as error:
-                if visible_emitted or index == len(chain) - 1:
-                    raise _fallback_error(error, attempted) from None
-                continue
+        async for item in stream_fallback(
+            chain, factory, is_visible=is_visible, label=label
+        ):
+            yield item
 
     async def stream_chat_with_fallback(
         self,
@@ -1385,14 +1431,24 @@ class ProviderRegistry:
             )
         return adapter.capabilities
 
-    def embedding(self) -> BoundEmbeddingProvider:
-        if self._embedding_adapter is None:
+    def embedding(self, provider_id: str | None = None) -> BoundEmbeddingProvider:
+        """Resolve the active embedding adapter (or one explicit attempt).
+
+        The no-argument form keeps the pre-fallback behavior: the adapter built
+        from the effective embedding config.  Explicit fallback attempts name a
+        provider id so each one records its own usage entry.
+        """
+        if provider_id:
+            adapter = self._embedding_adapters.get(provider_id)
+        else:
+            adapter = self._embedding_adapter
+        if adapter is None:
             raise ConfigError(
                 "Embedding Provider 未就绪",
-                provider="",
+                provider=str(provider_id or ""),
                 capability="embedding",
             )
-        return BoundEmbeddingProvider(self._embedding_adapter, sink=self._usage_sink)
+        return BoundEmbeddingProvider(adapter, sink=self._usage_sink)
 
     def search(self) -> BoundSearchProvider:
         adapter = self._search_adapter
@@ -1563,20 +1619,38 @@ def _http_client(
     )
 
 
-def _embedding_secret(
-    config: Mapping[str, Any], get_secret: Callable[[str], str]
-) -> str:
-    """Resolve the effective embedding key, preferring an explicit config value.
+def _build_embedding_adapters(
+    config: Mapping[str, Any],
+    get_secret: Callable[[str], str],
+    http: HttpJsonClient,
+) -> dict[str, EmbeddingProvider]:
+    """Build both embedding adapters so explicit fallback can name either.
 
-    Runtime composition passes the key resolved by ``config.get_embedding_config``.
-    The secret-getter fallbacks let contract tests and future callers omit it.
+    The active adapter keeps the legacy key resolution.  The inactive adapter
+    is only reachable through ``models.fallbacks.embedding``; it resolves its
+    own provider secret, falling back to the effective key when the runtime
+    supplied a single resolved key (contract tests and legacy callers).
     """
+    model = str(config.get("model") or "").strip()
     explicit = str(config.get("api_key") or "").strip()
-    if explicit:
-        return explicit
-    if bool(config.get("use_openai")):
-        return str(get_secret("embedding_api_key") or "").strip()
-    return str(get_secret("gemini_free_key") or get_secret("gemini_key") or "").strip()
+    use_openai = bool(config.get("use_openai"))
+    gemini_key = (
+        str(get_secret("gemini_free_key") or get_secret("gemini_key") or "").strip()
+        or ("" if use_openai else explicit)
+    )
+    custom_key = (
+        str(get_secret("embedding_api_key") or "").strip()
+        or (explicit if use_openai else "")
+    )
+    return {
+        "gemini": GeminiEmbeddingProvider(gemini_key, model=model, http=http),
+        "custom_openai": OpenAIEmbeddingProvider(
+            custom_key,
+            base_url=str(config.get("base_url") or "").strip(),
+            model=model,
+            http=http,
+        ),
+    }
 
 
 def _build_embedding_adapter(
@@ -1584,18 +1658,8 @@ def _build_embedding_adapter(
     get_secret: Callable[[str], str],
     http: HttpJsonClient,
 ) -> EmbeddingProvider:
-    key = _embedding_secret(config, get_secret)
-    model = str(config.get("model") or "").strip()
-    if bool(config.get("use_openai")):
-        return OpenAIEmbeddingProvider(
-            key,
-            base_url=str(config.get("base_url") or "").strip(),
-            model=model,
-            http=http,
-        )
-    # Legacy Gemini embeddings ignored ``base_url``; only the custom
-    # OpenAI-compatible branch is URL-configurable.
-    return GeminiEmbeddingProvider(key, model=model, http=http)
+    adapters = _build_embedding_adapters(config, get_secret, http)
+    return adapters["custom_openai" if bool(config.get("use_openai")) else "gemini"]
 
 
 def build_registry(
@@ -1711,8 +1775,15 @@ def build_registry(
             _cli_transport(options, "flowai_image"), **flowai_image_options
         ),
     }
+    embedding_adapters = (
+        _build_embedding_adapters(embedding, get_secret, embedding_http)
+        if embedding is not None
+        else {}
+    )
     embedding_adapter = (
-        _build_embedding_adapter(embedding, get_secret, embedding_http)
+        embedding_adapters[
+            "custom_openai" if bool(embedding.get("use_openai")) else "gemini"
+        ]
         if embedding is not None
         else None
     )
@@ -1758,6 +1829,7 @@ def build_registry(
         generation=str(generation),
         usage_sink=usage_sink,
         embedding_adapter=embedding_adapter,
+        embedding_adapters=embedding_adapters,
         search_adapter=search_adapter,
         sentinel_adapters=sentinel_adapters,
     )

@@ -235,8 +235,43 @@ def test_providers_import_is_side_effect_free():
     assert result.returncode == 0, result.stderr
 
 
+def test_runtime_catalog_entries_override_the_builtin_gemini_mirror():
+    from providers.catalog import ModelCatalog
+
+    catalog = ModelCatalog(
+        {"官neon": {"provider": "custom_openai", "model": "operator-model"}}
+    )
+    assert catalog.get("官neon").provider == "custom_openai"
+    assert catalog.get("官neon").model == "operator-model"
+
+
+def test_image_adapters_do_not_import_config_at_import_time():
+    """The injected integration gate replaced the adapters' ``config`` import."""
+    import subprocess
+    import sys
+
+    code = (
+        "import sys;"
+        f"sys.path.insert(0, r'{ROOT}');"
+        "import providers;"
+        "import providers.image.codex;"
+        "import providers.image.flowai;"
+        "assert 'config' not in sys.modules, 'image adapters imported config';"
+        "print('ok')"
+    )
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ok"
+
+
 def test_external_call_primitives_are_confined_to_providers():
-    """Business modules keep names/URL parsing, but no direct external calls."""
+    """Business modules keep names/URL parsing, but no direct external calls.
+
+    URL validation-only usages (``httpx.URL`` / ``httpx.InvalidURL``) are
+    acceptable: they never open a connection.
+    """
     forbidden_calls = (
         "httpx.AsyncClient(",
         "create_subprocess_exec(",
@@ -250,6 +285,12 @@ def test_external_call_primitives_are_confined_to_providers():
         "asr.py": _source("asr.py"),
         "image_gen.py": _source("image_gen.py"),
         "web_search.py": _source("web_search.py"),
+        # The Flow AI and ElevenLabs business modules are now thin shims too.
+        "flowai_image_gen.py": _source("flowai_image_gen.py"),
+        "elevenlabs_tts.py": _source("elevenlabs_tts.py"),
+        # The settings route performs no capability HTTP call (voice catalogs
+        # go through the TTS adapters); it keeps URL validation only.
+        "routes/settings.py": _source("routes/settings.py"),
     }
     for name, source in business.items():
         for marker in forbidden_calls:

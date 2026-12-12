@@ -8,7 +8,16 @@ from datetime import datetime, timedelta
 
 import aiosqlite, httpx
 
-from config import get_embedding_config, load_worldbook, load_digest_anchor, save_digest_anchor, default_model_key
+from config import (
+    configured_fallbacks,
+    default_model_key,
+    get_embedding_config,
+    get_key,
+    get_secret,
+    load_digest_anchor,
+    load_worldbook,
+    save_digest_anchor,
+)
 from providers import EmbeddingRequest, build_registry
 from database import get_db
 from model_json import extract_json_object
@@ -225,14 +234,44 @@ def _get_embedding_client() -> httpx.AsyncClient:
     return _embedding_client
 
 
+def _embedding_fallbacks() -> tuple[str, ...]:
+    return tuple(configured_fallbacks("embedding"))
+
+
+def _embedding_secrets(ecfg: dict) -> dict[str, str]:
+    """Resolve both providers' keys so explicit fallback can route either one.
+
+    The effective config carries the active adapter's resolved key; the other
+    adapter still resolves its own secret from the store.
+    """
+    explicit = str(ecfg.get("api_key") or "")
+    use_openai = bool(ecfg.get("use_openai"))
+    gemini_key = str(get_key("gemini_free") or "").strip() or (
+        "" if use_openai else explicit
+    )
+    custom_key = str(get_secret("embedding_api_key") or "").strip() or (
+        explicit if use_openai else ""
+    )
+    return {
+        "embedding_api_key": custom_key,
+        "gemini_free_key": gemini_key,
+        "gemini_key": str(get_secret("gemini_key") or "").strip(),
+    }
+
+
 def _embedding_generation(ecfg: dict) -> str:
     """Fingerprint the effective embedding config (including credentials).
 
-    A changed base URL/key/model must select a fresh adapter on the next call
-    so no stale Authorization header can survive a settings save.
+    A changed base URL/key/model/fallback order must select a fresh adapter on
+    the next call so no stale Authorization header can survive a settings save.
     """
+    payload = {
+        "config": ecfg,
+        "secrets": _embedding_secrets(ecfg),
+        "fallbacks": _embedding_fallbacks(),
+    }
     return hashlib.sha256(
-        json.dumps(ecfg, sort_keys=True, default=str).encode("utf-8")
+        json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
     ).hexdigest()
 
 
@@ -240,22 +279,22 @@ def _embedding_runtime(ecfg: dict):
     """Build/cache the embedding registry for the current config generation.
 
     The shared HTTP client is owned here (one per event loop); only the
-    adapter is rotated when the generation changes.
+    adapters are rotated when the generation changes.
     """
     global _EMBEDDING_REGISTRY, _EMBEDDING_REGISTRY_GENERATION
     generation = _embedding_generation(ecfg)
     if _EMBEDDING_REGISTRY is None or _EMBEDDING_REGISTRY_GENERATION != generation:
+        secrets = _embedding_secrets(ecfg)
         _EMBEDDING_REGISTRY = build_registry(
             {
                 "embedding": {
                     key: value for key, value in ecfg.items() if key != "api_key"
-                }
+                },
+                "models": {
+                    "fallbacks": {"embedding": list(_embedding_fallbacks())}
+                },
             },
-            lambda name: (
-                ecfg.get("api_key", "")
-                if name in ("embedding_api_key", "gemini_key", "gemini_free_key")
-                else ""
-            ),
+            lambda name: secrets.get(name, ""),
             embedding=dict(ecfg),
             embedding_client=_get_embedding_client(),
             generation=generation,
@@ -284,14 +323,24 @@ async def get_embedding(text: str, *, timeout: float | None = None) -> list[floa
     ecfg = get_embedding_config()
     if not ecfg["api_key"]:
         return None
+    registry = _embedding_runtime(ecfg)
+    primary = "custom_openai" if bool(ecfg.get("use_openai")) else "gemini"
+    chain = registry.fallback_chain("embedding", primary=primary)
+    request = EmbeddingRequest(
+        texts=(text,),
+        model=ecfg.get("model", ""),
+        timeout=timeout,
+    )
     try:
-        result = await _embedding_runtime(ecfg).embedding().embed(
-            EmbeddingRequest(
-                texts=(text,),
-                model=ecfg.get("model", ""),
-                timeout=timeout,
+        if len(chain) <= 1:
+            # No explicit fallback: keep the pre-fallback call path exactly.
+            result = await registry.embedding().embed(request)
+        else:
+            result = await registry.call_with_fallback(
+                "embedding",
+                lambda name: registry.embedding(name).embed(request),
+                primary=primary,
             )
-        )
     except Exception:
         return None
     if not result.vectors:

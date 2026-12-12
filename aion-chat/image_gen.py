@@ -14,6 +14,7 @@ from config import SETTINGS, get_key, get_secret, PUBLIC_DIR
 from album import save_generated_image
 from system_logs import logged_ai_call
 from providers import (
+    CancelledError as ProviderCancelledError,
     ConfigError as ProviderConfigError,
     ImageReference,
     ImageRequest,
@@ -331,7 +332,8 @@ def _raise_legacy_image_error(exc: ProviderError, message: str) -> None:
 
 async def _generate_openai_image(prompt: str, is_selfie: bool, source_identity: str,
                                  base_url: str, api_key: str, model: str, references=None,
-                                 *, output_format: str | None = None, raise_errors=False) -> str | None:
+                                 *, output_format: str | None = None, raise_errors=False,
+                                 propagate_provider_error=False) -> str | None:
     """Business wrapper: resolve references, delegate to the Registry, save album."""
     stream = will_stream_official(
         base_url=base_url, model=model, output_format=output_format
@@ -356,6 +358,8 @@ async def _generate_openai_image(prompt: str, is_selfie: bool, source_identity: 
             kind="selfie" if is_selfie else "draw", reference_bytes=reference_bytes,
         )
     except ProviderError as exc:
+        if propagate_provider_error:
+            raise
         message = _image_error_message(exc, provider='openai_api', stream=stream)
         if exc.code in ('no_image', 'empty_image'):
             print(f"[image_gen] {message}")
@@ -374,7 +378,8 @@ async def _generate_openai_image(prompt: str, is_selfie: bool, source_identity: 
 
 async def _generate_gemini_image(prompt: str, is_selfie: bool, source_identity: str, *,
                                  references=None, output_format: str | None = None,
-                                 raise_errors=False) -> str | None:
+                                 raise_errors=False,
+                                 propagate_provider_error=False) -> str | None:
     """Gemini route through the Registry; album/naming stay here."""
     try:
         prepared, reference_bytes = _prepare_image_references(
@@ -393,6 +398,8 @@ async def _generate_gemini_image(prompt: str, is_selfie: bool, source_identity: 
             kind="selfie" if is_selfie else "draw", reference_bytes=reference_bytes,
         )
     except ProviderError as exc:
+        if propagate_provider_error:
+            raise
         message = _image_error_message(exc, provider='gemini')
         if exc.code in ('no_image', 'empty_image'):
             print(f"[image_gen] {message}")
@@ -425,7 +432,8 @@ def _legacy_codex_error(exc):
     return exc
 
 
-async def _generate_codex_image(prompt, is_selfie, source_identity, *, references=None, raise_errors=False):
+async def _generate_codex_image(prompt, is_selfie, source_identity, *, references=None, raise_errors=False,
+                                propagate_provider_error=False):
     started = time.monotonic()
     try:
         prepared, reference_bytes = _prepare_cli_image_references(
@@ -445,6 +453,8 @@ async def _generate_codex_image(prompt, is_selfie, source_identity, *, reference
             reference_bytes=reference_bytes,
         )
     except Exception as exc:
+        if propagate_provider_error and isinstance(exc, ProviderError):
+            raise
         print(f"[image_gen] Codex 生图失败（{type(exc).__name__}，{time.monotonic()-started:.1f}s），未切换至其他接口")
         if raise_errors:
             raise _legacy_codex_error(exc) from None
@@ -462,7 +472,7 @@ def _legacy_flowai_error(exc):
 
 async def _generate_flowai_image(prompt, is_selfie, source_identity, *, references=None,
                                  model=None, flow_job_id=None, on_flow_job=None,
-                                 raise_errors=False):
+                                 raise_errors=False, propagate_provider_error=False):
     try:
         if not flow_job_id:
             from config import validate_flowai_model
@@ -484,10 +494,128 @@ async def _generate_flowai_image(prompt, is_selfie, source_identity, *, referenc
             reference_bytes=reference_bytes,
         )
     except Exception as exc:
+        if propagate_provider_error and isinstance(exc, ProviderError):
+            raise
         print(f"[image_gen] Flow AI 生图失败（{type(exc).__name__}）")
         if raise_errors:
             raise _legacy_flowai_error(exc) from None
         return None
+
+
+async def _generate_with_provider(provider, prompt, is_selfie, source_identity, *,
+                                  references=None, raise_errors=False, flow_job_id=None,
+                                  on_flow_job=None, flow_model=None,
+                                  output_format=None, openai_preset_id=None,
+                                  propagate_provider_error=False):
+    """One image attempt for one provider id (used by explicit fallback)."""
+    if provider == 'flowai':
+        return await _generate_flowai_image(
+            prompt, is_selfie, source_identity,
+            references=references,
+            model=flow_model or SETTINGS.get('flowai_image_model', FLOWAI_PRESET_MODELS[0][0]),
+            flow_job_id=flow_job_id, on_flow_job=on_flow_job,
+            raise_errors=raise_errors,
+            propagate_provider_error=propagate_provider_error,
+        )
+    if provider == 'codex':
+        options = {'references': references}
+        if raise_errors:
+            options['raise_errors'] = True
+        if propagate_provider_error:
+            options['propagate_provider_error'] = True
+        return await _generate_codex_image(
+            prompt, is_selfie, source_identity, **options
+        )
+    if provider == 'openai_api':
+        try:
+            preset = resolve_openai_image_preset(openai_preset_id)
+        except ValueError as exc:
+            if propagate_provider_error:
+                raise ProviderConfigError(str(exc), capability='image') from None
+            if raise_errors:
+                raise
+            return None
+        if preset is None:
+            message = '请先在设置里添加自定义生图 API 线路'
+            if propagate_provider_error:
+                raise ProviderConfigError(message, capability='image') from None
+            if raise_errors:
+                raise ValueError(message)
+            return None
+        options = {}
+        if raise_errors:
+            options['raise_errors'] = True
+        if references:
+            options['references'] = references
+        if output_format:
+            options['output_format'] = output_format
+        if propagate_provider_error:
+            options['propagate_provider_error'] = True
+        return await _generate_openai_image(
+            prompt, is_selfie, source_identity,
+            preset['base_url'], preset['api_key'], preset['model'],
+            **options,
+        )
+    if provider == 'gemini':
+        return await _generate_gemini_image(
+            prompt, is_selfie, source_identity,
+            references=references, output_format=output_format,
+            raise_errors=raise_errors,
+            propagate_provider_error=propagate_provider_error,
+        )
+    raise ProviderConfigError(
+        f'未知生图 Provider: {provider}', capability='image'
+    )
+
+
+def _image_fallback_failure(exc: ProviderError, primary: str, *, output_format,
+                            raise_errors: bool):
+    """Map the final explicit-fallback failure to the legacy surface."""
+    provider = str(getattr(exc, 'provider', '') or primary)
+    if provider == 'gemini':
+        message = _image_error_message(exc, provider='gemini')
+        if exc.code in ('no_image', 'empty_image'):
+            print(f"[image_gen] {message}")
+            return None
+        if isinstance(exc, ProviderConfigError):
+            print("[image_gen] 没有 Gemini API Key，无法生图")
+        else:
+            print(f"[image_gen] {message}")
+        if raise_errors:
+            _raise_legacy_image_error(exc, message)
+        return None
+    if provider == 'openai_api':
+        stream = False
+        try:
+            preset = resolve_openai_image_preset()
+        except ValueError:
+            preset = None
+        if preset:
+            stream = will_stream_official(
+                base_url=preset['base_url'], model=preset['model'],
+                output_format=output_format,
+            )
+        message = _image_error_message(exc, provider='openai_api', stream=stream)
+        if exc.code in ('no_image', 'empty_image'):
+            print(f"[image_gen] {message}")
+            return None
+        print(f"[image_gen] {message}，未切换至 Gemini")
+        if raise_errors:
+            _raise_legacy_image_error(exc, message)
+        return None
+    if provider == 'codex':
+        print(f"[image_gen] Codex 生图失败（{type(exc).__name__}），未切换至其他接口")
+        if raise_errors:
+            raise _legacy_codex_error(exc) from None
+        return None
+    if provider == 'flowai':
+        print(f"[image_gen] Flow AI 生图失败（{type(exc).__name__}）")
+        if raise_errors:
+            raise _legacy_flowai_error(exc) from None
+        return None
+    if raise_errors:
+        raise exc
+    return None
 
 
 def route_model_label(provider: str | None = None, flow_model: str | None = None, openai_preset_id: str | None = None) -> str:
@@ -659,75 +787,69 @@ async def generate_image(prompt: str, is_selfie: bool = False, source_identity: 
     elif output_format == 'gif' and (flow_model or not supports_gif_generation()):
         raise ValueError('当前生图线路不支持 GIF，请使用 GPT Image 2.6 的图片 API。')
 
-    # ── CLI image routes (Codex / Flow AI) via the Provider Registry ──
+    # ── Resolve the selected provider exactly as the legacy dispatch did ──
     use_flowai = (provider == 'flowai') if provider is not None else bool(flow_model or SETTINGS.get('image_gen_provider') == 'flowai')
-    if use_flowai:
-        return await _generate_flowai_image(
-            prompt, is_selfie, source_identity,
-            references=references,
-            model=flow_model or SETTINGS.get('flowai_image_model', FLOWAI_PRESET_MODELS[0][0]),
-            flow_job_id=flow_job_id, on_flow_job=on_flow_job,
-            raise_errors=raise_errors,
-        )
     use_codex = (provider == 'codex') if provider is not None else (SETTINGS.get('image_gen_provider') == 'codex')
-    if use_codex:
-        options = {'references': references}
-        if raise_errors:
-            options['raise_errors'] = True
-        return await _generate_codex_image(
-            prompt, is_selfie, source_identity, **options
-        )
-
-    # ── HTTP routes (Gemini / custom image API) via the Provider Registry ──
-    if provider == 'openai_api':
+    if use_flowai:
+        selected = 'flowai'
+    elif use_codex:
+        selected = 'codex'
+    elif provider == 'openai_api':
+        selected = 'openai_api'
+    elif provider != 'gemini' and (provider is not None or SETTINGS.get('image_gen_provider') != 'gemini'):
         try:
             preset = resolve_openai_image_preset(openai_preset_id)
         except ValueError:
-            if raise_errors:
-                raise
-            return None
-        if preset is None:
-            if raise_errors:
-                raise ValueError("请先在设置里添加自定义生图 API 线路")
-            return None
-        options = {}
-        if raise_errors:
-            options['raise_errors'] = True
-        if references:
-            options['references'] = references
-        if output_format:
-            options['output_format'] = output_format
-        return await _generate_openai_image(
-            prompt, is_selfie, source_identity,
-            preset["base_url"], preset["api_key"], preset["model"],
-            **options,
+            selected = 'openai_api'
+        else:
+            selected = 'openai_api' if preset is not None else 'gemini'
+    else:
+        selected = 'gemini'
+
+    # A resumed Flow AI ticket and GIF output are not meaningfully portable to
+    # another provider; keep their exact legacy path.  Empty fallbacks also
+    # stay byte-identical to the pre-fallback dispatch (no registry build).
+    if (
+        flow_job_id
+        or output_format == 'gif'
+        or not config.configured_fallbacks('image')
+    ):
+        return await _generate_with_provider(
+            selected, prompt, is_selfie, source_identity,
+            references=references, raise_errors=raise_errors,
+            flow_job_id=flow_job_id, on_flow_job=on_flow_job,
+            flow_model=flow_model, output_format=output_format,
+            openai_preset_id=openai_preset_id,
         )
 
-    if provider != 'gemini' and (provider is not None or SETTINGS.get('image_gen_provider') != 'gemini'):
-        options = {}
-        if raise_errors:
-            options['raise_errors'] = True
-        if references:
-            options['references'] = references
-        if output_format:
-            options['output_format'] = output_format
-        try:
-            preset = resolve_openai_image_preset(openai_preset_id)
-        except ValueError:
-            if raise_errors:
-                raise
-            return None
-        if preset is not None:
-            return await _generate_openai_image(
-                prompt, is_selfie, source_identity,
-                preset["base_url"], preset["api_key"], preset["model"],
-                **options,
-            )
+    def _attempt(name):
+        return _generate_with_provider(
+            name, prompt, is_selfie, source_identity,
+            references=references, raise_errors=raise_errors,
+            flow_job_id=flow_job_id, on_flow_job=on_flow_job,
+            flow_model=flow_model, output_format=output_format,
+            openai_preset_id=openai_preset_id,
+            propagate_provider_error=True,
+        )
 
-    return await _generate_gemini_image(
-        prompt, is_selfie, source_identity,
-        references=references, output_format=output_format, raise_errors=raise_errors,
-    )
+    registry = _runtime_image_registry()
+    chain = registry.fallback_chain('image', primary=selected)
+    if len(chain) <= 1:
+        return await _generate_with_provider(
+            selected, prompt, is_selfie, source_identity,
+            references=references, raise_errors=raise_errors,
+            flow_job_id=flow_job_id, on_flow_job=on_flow_job,
+            flow_model=flow_model, output_format=output_format,
+            openai_preset_id=openai_preset_id,
+        )
+    try:
+        return await registry.call_with_fallback('image', _attempt, primary=selected)
+    except ProviderCancelledError:
+        raise
+    except ProviderError as exc:
+        return _image_fallback_failure(
+            exc, selected, output_format=output_format, raise_errors=raise_errors
+        )
 
 
 async def generate_chat_image(prompt: str, is_selfie: bool = False, source_identity: str = '', *, on_prepared=None, user_references=None):

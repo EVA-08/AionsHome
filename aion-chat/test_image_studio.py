@@ -183,7 +183,11 @@ class ImageStudioTests(unittest.IsolatedAsyncioTestCase):
             # Gemini mocked HTTP response even though SETTINGS has codex + custom OpenAI API
             class FakeResp:
                 status_code = 200
+                headers = {}
                 def raise_for_status(self): return None
+                async def aread(self):
+                    import json as _json
+                    return _json.dumps(self.json()).encode("utf-8")
                 def json(self):
                     return {"candidates": [{"content": {"parts": [{"inlineData": {"mimeType": "image/png", "data": base64.b64encode(png).decode("ascii")}}]}}]}
 

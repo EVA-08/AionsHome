@@ -104,7 +104,7 @@ def default_cli_stream_factory(provider: str) -> CliStreamFactory:
 
         return codex_image_event_stream
     if provider == "flowai_image":
-        from flowai_image_gen import flowai_image_event_stream
+        from .image.flowai_session import flowai_image_event_stream
 
         return flowai_image_event_stream
     raise CliTransportError("config", f"未知 CLI Provider: {provider}", code="unknown_provider")

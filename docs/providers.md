@@ -34,6 +34,21 @@ Shared root modules: `contracts`, `errors`, `http`, `cli`, `catalog`, `registry`
 URL normalization, secret redaction); CLI adapters share the `CliTransport`
 event vocabulary.
 
+### Explicit fallback (`models.fallbacks`)
+
+Chat, ASR, image, embedding and TTS honor an explicit per-capability fallback
+list; search has a single Tavily adapter, so its fallback list is deliberately a
+no-op. The rule lives in one place (`providers.registry.stream_fallback` /
+`call_with_fallback`): Cancelled and BadRequest are never replayed, other
+provider failures advance through the configured order, and a streaming
+fallback stops after visible output. Every attempt goes through its bound
+adapter, so each one records its own `UsageRecord`. An empty list keeps the
+pre-fallback call path byte-identical.
+
+TTS keeps the voice prefix as the routing contract; the prefix selects the
+primary adapter. Voice ids are provider-specific, so a configured TTS fallback
+is only meaningful when the fallback provider accepts the same voice id.
+
 ## Model catalog
 
 There is no mutable `config.MODELS` compatibility dict. The effective catalog is
@@ -83,9 +98,13 @@ Callers keep importing the old names; these are thin delegates only:
 `ai_providers.py` contains no provider branch that selects a transport, no
 `httpx` calls, no subprocess calls and no per-adapter `@logged_ai_call`
 decorators. Process/environment helpers that still belong to the business side
-(FFmpeg audio conversion, Codex discovery/environment, CLI event bridging) live
-in `ai_runtime.py`; the compatibility wrappers call into that module so the old
-AI provider module stays free of those I/O primitives.
+(Codex discovery/environment, CLI event bridging) live in `ai_runtime.py`; the
+compatibility wrappers call into that module so the old AI provider module stays
+free of those I/O primitives. FFmpeg audio conversion is split by purpose:
+ASR PCM normalization belongs to the ASR adapter
+(`providers/asr/base.py::to_pcm`), while `ai_runtime.openai_input_audio` is the
+chat-attachment conversion and stays in the business layer. There is no
+duplicate conversion path.
 
 ## Usage logging
 
@@ -101,8 +120,11 @@ their existing shape (`system_log_id`, usage keys, status, reasoning).
 Production external calls for the six capabilities appear only under
 `providers/`:
 
-- `providers/http.py` — `httpx` request/SSE calls.
+- `providers/http.py` — `httpx` request/SSE calls (including the shared
+  `iter_sse_or_json` used by the official OpenAI image stream).
 - `providers/cli.py` and CLI adapters — process transports.
+- `providers/image/flowai_session.py` — Flow AI app-server subprocess,
+  upload/download HTTP and polling.
 - `providers/asr/dashscope.py` — WebSocket connection.
 - `providers/tts/edge.py` — `edge_tts`.
 
@@ -110,7 +132,9 @@ The business modules retain only non-call references: `tts.py` no longer imports
 `httpx`; `asr.py` keeps `websockets`/`httpx` names as an injectable factory and
 URL validation; `memory.py` owns the shared embedding `httpx.AsyncClient` and
 injects it into the registry; `image_gen.py` uses `httpx.URL` for preset
-validation. Out-of-scope integrations (location, xhs, Home Assistant, MCP, QQ,
+validation; `flowai_image_gen.py` is a compatibility/album shim;
+`elevenlabs_tts.py` and `routes/settings.py` list voices through the TTS
+adapters. Out-of-scope integrations (location, xhs, Home Assistant, MCP, QQ,
 WeChat, Luckin, fund, netease, taobao, ipwho.is, …) are unchanged.
 
 See `docs/adr/0001-capability-provider-layer.md` for the decision record.

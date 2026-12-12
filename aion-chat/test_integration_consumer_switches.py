@@ -34,7 +34,7 @@ def test_elevenlabs_synthesis_and_catalog_are_not_used_when_disabled(
     def explode(*_args, **_kwargs):
         raise AssertionError("disabled ElevenLabs must not open a connection")
 
-    monkeypatch.setattr(elevenlabs_tts, "client", explode)
+    monkeypatch.setattr(elevenlabs_tts, "_synthesis_registry", explode)
 
     with pytest.raises(ValueError, match="未开启"):
         asyncio.run(elevenlabs_tts.request_audio("你好", "voice_A"))

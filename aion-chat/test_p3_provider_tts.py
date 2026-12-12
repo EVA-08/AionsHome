@@ -211,6 +211,27 @@ class SiliconFlowContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sink.records[0].outcome, "cancelled")
         self.assertEqual(sink.records[0].error_category, "cancelled")
 
+    async def test_voice_catalog_is_listed_by_the_adapter(self):
+        seen = []
+
+        async def handler(request):
+            seen.append(request)
+            return httpx.Response(
+                200, json={"result": [{"uri": "speech:v", "customName": "V"}]}
+            )
+
+        registry = _registry(
+            handler,
+            CollectingUsageSink(),
+            secrets={"siliconflow_key": SILICON_SECRET},
+        )
+        voices = await registry.tts_by_provider("siliconflow").list_voices()
+        self.assertEqual(voices, [{"uri": "speech:v", "customName": "V"}])
+        self.assertEqual(seen[0].method, "GET")
+        self.assertEqual(
+            seen[0].headers["authorization"], f"Bearer {SILICON_SECRET}"
+        )
+
     async def test_missing_key_is_a_config_failure(self):
         async def handler(request):
             raise AssertionError("missing key must not reach the transport")

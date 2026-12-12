@@ -83,6 +83,7 @@ from .registry import (
     RegistryStatus,
     SentinelRoute,
     build_registry,
+    stream_fallback,
 )
 from .search import (
     ExtractResult,
@@ -188,6 +189,7 @@ __all__ = [
     "RegistryStatus",
     "SentinelRoute",
     "build_registry",
+    "stream_fallback",
     "SILICONFLOW_PROVIDER",
     "TTS_PREFIXES",
     "TtsAudio",
