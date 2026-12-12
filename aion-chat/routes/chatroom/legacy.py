@@ -155,6 +155,12 @@ from active_memory_search import (
 from peer_dm import ROOM_ID as PEER_ROOM_ID
 from peer_dm_wake import WakePeerReply
 
+from .connor import (
+    _private_whisper_attachments,
+    _rewrite_connor_paths,
+    _send_private_whisper,
+)
+
 
 router = APIRouter()
 
@@ -452,8 +458,8 @@ async def _with_link_previews(content: str, attachments: list | None, *, resolve
     att_list = _dedupe_chatroom_attachments(list(attachments or []))
     if resolve_xhs:
         try:
-            import xhs_lite
-            xhs_cards = await xhs_lite.build_xhs_share_attachments(content, att_list, shared_by="user")
+            from xhs.share import build_xhs_share_attachments
+            xhs_cards = await build_xhs_share_attachments(content, att_list, shared_by="user")
             if xhs_cards:
                 att_list = _dedupe_chatroom_attachments(att_list + xhs_cards)
         except Exception as exc:
@@ -729,97 +735,6 @@ async def _get_room_type(room_id: str) -> str:
         cur = await db.execute("SELECT type FROM chatroom_rooms WHERE id=?", (room_id,))
         row = await cur.fetchone()
     return row["type"] if row else ""
-
-
-async def _get_or_create_aion_private_conv() -> str:
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute("SELECT id FROM conversations ORDER BY updated_at DESC LIMIT 1")
-        row = await cur.fetchone()
-        if row:
-            return row["id"]
-
-        now = time.time()
-        conv_id = f"conv_{time.time_ns()}"
-        await db.execute(
-            "INSERT INTO conversations (id, title, model, created_at, updated_at) VALUES (?,?,?,?,?)",
-            (conv_id, "悄悄话", default_model_key(), now, now),
-        )
-        await db.commit()
-
-    conv = {"id": conv_id, "title": "悄悄话", "model": default_model_key(), "created_at": now, "updated_at": now}
-    await manager.broadcast({"type": "conv_created", "data": conv})
-    return conv_id
-
-
-async def _send_aion_private_whisper(content: str):
-    content = content.strip()
-    if not content:
-        return
-
-    conv_id = await _get_or_create_aion_private_conv()
-    now = time.time()
-    msg_id = f"msg_{time.time_ns()}_whisper"
-    async with get_db() as db:
-        await db.execute(
-            "INSERT INTO messages (id, conv_id, role, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
-            (msg_id, conv_id, "assistant", content, now, "[]"),
-        )
-        await db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now, conv_id))
-        await db.commit()
-
-    msg = {"id": msg_id, "conv_id": conv_id, "role": "assistant", "content": content, "created_at": now, "attachments": []}
-    await broadcast_synced(manager, {"type": "msg_created", "data": msg})
-    return {"target_type": "conversation", "target_id": conv_id}
-
-
-async def _get_or_create_connor_private_room() -> str:
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute(
-            "SELECT id FROM chatroom_rooms WHERE type = 'connor_1v1' ORDER BY updated_at DESC LIMIT 1"
-        )
-        row = await cur.fetchone()
-        if row:
-            return row["id"]
-
-        now = time.time()
-        room_id = f"cr_{time.time_ns()}"
-        connor_name = _name_for_identity("connor")
-        title = f"和 {connor_name} 私聊"
-        await db.execute(
-            "INSERT INTO chatroom_rooms (id, title, type, aion_persona, connor_persona, created_at, updated_at) "
-            "VALUES (?,?,?,?,?,?,?)",
-            (room_id, title, "connor_1v1", "", "", now, now),
-        )
-        await db.commit()
-
-    room = {
-        "id": room_id, "title": title, "type": "connor_1v1",
-        "aion_persona": "", "connor_persona": "",
-        "context_minutes": 30, "ai_chat_rounds": 1,
-        "created_at": now, "updated_at": now, "message_count": 0,
-    }
-    await manager.broadcast({"type": "chatroom_room_created", "data": room})
-    return room_id
-
-
-async def _send_connor_private_whisper(content: str):
-    content = content.strip()
-    if not content:
-        return
-
-    private_room_id = await _get_or_create_connor_private_room()
-    # The originating group reply owns playback, preserving its text order.
-    await _save_msg(private_room_id, "connor", content, msg_id=f"cm_{time.time_ns()}_w", auto_tts=False)
-    return {"target_type": "room", "target_id": private_room_id}
-
-
-async def _send_private_whisper(who_identity: str, content: str):
-    if who_identity == "connor":
-        return await _send_connor_private_whisper(content)
-    else:
-        return await _send_aion_private_whisper(content)
 
 
 async def _deliver_group_peer_reply(reply, room_id, actor, msg_id, result, usage_meta):
@@ -1335,13 +1250,6 @@ def _toy_attachments_from_triggered(triggered: dict) -> list[dict]:
     if not commands:
         return []
     return [{"type": "toy", "commands": commands}]
-
-
-def _private_whisper_attachments(triggered: dict) -> list[dict]:
-    count = triggered.get("private_whisper_count", 0)
-    # UI receipt only; no private content or display text enters model history.
-    target = triggered.get("private_whisper_target") or {}
-    return [{"type": "private_whisper_sent", "count": count, **target}] if count else []
 
 
 def _music_attachments_from_triggered(triggered: dict) -> list[dict]:
@@ -2162,49 +2070,6 @@ async def _extract_and_save_images(text: str) -> list[str]:
     return saved
 
 
-_CONNOR_IMG_TAG_RE = re.compile(r'\[\[image:/uploads/(?!album/)')
-
-
-def _rewrite_connor_paths(text: str) -> str:
-    """将 Connor 回复中的 [[image:/uploads/...]] 重写为 [[image:/cr-uploads/...]]
-    Connor 端 /uploads/ 对应本地 Connor-Codex/uploads/，
-    aion-chat 端挂载在 /cr-uploads/"""
-    return _CONNOR_IMG_TAG_RE.sub('[[image:/cr-uploads/', text)
-
-
-def _attachments_to_connor_images(attachments: list) -> list[dict]:
-    """将 /cr-uploads/... 附件列表转为 Connor 需要的 {url, path} 格式"""
-    images = []
-    for att in (attachments or []):
-        url = att if isinstance(att, str) else (att.get("url") or "")
-        if not url:
-            continue
-        # /cr-uploads/2026-05-07/xxx.jpg → Connor-Codex/uploads/2026-05-07/xxx.jpg
-        if url.startswith("/uploads/album/"):
-            abs_path = str(ALBUM_IMAGES_DIR / Path(url).name)
-        elif url.startswith("/cr-uploads/"):
-            rel = url[len("/cr-uploads/"):]
-            abs_path = str(CODEX_UPLOADS_DIR / rel).replace("/", "\\")
-        else:
-            abs_path = url
-        images.append({"url": url, "path": abs_path})
-    return images
-
-
-def _collect_last_user_images(msgs: list[dict]) -> list[dict]:
-    """从消息列表中提取最后一条用户消息的图片，转为 Connor images 格式"""
-    for m in reversed(msgs):
-        if m.get("sender") == "user":
-            atts = m.get("attachments", [])
-            if isinstance(atts, str):
-                try: atts = json.loads(atts) if atts else []
-                except: atts = []
-            if atts:
-                return _attachments_to_connor_images(atts)
-            break
-    return []
-
-
 def _chatroom_debug_payload(
     *,
     room_id: str,
@@ -2798,12 +2663,6 @@ async def ambient_voice_listener_release(body: AmbientVoiceListenerRelease):
     return {"ok": True, "released": released, "listener": _ambient_listener_state()}
 
 
-@router.get("/connor-status")
-async def connor_status():
-    online = await check_connor_online()
-    return {"online": online}
-
-
 # ══════════════════════════════════════════════════
 #  聊天室附件上传
 # ══════════════════════════════════════════════════
@@ -3008,8 +2867,8 @@ async def _save_msg(
     if sender != "system":
         att_list = await _with_link_previews(content, att_list, resolve_xhs=(sender == "user"))
         if sender == "user":
-            import xhs_lite
-            content = xhs_lite.strip_xhs_share_text(content, att_list)
+            from xhs.types import strip_xhs_share_text
+            content = strip_xhs_share_text(content, att_list)
         elif sender in ("aion", "connor"):
             content = strip_urls_for_message(content)
     else:

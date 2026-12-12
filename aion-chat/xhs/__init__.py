@@ -1,14 +1,17 @@
 """Xiaohongshu (小红书) integration package.
 
-The P4 refactor is moving ``xhs_lite`` into focused submodules. This package
-root re-exports the public names from ``xhs.config`` / ``xhs.auth`` /
-``xhs.types``, the worker client (``xhs.client``), and the roam / publish /
-logging / media helpers. Names that have not moved yet are served lazily from
-the ``xhs_lite`` compatibility module until the later P4 tickets finish
-splitting mentions and share resolution.
+The P4 refactor split ``xhs_lite`` into focused submodules. This package root
+re-exports the public names from ``xhs.config`` / ``xhs.auth`` /
+``xhs.mentions`` / ``xhs.types``, the worker client (``xhs.client``), the share
+link resolver (``xhs.share``) and the roam / publish / logging / media helpers.
+The ``xhs_lite`` compatibility shim has been removed: every caller imports
+``xhs`` (or a defining submodule) directly.
 """
 
-from . import auth, cache, client, config, logs, media, publish, roam, types
+from . import (
+    auth, cache, client, config, logs, media, mentions, publish, roam, share,
+    types,
+)
 from .auth import (
     _infer_target_user_id_from_logs,
     _resolve_allowed_sender_ids,
@@ -16,6 +19,7 @@ from .auth import (
     _sync_logged_in_user,
     check_login,
     has_xhs_auth,
+    list_followings,
 )
 from .config import (
     DEFAULT_CONFIG,
@@ -85,6 +89,18 @@ from .media import (
     _fetch_single_image_bytes,
     _prune_xhs_image_cache,
 )
+from .mentions import (
+    MENTIONS_STATE_PATH,
+    _ask_actor_mention_decision,
+    _exclude_ids_for_actor,
+    _select_target_mention,
+    check_mentions,
+    filter_mentions,
+    load_mentions_state,
+    mark_mention_handled,
+    run_actor_mention_reply,
+    save_mentions_state,
+)
 from .publish import post_comment, record_comment_write, reply_comment
 from .roam import (
     _ask_actor_browse_reflection,
@@ -96,12 +112,12 @@ from .roam import (
     _run_target_profile_roam,
     run_actor_roam,
 )
+from .share import build_xhs_share_attachments, resolve_xhs_share_card
 
-# Names owned by the package root today. Everything else (share resolution and
-# mentions) falls through to the ``xhs_lite`` compatibility module.
 __all__ = [
     "DEFAULT_CONFIG",
     "LOG_PATH",
+    "MENTIONS_STATE_PATH",
     "NOTE_CACHE_PATH",
     "ROAM_STATE_PATH",
     "RUNTIME_STATE_PATH",
@@ -111,42 +127,36 @@ __all__ = [
     "actor_label",
     "append_log",
     "build_xhs_note_card",
+    "build_xhs_share_attachments",
     "check_login",
+    "check_mentions",
     "clear_circuit_breaker",
     "extract_fallback_title_from_share_text",
     "extract_note_id_from_url",
     "extract_xhs_urls",
+    "filter_mentions",
     "format_xhs_card_context_text",
     "get_risk_status",
     "has_xhs_auth",
     "is_ready_for_auto",
     "is_xhs_url",
+    "list_followings",
     "load_config",
+    "load_mentions_state",
     "load_roam_state",
+    "mark_mention_handled",
     "mask_cookie",
     "post_comment",
     "public_config",
     "read_logs",
     "record_comment_write",
     "reply_comment",
+    "resolve_xhs_share_card",
+    "run_actor_mention_reply",
     "run_actor_roam",
     "save_config",
+    "save_mentions_state",
     "save_roam_state",
     "strip_xhs_share_text",
     "trip_circuit_breaker",
 ]
-
-
-def __getattr__(name: str):
-    """Serve not-yet-moved names from the ``xhs_lite`` compatibility module."""
-
-    if name.startswith("__"):
-        raise AttributeError(name)
-    import xhs_lite
-
-    try:
-        return getattr(xhs_lite, name)
-    except AttributeError:
-        raise AttributeError(
-            f"module {__name__!r} has no attribute {name!r}"
-        ) from None

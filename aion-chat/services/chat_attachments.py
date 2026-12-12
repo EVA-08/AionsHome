@@ -97,8 +97,8 @@ async def with_link_previews(content: str, attachments: list | None, *, resolve_
     att_list = dedupe_attachments(list(attachments or []))
     if resolve_xhs:
         try:
-            import xhs_lite
-            xhs_cards = await xhs_lite.build_xhs_share_attachments(content, att_list, shared_by="user")
+            from xhs.share import build_xhs_share_attachments
+            xhs_cards = await build_xhs_share_attachments(content, att_list, shared_by="user")
             if xhs_cards:
                 att_list = dedupe_attachments(att_list + xhs_cards)
         except Exception as exc:
