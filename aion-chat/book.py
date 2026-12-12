@@ -117,7 +117,7 @@ def parse_epub(epub_path: str) -> ParsedBook:
             continue
 
         raw_html = item.get_content().decode('utf-8', errors='replace')
-        soup = BeautifulSoup(raw_html, 'lxml')
+        soup = BeautifulSoup(raw_html, 'html.parser')
         body = soup.find('body')
         if not body:
             continue
