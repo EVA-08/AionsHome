@@ -24,7 +24,6 @@ from lounge_friends import redact_visitor_key
 from luckin import luckin_ability_text
 from song_gen import build_song_gen_ability_text
 from proactive_companionship import proactive_ability_text
-from autonomy_state import autonomy_prompt_text
 from database import get_db
 from ws import manager
 
@@ -845,6 +844,8 @@ async def build_capability_prompt_items(
     proactive_text = proactive_ability_text(who)
     if proactive_text:
         abilities.append(proactive_text)
+
+    from autonomy.state import autonomy_prompt_text
 
     autonomy_text = await autonomy_prompt_text(who)
     if autonomy_text:
