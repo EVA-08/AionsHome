@@ -901,10 +901,11 @@ async def _run_wish_pool(actor: str) -> dict:
         return {"event": event, "viewed_event": viewed_event, "wish": updated or wish, "message": message, "completed": completed}
 
     if music_keyword:
-        from music import get_audio_url, search_songs
-
         songs = []
         try:
+            # Call-site import: the optional music group may be missing (#102).
+            from music import get_audio_url, search_songs
+
             songs = search_songs(music_keyword, limit=1) or []
         except Exception:
             songs = []

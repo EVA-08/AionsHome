@@ -24,8 +24,6 @@ from compositions import process_compositions
 from rps import process_rps_commands
 from ai_providers import stream_ai, CLI_STATUS_PREFIX
 from memory import recall_memories, format_recalled_memories_for_prompt
-from music import search_songs, get_audio_url, is_music_available
-from routes.music import MUSIC_CMD_PATTERN
 from schedule_history import finish_schedule
 from stream_safety import (
     CHAT_STREAM_POLICY,
@@ -52,6 +50,19 @@ from wechat_bridge import (
 
 log = logging.getLogger("schedule")
 BACKGROUND_CLI_META = {"antigravity_print_timeout": "90s"}
+
+# Same public pattern as ``routes.music``; kept local so the core schedule
+# module never imports the optional music routes (#102).
+MUSIC_CMD_PATTERN = re.compile(r"\[MUSIC:(.+?)\]")
+
+
+def _music_available() -> bool:
+    """Whether the optional music group can resolve NetEase requests (#102)."""
+    try:
+        from music import is_music_available
+    except Exception:
+        return False
+    return is_music_available()
 
 
 async def autonomy_prompt_text(actor: str) -> str:
@@ -702,7 +713,7 @@ class ScheduleManager:
                 prefix[-1]["content"] += f"\n系统当前的准确时间是 {now_str}"
 
             abilities = []
-            if is_music_available():
+            if _music_available():
                 abilities.append("[MUSIC:歌曲名 歌手名] — 点歌/推荐音乐。系统自动展示播放卡片并自动播放，不要在指令外重复歌曲信息。可同时用多个。")
             if is_proactive and is_capability_enabled('web_cards'):
                 abilities.append(WEB_CARD_PROMPT)
@@ -866,6 +877,9 @@ class ScheduleManager:
             for keyword in music_matches:
                 keyword = keyword.strip()
                 try:
+                    # Call-site import: the music group may be missing (#102).
+                    from music import get_audio_url, search_songs
+
                     results = search_songs(keyword, limit=5)
                     if results:
                         song = results[0]
@@ -1100,7 +1114,7 @@ class ScheduleManager:
                 prefix[-1]["content"] += f"\n系统当前的准确时间是 {now_str}"
 
             abilities = []
-            if is_music_available():
+            if _music_available():
                 abilities.append("[MUSIC:歌曲名 歌手名] — 点歌/推荐音乐。系统自动展示播放卡片并自动播放，不要在指令外重复歌曲信息。可同时用多个。")
             if is_proactive and is_capability_enabled('web_cards'):
                 abilities.append(WEB_CARD_PROMPT)
@@ -1235,6 +1249,9 @@ class ScheduleManager:
             for keyword in music_matches:
                 keyword = keyword.strip()
                 try:
+                    # Call-site import: the music group may be missing (#102).
+                    from music import get_audio_url, search_songs
+
                     results = search_songs(keyword, limit=5)
                     if results:
                         song = results[0]

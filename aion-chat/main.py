@@ -55,8 +55,6 @@ import post_sentinel
 import kitchen_sentinel
 from routes import kitchen as kitchen_routes
 from routes import voice as voice_routes
-from routes import music as music_routes
-from routes import music_station as music_station_routes
 from routes import taobao as taobao_routes
 from routes import album as album_routes
 from routes import schedule as schedule_routes
@@ -114,7 +112,6 @@ from memory import auto_digest, close_embedding_client
 from memory_compression import migrate_legacy_daily_capsules
 from memory_compression_scheduler import auto_calendar_compression_loop
 from chatroom import _connor_1v1_auto_digest_loop, get_chatroom_names
-from music_station import init_music_station
 from autonomy import idle_autonomy_mgr
 from visitor_lounge.board_patrol import board_patrol_mgr
 from persona_evolution import main_ai_persona_evolution_loop, connor_persona_evolution_loop
@@ -190,9 +187,13 @@ async def lifespan(app: FastAPI):
     except Exception:
         logging.getLogger(__name__).exception("Post-sentinel startup skipped")
     await kitchen_sentinel.start()
-    imported_music_requests = await init_music_station()
-    if imported_music_requests:
-        print(f"[music_station] 已补入 {imported_music_requests} 条历史点歌记录")
+    # The 点歌台 storage belongs to the optional music group (#102).
+    if assembled_groups.is_ready("music"):
+        from music_station import init_music_station
+
+        imported_music_requests = await init_music_station()
+        if imported_music_requests:
+            print(f"[music_station] 已补入 {imported_music_requests} 条历史点歌记录")
     await restore_active_windows()
     migrated_legacy_capsules = await migrate_legacy_daily_capsules()
     if migrated_legacy_capsules["main"] or migrated_legacy_capsules["chatroom"]:
@@ -376,8 +377,6 @@ app.include_router(memory_library.router)
 app.include_router(user_profile.router)
 app.include_router(kitchen_routes.router)
 app.include_router(voice_routes.router)
-app.include_router(music_routes.router)
-app.include_router(music_station_routes.router)
 app.include_router(taobao_routes.router)
 app.include_router(album_routes.router)
 app.include_router(schedule_routes.router)
@@ -499,14 +498,15 @@ async def album_page():
     return FileResponse(BASE_DIR / "static" / "album.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
 
-@app.get("/music-station")
-async def music_station_page():
-    return FileResponse(BASE_DIR / "static" / "music-station.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
+if assembled_groups.is_ready("music"):
+    @app.get("/music-station")
+    async def music_station_page():
+        return FileResponse(BASE_DIR / "static" / "music-station.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
 
-@app.get("/music-box")
-async def music_box_page():
-    return FileResponse(BASE_DIR / "static" / "music-box.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
+    @app.get("/music-box")
+    async def music_box_page():
+        return FileResponse(BASE_DIR / "static" / "music-box.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
 
 @app.get("/taobao")

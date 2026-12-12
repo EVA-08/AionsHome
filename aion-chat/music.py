@@ -5,10 +5,9 @@
 """
 
 import logging, threading, time
+from typing import Any
 import config
-from pyncm.apis.login import LoginViaAnonymousAccount, LoginViaCookie
-from pyncm.apis.cloudsearch import GetSearchResult
-from pyncm.apis.track import GetTrackDetail, GetTrackAudio
+import dependency_groups
 
 log = logging.getLogger(__name__)
 
@@ -17,15 +16,34 @@ _inited = False
 _last_login_time = 0.0
 _SESSION_TTL = 2 * 3600  # 会话有效期：2小时
 
+# ``pyncm`` belongs to the optional music dependency group (#102).  These
+# names start unbound and are resolved at each call site, so importing this
+# module (and therefore ``main``) never imports pyncm.  They stay module-level
+# so existing callers/tests can still replace them (``music.GetSearchResult``).
+_UNSET = object()
+LoginViaAnonymousAccount: Any = _UNSET
+LoginViaCookie: Any = _UNSET
+GetSearchResult: Any = _UNSET
+GetTrackDetail: Any = _UNSET
+GetTrackAudio: Any = _UNSET
+
 
 def is_music_available() -> bool:
-    """Whether the NetEase integration switch is on (code default: on)."""
+    """Whether the NetEase switch is on and the music group is installed (#102).
+
+    Returning ``False`` when ``pyncm`` is missing lets every ``[MUSIC:...]``
+    call site skip cleanly instead of logging an import failure per attempt.
+    """
+    if dependency_groups.missing_modules(
+        dependency_groups.GROUPS_BY_ID["music"]
+    ):
+        return False
     return config.integration_enabled("netease", default=True)
 
 
 def _ensure_login():
     """确保已登录且会话未过期（优先 MUSIC_U Cookie，否则匿名）"""
-    global _inited, _last_login_time
+    global _inited, _last_login_time, LoginViaAnonymousAccount, LoginViaCookie
     if not is_music_available():
         _inited = False
         _last_login_time = 0
@@ -38,6 +56,19 @@ def _ensure_login():
         if _inited and (now - _last_login_time < _SESSION_TTL):
             return
         try:
+            # Call-site import: importing ``music`` is core-safe even when the
+            # music dependency group (pyncm) is not installed (#102).
+            if LoginViaCookie is _UNSET or LoginViaAnonymousAccount is _UNSET:
+                from pyncm.apis.login import (
+                    LoginViaAnonymousAccount as _anonymous_login,
+                    LoginViaCookie as _cookie_login,
+                )
+
+                if LoginViaAnonymousAccount is _UNSET:
+                    LoginViaAnonymousAccount = _anonymous_login
+                if LoginViaCookie is _UNSET:
+                    LoginViaCookie = _cookie_login
+
             music_u = config.get_secret("netease_music_u").strip()
             if music_u:
                 LoginViaCookie(MUSIC_U=music_u)
@@ -70,9 +101,15 @@ def reload_login():
 
 def search_songs(keyword: str, limit: int = 5) -> list[dict]:
     """搜索歌曲，返回精简结果列表"""
+    global GetSearchResult
     if not is_music_available():
         return []
     _ensure_login()
+    if GetSearchResult is _UNSET:
+        from pyncm.apis.cloudsearch import GetSearchResult as _get_search_result
+
+        GetSearchResult = _get_search_result
+
     resp = GetSearchResult(keyword, limit=limit)
     songs = resp.get("result", {}).get("songs", [])
     results = []
@@ -93,9 +130,15 @@ def search_songs(keyword: str, limit: int = 5) -> list[dict]:
 
 def get_song_detail(song_id: int) -> dict | None:
     """获取单曲详情"""
+    global GetTrackDetail
     if not is_music_available():
         return None
     _ensure_login()
+    if GetTrackDetail is _UNSET:
+        from pyncm.apis.track import GetTrackDetail as _get_track_detail
+
+        GetTrackDetail = _get_track_detail
+
     resp = GetTrackDetail([song_id])
     songs = resp.get("songs", [])
     if not songs:
@@ -116,9 +159,15 @@ def get_song_detail(song_id: int) -> dict | None:
 
 def get_audio_url(song_id: int) -> str | None:
     """尝试获取播放 URL，失败时自动重新登录重试一次"""
+    global GetTrackAudio
     if not is_music_available():
         return None
     _ensure_login()
+    if GetTrackAudio is _UNSET:
+        from pyncm.apis.track import GetTrackAudio as _get_track_audio
+
+        GetTrackAudio = _get_track_audio
+
     resp = GetTrackAudio([song_id])
     for d in resp.get("data", []):
         url = d.get("url")

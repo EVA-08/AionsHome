@@ -50,7 +50,6 @@ from lounge_visit_commands import (
     handle_lounge_visit_commands,
     is_chat_visit_friend_allowed,
 )
-from music import get_audio_url, search_songs
 from music_station import record_music_request
 from repositories import chatroom_repository as repository
 from rps import process_rps_commands
@@ -287,6 +286,9 @@ async def _process_chatroom_commands(
         for keyword in music_matches:
             keyword = keyword.strip()
             try:
+                # Call-site import: the music group may be missing (#102).
+                from music import get_audio_url, search_songs
+
                 results = await asyncio.to_thread(search_songs, keyword, limit=5)
                 if results:
                     song = results[0]
