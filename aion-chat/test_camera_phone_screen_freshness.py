@@ -37,7 +37,7 @@ class CameraPhoneScreenFreshnessTests(unittest.TestCase):
         self.assertEqual(456.5, combine.call_args.kwargs["phone_screen_after"])
 
     def test_patrol_and_scheduled_monitor_use_condition_waiting(self):
-        camera_source = Path(camera.__file__).read_text(encoding="utf-8")
+        camera_source = Path(camera.__file__).with_name("legacy.py").read_text(encoding="utf-8")
         patrol_start = camera_source.index("    def _monitor_loop(self):")
         patrol_end = camera_source.index("    async def _analyze_and_log", patrol_start)
         patrol = camera_source[patrol_start:patrol_end]
@@ -50,7 +50,7 @@ class CameraPhoneScreenFreshnessTests(unittest.TestCase):
         self.assertIn("wait_for_phone_screen_after", shared_monitor_context)
         self.assertNotIn("await asyncio.sleep(5)", shared_monitor_context)
 
-        schedule_path = Path(camera.__file__).with_name("schedule.py")
+        schedule_path = Path(camera.__file__).parent.parent / "schedule.py"
         schedule_source = schedule_path.read_text(encoding="utf-8")
         monitor_start = schedule_source.index("    async def _fire_monitor")
         monitor_end = schedule_source.index("async def process_schedule_commands", monitor_start)
