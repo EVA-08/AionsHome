@@ -22,7 +22,7 @@ from active_memory_search import (
 )
 from ai_providers import CLI_STATUS_PREFIX, stream_ai
 from band_commands import with_band_vibration_attachment
-from camera import CAM_CHECK_CMD, build_monitor_alert_data, perform_cam_check
+from camera import CAM_CHECK_CMD
 from capabilities import is_capability_enabled
 from chatroom import insert_private_assistant_message, pick_random_model_from_pool
 from config import SETTINGS, load_worldbook, model_catalog_entries, resolve_model_key
@@ -114,6 +114,17 @@ def _visible_ai_text(text: str) -> str:
 _cam_check_active: set[str] = set()          # 去重：同一时间只允许一个 cam check
 
 
+async def perform_cam_check(conv_id: str, model_key: str):
+    """Defer the cv2-dependent camera import to the call site (#94).
+
+    Keeping this thin wrapper on the module preserves the existing patch point
+    while ``camera`` itself stays importable without the optional camera group.
+    """
+    from camera import perform_cam_check as _perform_cam_check
+
+    return await _perform_cam_check(conv_id, model_key)
+
+
 def start_cam_check(conv_id: str, model_key: str) -> bool:
     """Begin a cam check unless one is already running for this conversation."""
     if conv_id in _cam_check_active:
@@ -191,6 +202,8 @@ async def dispatch_followup_triggers(
 ) -> None:
     """按原顺序推送后续流程事件并启动后台追加回复。"""
     if triggers["cam_triggered"]:
+        from camera import build_monitor_alert_data
+
         cam_data = build_monitor_alert_data('监控查看', type='cam_check', conv_id=conv_id, model_key=model_key, msg_id=ai_msg_id)
         await queue.put(cam_data)
         await manager.broadcast({"type": "cam_check", "data": cam_data})

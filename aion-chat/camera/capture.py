@@ -1,6 +1,11 @@
 """
 摄像头采集边界：设备探测、帧可读性判断与截图保存 / 清理。
+
+``cv2`` / ``numpy`` 是可选摄像头依赖组的成员；它们只在真正采集画面的函数
+内部 import，因此本模块在核心安装下仍可安全加载。
 """
+
+from __future__ import annotations
 
 import asyncio
 import re
@@ -8,9 +13,6 @@ import threading
 import time
 import urllib.request
 from pathlib import Path
-
-import cv2
-import numpy as np
 
 from config import SCREENSHOTS_DIR, save_cam_config
 from ws import manager
@@ -31,6 +33,8 @@ def detect_cameras(max_test: int = 10, skip_index: int = -1) -> list:
     """扫描可用摄像头（DirectShow 后端 + 实际读帧验证）
     skip_index: 跳过正在使用的摄像头，避免抢占设备导致采集线程中断
     """
+    import cv2
+
     available = []
     for i in range(max_test):
         if i == skip_index:
@@ -104,6 +108,8 @@ def save_monitor_camera_snapshot(
 
 class CaptureMixin:
     def open_camera(self, index: int = None):
+        import cv2
+
         if not self._cam_op_lock.acquire(blocking=False):
             print("[Camera] 操作进行中，忽略重复请求")
             return False
@@ -248,6 +254,9 @@ class CaptureMixin:
 
     def _try_direct_fetch(self, url: str):
         """尝试直连 ESP32 拉取一帧，成功返回 frame，失败返回 None"""
+        import cv2
+        import numpy as np
+
         try:
             req = urllib.request.Request(url, method="GET")
             with urllib.request.urlopen(req, timeout=5) as resp:
@@ -263,6 +272,9 @@ class CaptureMixin:
 
     def receive_esp32_frame(self, jpg_bytes: bytes) -> bool:
         """接收 App 桥接推来的 JPEG 帧"""
+        import cv2
+        import numpy as np
+
         try:
             arr = np.frombuffer(jpg_bytes, dtype=np.uint8)
             frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
@@ -382,6 +394,9 @@ class CaptureMixin:
 
     def _capture_screen(self, *, force: bool = False) -> np.ndarray | None:
         """截取主屏幕画面，缩放到与摄像头同宽，返回 BGR numpy 数组。"""
+        import cv2
+        import numpy as np
+
         try:
             if not self.cfg.get("include_pc_screen", False):
                 return None
@@ -400,6 +415,8 @@ class CaptureMixin:
     @staticmethod
     def _add_layer_label(frame: np.ndarray, text: str) -> np.ndarray:
         """给拼接图层加英文标签，帮助视觉模型区分摄像头事实和设备上下文。"""
+        import cv2
+
         if frame is None:
             return frame
         out = frame.copy()
@@ -432,6 +449,9 @@ class CaptureMixin:
         phone_screen_after: float | None = None,
     ) -> np.ndarray:
         """将摄像头画面（上）和主屏幕截图（下）上下拼接"""
+        import cv2
+        import numpy as np
+
         if not self.cfg.get("include_pc_screen", False):
             return self._combine_phone_screen_beside_camera(
                 cam_frame,
@@ -467,6 +487,9 @@ class CaptureMixin:
         phone_screen_after: float | None = None,
     ) -> np.ndarray:
         """Place a fresh phone screen to the left of the camera without cropping."""
+        import cv2
+        import numpy as np
+
         cam_layer = self._add_layer_label(
             cam_frame,
             "CAMERA VIEW - body/location source",
@@ -532,6 +555,8 @@ class CaptureMixin:
         phone_screen_after: float | None = None,
     ) -> np.ndarray:
         """把最近的手机屏幕截图缩到与电脑屏幕层同高，贴在左侧窄条。"""
+        import cv2
+
         try:
             from phone_screen import get_recent_phone_screen_path
             phone_path = get_recent_phone_screen_path(
@@ -570,6 +595,9 @@ class CaptureMixin:
         phone_screen_after: float | None = None,
     ) -> np.ndarray | None:
         """PC 屏幕跳过时，仍保留手机截图所在的下方窄层。"""
+        import cv2
+        import numpy as np
+
         try:
             from phone_screen import get_recent_phone_screen_path
             phone_path = get_recent_phone_screen_path(
@@ -628,6 +656,8 @@ class CaptureMixin:
         force_pc_screen: bool = False,
         phone_screen_after: float | None = None,
     ) -> tuple[bytes | None, bytes | None]:
+        import cv2
+
         with self._lock:
             if self._latest_frame is None:
                 return None, None
@@ -652,6 +682,8 @@ class CaptureMixin:
         force_pc_screen: bool = False,
         phone_screen_after: float | None = None,
     ) -> bytes | None:
+        import cv2
+
         with self._lock:
             if self._latest_frame is None:
                 return None
@@ -672,6 +704,8 @@ class CaptureMixin:
         phone_screen_after: float | None = None,
     ) -> bytes | None:
         """摄像头未开启时，仅截取 PC 屏幕 + 手机截屏，返回 JPEG bytes。"""
+        import cv2
+
         screen = None
         if self.cfg.get("include_pc_screen", False):
             screen = self._capture_screen(force=force_pc_screen)
@@ -704,6 +738,8 @@ class CaptureMixin:
 
 
     def save_screenshot(self, *, phone_screen_after: float | None = None) -> str | None:
+        import cv2
+
         frame = None
         with self._lock:
             if self._latest_frame is not None:
