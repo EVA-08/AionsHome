@@ -2,7 +2,7 @@ import importlib
 import unittest
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
-from routes import chatroom as chatroom_routes
+from routes.chatroom import legacy as chatroom_routes
 
 
 def _definition_module(fn):

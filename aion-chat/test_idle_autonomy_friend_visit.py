@@ -309,7 +309,7 @@ def test_run_friend_visit_uses_autonomy_trigger_and_saves_safe_homecoming(monkey
 
 def test_run_actor_once_dispatches_friend_visit(monkeypatch):
     monkeypatch.setattr(
-        autonomy,
+        autonomy.planner,
         "_select_action",
         AsyncMock(return_value={"action": "friend_visit", "reason": "想去问候", "message": ""}),
     )

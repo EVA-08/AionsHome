@@ -180,10 +180,10 @@ class ScheduleWeChatWiringTests(unittest.TestCase):
 
     def test_triggered_reply_paths_run_background_reply_postprocessing(self):
         schedule_source = (ROOT / "schedule.py").read_text(encoding="utf-8")
-        camera_source = (ROOT / "camera.py").read_text(encoding="utf-8")
+        camera_source = (ROOT / "camera" / "legacy.py").read_text(encoding="utf-8")
         location_source = (ROOT / "location.py").read_text(encoding="utf-8")
         chat_source = (ROOT / "services" / "chat_context.py").read_text(encoding="utf-8")
-        chatroom_source = (ROOT / "routes" / "chatroom.py").read_text(encoding="utf-8")
+        chatroom_source = (ROOT / "routes" / "chatroom" / "legacy.py").read_text(encoding="utf-8")
 
         self.assertIn("async def _process_background_reply_commands", schedule_source)
         self.assertIn("_process_background_reply_commands", camera_source[camera_source.index("async def _call_core"):camera_source.index("cam = CameraMonitor()")])

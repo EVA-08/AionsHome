@@ -67,7 +67,7 @@ class LastActiveChatRoutingTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch("autonomy.manager.get_connor_last_active", return_value="room_active"),
             patch("autonomy._latest_connor_room_id", new=AsyncMock(return_value="room_latest")),
-            patch("routes.chatroom._save_msg", save_msg),
+            patch("routes.chatroom.legacy._save_msg", save_msg),
         ):
             result = await _save_private_message("connor", "我看到你的朋友圈了。")
 
@@ -86,7 +86,7 @@ class LastActiveChatRoutingTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch("autonomy.manager.get_connor_last_active", return_value="room_active"),
             patch("autonomy._latest_connor_room_id", new=AsyncMock(return_value="room_latest")),
-            patch("routes.chatroom._save_msg", save_msg),
+            patch("routes.chatroom.legacy._save_msg", save_msg),
         ):
             result = await _save_private_message(
                 "connor",

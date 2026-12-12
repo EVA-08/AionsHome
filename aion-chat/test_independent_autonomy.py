@@ -110,7 +110,7 @@ class IndependentAutonomyTests(unittest.IsolatedAsyncioTestCase):
             actions["web_roam"] = actor == "connor"
             return {"enabled": True, "actions": actions}
 
-        with patch.object(autonomy, "get_actor_config", new=config), \
+        with patch.object(autonomy.planner, "get_actor_config", new=config), \
              patch.object(autonomy, "_ask_actor_json", new=AsyncMock(return_value={"action": "web_roam"})):
             aion = await autonomy._select_action("aion", manual=True)
             connor = await autonomy._select_action("connor", manual=True)
@@ -125,7 +125,7 @@ class IndependentAutonomyTests(unittest.IsolatedAsyncioTestCase):
             prompts.append(instruction)
             return {"action": "rest"}
 
-        with patch.object(autonomy, "get_actor_config", new=AsyncMock(return_value={
+        with patch.object(autonomy.planner, "get_actor_config", new=AsyncMock(return_value={
             "enabled": True,
             "actions": {key: False for key in autonomy.ACTION_DEFS if key != "rest"},
         })), patch.object(autonomy, "_ask_actor_json", new=ask):
@@ -139,8 +139,8 @@ class IndependentAutonomyTests(unittest.IsolatedAsyncioTestCase):
         for response in ({"action": "home_dynamics"}, {}, None, [], {"action": "rest"}, RuntimeError("offline")):
             ask = AsyncMock(side_effect=response) if isinstance(response, Exception) else AsyncMock(return_value=response)
             with self.subTest(response=response), \
-                 patch.object(autonomy, "get_actor_config", new=AsyncMock(return_value=cfg)), \
-                 patch.object(autonomy, "recent_niche_index", new=AsyncMock(return_value=[])), \
+                 patch.object(autonomy.planner, "get_actor_config", new=AsyncMock(return_value=cfg)), \
+                 patch.object(autonomy.planner, "recent_niche_index", new=AsyncMock(return_value=[])), \
                  patch.object(autonomy, "_ask_actor_json", new=ask):
                 result = await autonomy._select_action("connor")
                 self.assertNotIn("- rest:", ask.await_args.args[1])
@@ -149,7 +149,7 @@ class IndependentAutonomyTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(ask.await_count, 1)
 
     async def test_no_enabled_action_avoids_model_call(self):
-        with patch.object(autonomy, "get_actor_config", new=AsyncMock(return_value={"actions": {"rest": False}})), \
+        with patch.object(autonomy.planner, "get_actor_config", new=AsyncMock(return_value={"actions": {"rest": False}})), \
              patch.object(autonomy, "_ask_actor_json", new=AsyncMock(return_value={})) as ask:
             result = await autonomy._select_action("connor")
             self.assertEqual(result["action"], "rest")
@@ -408,10 +408,10 @@ class IndependentAutonomyTests(unittest.IsolatedAsyncioTestCase):
             "web_roam": True,
             "seeky_interaction": True,
         }
-        with patch.object(autonomy, "get_actor_config", new=AsyncMock(return_value={"actions": {**base_actions, "rest": True}})), \
-             patch.object(autonomy, "_is_idle_web_roam_available", return_value=True), \
-             patch.object(autonomy, "_recent_actor_actions", new=AsyncMock(return_value=[])), \
-             patch.object(autonomy, "recent_niche_index", new=AsyncMock(return_value=[])), \
+        with patch.object(autonomy.planner, "get_actor_config", new=AsyncMock(return_value={"actions": {**base_actions, "rest": True}})), \
+             patch.object(autonomy.planner, "_is_idle_web_roam_available", return_value=True), \
+             patch.object(autonomy.planner, "_recent_actor_actions", new=AsyncMock(return_value=[])), \
+             patch.object(autonomy.planner, "recent_niche_index", new=AsyncMock(return_value=[])), \
              patch.object(autonomy, "_ask_actor_json", new=ask):
             await autonomy._select_action("connor", manual=False)
 
@@ -420,10 +420,10 @@ class IndependentAutonomyTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(option_lines[-1].startswith("- rest:"))
 
         prompts.clear()
-        with patch.object(autonomy, "get_actor_config", new=AsyncMock(return_value={"actions": {**base_actions, "rest": False}})), \
-             patch.object(autonomy, "_is_idle_web_roam_available", return_value=True), \
-             patch.object(autonomy, "_recent_actor_actions", new=AsyncMock(return_value=[])), \
-             patch.object(autonomy, "recent_niche_index", new=AsyncMock(return_value=[])), \
+        with patch.object(autonomy.planner, "get_actor_config", new=AsyncMock(return_value={"actions": {**base_actions, "rest": False}})), \
+             patch.object(autonomy.planner, "_is_idle_web_roam_available", return_value=True), \
+             patch.object(autonomy.planner, "_recent_actor_actions", new=AsyncMock(return_value=[])), \
+             patch.object(autonomy.planner, "recent_niche_index", new=AsyncMock(return_value=[])), \
              patch.object(autonomy, "_ask_actor_json", new=ask):
             await autonomy._select_action("connor", manual=False)
 
@@ -455,13 +455,13 @@ class IndependentAutonomyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(enabled), set(manual_offered))
 
         prompts = []
-        with patch.object(autonomy, "get_actor_config", new=AsyncMock(return_value={"actions": {
+        with patch.object(autonomy.planner, "get_actor_config", new=AsyncMock(return_value={"actions": {
             "rest": True, "web_roam": True, "home_dynamics": True,
             "memory_browse": True, "seeky_interaction": True, "private_chat": True, "role_chat": True,
         }})), \
-             patch.object(autonomy, "_is_idle_web_roam_available", return_value=True), \
-             patch.object(autonomy, "_recent_actor_actions", new=AsyncMock(return_value=recent)), \
-             patch.object(autonomy, "recent_niche_index", new=AsyncMock(return_value=[])), \
+             patch.object(autonomy.planner, "_is_idle_web_roam_available", return_value=True), \
+             patch.object(autonomy.planner, "_recent_actor_actions", new=AsyncMock(return_value=recent)), \
+             patch.object(autonomy.planner, "recent_niche_index", new=AsyncMock(return_value=[])), \
              patch.object(autonomy, "_ask_actor_json", new=AsyncMock(side_effect=lambda _a, p: (prompts.append(p), {"action": "web_roam"})[1])):
             await autonomy._select_action("connor", manual=False)
 
@@ -508,7 +508,7 @@ class IndependentAutonomyTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(1, sum(1 for item in non_rest if item in autonomy.INTERACTIVE_ACTIONS))
 
     async def test_autonomy_monitor_card_uses_autonomous_label_in_chatroom_and_private(self):
-        from routes import chatroom as chatroom_routes
+        from routes.chatroom import legacy as chatroom_routes
 
         snapshot = {"type": "monitor_camera_snapshot", "url": "/screenshots/monitor_camera_autonomy_wake_test.jpg"}
         monitor_context = camera.MonitorPromptContext(
