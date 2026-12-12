@@ -5,14 +5,8 @@ from __future__ import annotations
 import base64
 from typing import Any, Callable
 
-import httpx
-
 from ..chat.gemini import DEFAULT_GEMINI_SAFETY_SETTINGS
-from ..errors import (
-    TimeoutError as ProviderTimeoutError,
-    UpstreamError,
-    redact,
-)
+from ..errors import UpstreamError, redact
 from ..http import HttpJsonClient
 from .base import BaseImageProvider, IMAGE_GEN_TIMEOUT
 from .contracts import ImageCapabilities, ImageRequest, ImageResult, ProgressCallback
@@ -90,47 +84,18 @@ class GeminiImageProvider(BaseImageProvider):
         url = f"{self._base_url}/models/{model}:generateContent?key={secret}"
         timeout = request.timeout or IMAGE_GEN_TIMEOUT
 
-        try:
-            async with self._http.make_client(timeout) as client:
-                response = await client.post(url, json=payload)
-                response.raise_for_status()
-                data = response.json()
-        except httpx.TimeoutException as exc:
-            raise ProviderTimeoutError(
-                "Gemini 生图请求超时",
-                provider=self.provider_id,
-                capability=self.capability,
-                model=model,
-                detail=type(exc).__name__,
-            ) from None
-        except httpx.HTTPStatusError as exc:
-            detail = redact(exc.response.text, secret)
-            raise self._http.classify_response(
-                exc.response.status_code,
-                detail.encode("utf-8", errors="replace"),
-                exc.response.headers,
-                secret=secret,
-                provider=self.provider_id,
-                capability=self.capability,
-                model=model,
-            ) from None
-        except httpx.HTTPError as exc:
-            raise UpstreamError(
-                "Gemini 生图连接或响应异常",
-                provider=self.provider_id,
-                capability=self.capability,
-                model=model,
-                detail=type(exc).__name__,
-            ) from None
-        except ValueError as exc:  # invalid JSON body
-            raise UpstreamError(
-                "Gemini 生图响应无法解析",
-                provider=self.provider_id,
-                capability=self.capability,
-                model=model,
-                detail=redact(type(exc).__name__, secret),
-                code="bad_response",
-            ) from None
+        # Image creation is non-idempotent: never replay it on timeout/transport
+        # errors.  The shared client owns timeout/error/redaction mapping.
+        data = await self._http.post_json(
+            url,
+            json=payload,
+            timeout=timeout,
+            provider=self.provider_id,
+            capability=self.capability,
+            model=model,
+            secret=secret,
+            retryable=False,
+        )
 
         candidates = data.get("candidates") if isinstance(data, dict) else None
         if not candidates:

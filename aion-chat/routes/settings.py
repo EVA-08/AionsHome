@@ -18,7 +18,14 @@ import httpx
 
 import config
 from config import SETTINGS, get_key, get_sentinel_config, load_worldbook, save_worldbook, load_chat_status, TTS_CACHE_DIR, TTS_CACHE_MAX_BYTES, THEATER_TTS_CACHE_DIR, normalize_custom_model_routes, normalize_sentinel_route, visible_models, resolve_model_transport_mode, model_supports_safe_live
-from tts import cleanup_tts_cache_dir, _request_tts_audio, EDGE_VOICES, MINIMAX_TTS_MODELS, MINIMAX_VOICE_PREFIX
+from tts import (
+    cleanup_tts_cache_dir,
+    list_provider_voices,
+    _request_tts_audio,
+    EDGE_VOICES,
+    MINIMAX_TTS_MODELS,
+    MINIMAX_VOICE_PREFIX,
+)
 from config import EXPRESSIVE_VOICE_DIR, validate_flowai_model
 from ws import manager
 import elevenlabs_tts
@@ -1094,21 +1101,12 @@ async def tts_voice_list():
                     "customName": f"{name} · 克隆音色",
                     "provider": "minimax",
                 })
-    key = get_key("siliconflow")
     if not tts_status["siliconflow"].ready:
         return {"voices": minimax_voices + eleven_voices + edge_voices, "error": eleven_error}
     try:
-        async with httpx.AsyncClient(timeout=15) as client:
-            resp = await client.get(
-                "https://api.siliconflow.cn/v1/audio/voice/list",
-                headers={"Authorization": f"Bearer {key}"}
-            )
-        if resp.status_code != 200:
-            return {"voices": minimax_voices + eleven_voices + edge_voices, "error": "硅基流动音色暂时不可用。" + eleven_error}
-        data = resp.json()
-        voices = data.get("result") or data.get("voices") or data.get("data") or []
+        voices = await list_provider_voices("siliconflow")
         return {"voices": [{**v, "provider": "siliconflow"} for v in voices] + minimax_voices + eleven_voices + edge_voices, "error": eleven_error}
-    except Exception as e:
+    except Exception:
         return {"voices": minimax_voices + eleven_voices + edge_voices, "error": "硅基流动音色暂时不可用。" + eleven_error}
 
 

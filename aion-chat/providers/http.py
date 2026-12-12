@@ -286,10 +286,11 @@ class HttpJsonClient:
 
         if response.status_code != 200:
             body = await response.aread()
-            raise error_for_status(
+            raise self.classify_response(
                 response.status_code,
-                detail=_detail_from_body(body, secret),
-                retry_after=_retry_after_seconds(response.headers.get("retry-after")),
+                body,
+                response.headers,
+                secret=secret,
                 provider=provider,
                 capability=capability,
                 model=model,
@@ -381,7 +382,7 @@ class HttpJsonClient:
                         await self._sleep(self._delay(attempt, retry_after))
                         attempt += 1
                         continue
-                    raise error_for_status(
+                    error = error_for_status(
                         response.status_code,
                         detail=detail,
                         retry_after=retry_after,
@@ -392,6 +393,10 @@ class HttpJsonClient:
                             (body or b"").decode("utf-8", errors="replace"), secret
                         ),
                     )
+                    code = _error_code_from_body(body)
+                    if code:
+                        error.code = code
+                    raise error
                 try:
                     return _json.loads(body or b"")
                 except (TypeError, ValueError):
@@ -481,13 +486,16 @@ class HttpJsonClient:
         retryable: bool = False,
         max_retries: int | None = None,
         retry_statuses: frozenset[int] | None = None,
+        follow_redirects: bool = False,
     ) -> httpx.Response:
         """Perform one non-streaming request and map failures.
 
         Unlike :meth:`iter_sse` this never inspects the body: binary audio and
         JSON payloads both come back as the raw ``httpx.Response``.  Retries
         are opt-in per call because providers such as ElevenLabs bill a lost
-        response and must never replay a synthesis.
+        response and must never replay a synthesis.  Only the HTTP arguments a
+        verb accepts are forwarded, so ``GET`` (voice catalogs, downloads)
+        works alongside ``POST``.
         """
         retries = self._max_retries if max_retries is None else max(0, int(max_retries))
         statuses = self._retry_statuses if retry_statuses is None else frozenset(retry_statuses)
@@ -499,9 +507,18 @@ class HttpJsonClient:
             try:
                 async with self._make_client(timeout) as client:
                     verb = getattr(client, method.lower())
-                    response = await verb(
-                        url, headers=headers, params=params, json=json, data=data
-                    )
+                    kwargs: dict[str, Any] = {}
+                    if headers is not None:
+                        kwargs["headers"] = headers
+                    if params is not None:
+                        kwargs["params"] = params
+                    if json is not None:
+                        kwargs["json"] = json
+                    if data is not None:
+                        kwargs["data"] = data
+                    if follow_redirects:
+                        kwargs["follow_redirects"] = True
+                    response = await verb(url, **kwargs)
                     if response.status_code != 200:
                         retry_after = _retry_after_seconds(_header(response, "retry-after"))
                         if (
@@ -546,6 +563,170 @@ class HttpJsonClient:
                 ) from None
             except httpx.HTTPError as exc:
                 if retryable and attempt < retries:
+                    log.info(
+                        "provider transport retry provider=%s capability=%s attempt=%s",
+                        provider, capability, attempt + 1,
+                    )
+                    await self._sleep(self._delay(attempt, None))
+                    attempt += 1
+                    continue
+                raise UpstreamError(
+                    "Provider 上游连接失败",
+                    provider=provider,
+                    capability=capability,
+                    model=model,
+                    detail=redact(type(exc).__name__, secret),
+                ) from None
+
+    async def iter_sse_or_json(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: Mapping[str, str] | None = None,
+        json: Any = None,
+        data: Any = None,
+        files: Any = None,
+        timeout: Any = None,
+        cancel_event: Any = None,
+        provider: str = "",
+        capability: str = "",
+        model: str = "",
+        retryable: bool = False,
+        max_retries: int | None = None,
+        retry_statuses: frozenset[int] | None = None,
+        secret: str = "",
+    ) -> AsyncIterator[tuple[str, Any]]:
+        """Stream either SSE ``data:`` payloads or one non-SSE JSON body.
+
+        Image endpoints occasionally ignore ``stream: true`` and answer with a
+        normal JSON document.  This shared method detects the content type,
+        applies the same timeout/retry/error/redaction policy as
+        :meth:`iter_sse`, and yields ``("sse", payload)`` or ``("json", body)``.
+        Callers that must never replay a non-idempotent request pass
+        ``retryable=False``; the official OpenAI image stream alone opts into
+        its documented single transport retry with
+        ``retryable=True, max_retries=1, retry_statuses=frozenset()``.
+        """
+        retries = self._max_retries if max_retries is None else max(0, int(max_retries))
+        statuses = self._retry_statuses if retry_statuses is None else frozenset(retry_statuses)
+        attempt = 0
+        while True:
+            self._guard_cancel(
+                cancel_event, provider=provider, capability=capability, model=model
+            )
+            data_seen = False
+            try:
+                async with self._make_client(timeout) as client:
+                    stream_kwargs: dict[str, Any] = {
+                        "headers": headers or {},
+                        "json": json,
+                        "data": data,
+                        "files": files,
+                    }
+                    if timeout is not None:
+                        stream_kwargs["timeout"] = timeout
+                    async with client.stream(method, url, **stream_kwargs) as response:
+                        if self._on_stream is not None:
+                            self._on_stream(response)
+                        if response.status_code != 200:
+                            body = await response.aread()
+                            detail = _detail_from_body(body, secret)
+                            retry_after = _retry_after_seconds(
+                                getattr(response, "headers", {}).get("retry-after")
+                            )
+                            if (
+                                retryable
+                                and attempt < retries
+                                and response.status_code in statuses
+                            ):
+                                log.info(
+                                    "provider retry provider=%s capability=%s status=%s attempt=%s",
+                                    provider, capability, response.status_code, attempt + 1,
+                                )
+                                await self._sleep(self._delay(attempt, retry_after))
+                                attempt += 1
+                                continue
+                            raise self.classify_response(
+                                response.status_code,
+                                body,
+                                getattr(response, "headers", {}),
+                                secret=secret,
+                                provider=provider,
+                                capability=capability,
+                                model=model,
+                            )
+                        content_type = ""
+                        try:
+                            content_type = str(response.headers.get("content-type", "") or "")
+                        except Exception:  # pragma: no cover - injected fakes
+                            content_type = ""
+                        if "text/event-stream" not in content_type:
+                            body = await response.aread()
+                            try:
+                                payload = _json.loads(body or b"")
+                            except (TypeError, ValueError):
+                                raise UpstreamError(
+                                    "生图接口返回了无法解析的响应",
+                                    provider=provider,
+                                    capability=capability,
+                                    model=model,
+                                    code="bad_response",
+                                    retryable=False,
+                                ) from None
+                            yield ("json", payload)
+                            return
+                        async for line in response.aiter_lines():
+                            self._guard_cancel(
+                                cancel_event,
+                                provider=provider,
+                                capability=capability,
+                                model=model,
+                            )
+                            payload = sse_data(line)
+                            if payload is None:
+                                continue
+                            data_seen = True
+                            yield ("sse", payload)
+                if not data_seen:
+                    if retryable and attempt < retries:
+                        log.info(
+                            "provider empty-stream retry provider=%s capability=%s attempt=%s",
+                            provider, capability, attempt + 1,
+                        )
+                        await self._sleep(self._delay(attempt, None))
+                        attempt += 1
+                        continue
+                    raise UpstreamError(
+                        "模型未返回内容",
+                        provider=provider,
+                        capability=capability,
+                        model=model,
+                        detail="empty stream",
+                        code="empty_stream",
+                        retryable=False,
+                    )
+                return
+            except ProviderError:
+                raise
+            except httpx.TimeoutException as exc:
+                if retryable and attempt < retries and not data_seen:
+                    log.info(
+                        "provider timeout retry provider=%s capability=%s attempt=%s",
+                        provider, capability, attempt + 1,
+                    )
+                    await self._sleep(self._delay(attempt, None))
+                    attempt += 1
+                    continue
+                raise ProviderTimeoutError(
+                    "Provider 请求超时",
+                    provider=provider,
+                    capability=capability,
+                    model=model,
+                    detail=redact(type(exc).__name__, secret),
+                ) from None
+            except httpx.HTTPError as exc:
+                if retryable and attempt < retries and not data_seen:
                     log.info(
                         "provider transport retry provider=%s capability=%s attempt=%s",
                         provider, capability, attempt + 1,

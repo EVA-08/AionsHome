@@ -83,9 +83,13 @@ def preset_env(presets, *, provider="existing", active_id="default", extra=None)
 
 class FakeImageGenResponse:
     status_code = 200
+    headers = {}
 
     def raise_for_status(self):
         return None
+
+    async def aread(self):
+        return json.dumps(self.json()).encode("utf-8")
 
     def json(self):
         image_data = base64.b64encode(sample_image()).decode("ascii")
@@ -224,10 +228,16 @@ class ImageGenerationModelTests(unittest.IsolatedAsyncioTestCase):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             store = AlbumStore(Path(tmpdir))
-            client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+            real_client = httpx.AsyncClient
+
+            def client_factory(*args, **kwargs):
+                # The shared client creates one connection per attempt, so the
+                # legacy one-retry path must be free to open a fresh client.
+                return real_client(transport=httpx.MockTransport(respond))
+
             with (
                 preset_env([preset(model='gpt-image-2.6-sunburst')]),
-                patch('image_gen.httpx.AsyncClient', return_value=client),
+                patch('image_gen.httpx.AsyncClient', new=client_factory),
                 patch('album.get_album_store', return_value=store),
             ):
                 filename = await image_gen.generate_image('画一盏小灯')
@@ -262,10 +272,14 @@ class ImageGenerationModelTests(unittest.IsolatedAsyncioTestCase):
                 payload = await retry.snapshot('两人在窗边喝茶', refs, False, 'connor')
             for ref in refs:
                 Path(ref['path']).unlink()
-            client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+            real_client = httpx.AsyncClient
+
+            def client_factory(*args, **kwargs):
+                return real_client(transport=httpx.MockTransport(respond))
+
             with (
                 preset_env([preset(model=model, base_url='https://relay.invalid')]),
-                patch('image_gen.httpx.AsyncClient', return_value=client),
+                patch('image_gen.httpx.AsyncClient', new=client_factory),
                 patch('album.get_album_store', return_value=store),
             ):
                 filename = await retry.generate(payload)
@@ -481,6 +495,7 @@ class ChatroomImageGenerationTests(unittest.IsolatedAsyncioTestCase):
     async def test_user_reference_keeps_distinct_bytes_and_labels_across_providers(self):
         import codex_image_gen
         import flowai_image_gen
+        from providers.image import flowai_session
         from contextlib import asynccontextmanager
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -576,9 +591,9 @@ class ChatroomImageGenerationTests(unittest.IsolatedAsyncioTestCase):
                 yield call
             with (
                 patch('image_gen.SECONDARY_REFERENCE_IMAGE_PATH', selfie_ref),
-                patch.object(flowai_image_gen, '_flow_session', flow_session),
-                patch.object(flowai_image_gen, '_upload_references', AsyncMock(return_value=['u1', 'u2'])) as up,
-                patch.object(flowai_image_gen, '_download_image', AsyncMock(return_value=sample_image())),
+                patch.object(flowai_session, '_flow_session', flow_session),
+                patch.object(flowai_session, '_upload_references', AsyncMock(return_value=['u1', 'u2'])) as up,
+                patch.object(flowai_session, '_download_image', AsyncMock(return_value=sample_image())),
                 patch.object(flowai_image_gen, 'save_generated_image', AsyncMock(return_value='album/f.png')),
             ):
                 await flowai_image_gen.generate_flowai_image(

@@ -39,7 +39,6 @@ from config import antigravity_model_supports_audio
 from stream_safety import StreamActivity
 from providers import (
     ActivityChunk,
-    BadRequestError as RegistryBadRequestError,
     CancelledError as ProviderCancelledError,
     ChatMessage,
     ChatPart,
@@ -51,6 +50,7 @@ from providers import (
     ToolCallChunk,
     UsageChunk,
     build_registry,
+    stream_fallback,
 )
 from providers.chat.cli_common import (
     build_cli_prompt as _build_cli_prompt_impl,
@@ -1650,15 +1650,20 @@ async def _stream_ai_chunks(messages: list, model_key: str, meta: dict | None = 
     }
     registry = _runtime_registry()
     chain = registry.fallback_chain("chat", primary=model_key)
-    visible_emitted = False
-    for index, name in enumerate(chain):
+
+    def _attempt(name: str):
         attempt_cfg = _attempt_config(name)
         provider_id = str(attempt_cfg.get("provider") or name)
-        builder = _request_builder(provider_id)
-        if builder is None:
-            yield f"[閿欒] 鏈煡 provider: {provider_id}"
-            return
-        try:
+        return provider_id, attempt_cfg, _request_builder(provider_id)
+
+    def _factory(name: str):
+        provider_id, attempt_cfg, builder = _attempt(name)
+
+        async def _stream():
+            if builder is None:
+                # Keep the legacy visible text; a missing builder is terminal.
+                yield f"[错误] 未知 provider: {provider_id}"
+                return
             async with provider_call(
                 provider_id,
                 model=attempt_cfg.get("model") or name,
@@ -1678,20 +1683,26 @@ async def _stream_ai_chunks(messages: list, model_key: str, meta: dict | None = 
                     provider_id, bound.stream(request), meta, legacy_errors=False
                 ):
                     tracker.observe(chunk)
-                    if _chunk_is_visible(chunk):
-                        visible_emitted = True
                     yield chunk
-            return
-        except ProviderCancelledError:
-            return
-        except RegistryProviderError as error:
-            last_attempt = index == len(chain) - 1
-            if visible_emitted or last_attempt:
-                formatted = _format_provider_error(provider_id, error, meta)
-                if formatted is not None:
-                    yield formatted
-                return
-            continue
+
+        return _stream()
+
+    def _label(name: str) -> str:
+        provider_id, _cfg, _builder = _attempt(name)
+        return provider_id
+
+    try:
+        async for chunk in stream_fallback(
+            chain, _factory, is_visible=_chunk_is_visible, label=_label
+        ):
+            yield chunk
+    except ProviderCancelledError:
+        return
+    except RegistryProviderError as error:
+        provider_id = str(getattr(error, "provider", "") or "")
+        formatted = _format_provider_error(provider_id, error, meta)
+        if formatted is not None:
+            yield formatted
 
 
 async def _filter_think_tags(chunks, meta, cancel_event):

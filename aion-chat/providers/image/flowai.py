@@ -54,9 +54,12 @@ def flowai_capabilities(model: str) -> ImageCapabilities:
 
 
 def _default_integration_enabled(name: str) -> bool:
-    from config import integration_enabled
+    """Safe default for direct adapter construction.
 
-    return integration_enabled(name)
+    Production composition always injects the integration probe; an uninjected
+    adapter must not import ``config`` nor silently enable the integration.
+    """
+    return False
 
 
 class FlowAIImageProvider(BaseImageProvider):

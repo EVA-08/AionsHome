@@ -12,13 +12,25 @@ from collections import deque
 from pathlib import Path
 import weakref
 
-from config import SETTINGS, get_key, integration_enabled, TTS_CACHE_DIR, TTS_CACHE_MAX_BYTES
+from config import (
+    SETTINGS,
+    configured_fallbacks,
+    get_key,
+    integration_enabled,
+    TTS_CACHE_DIR,
+    TTS_CACHE_MAX_BYTES,
+)
 from expressive_voice_markup import VOICE_SPAN, strip_voice_blocks
 from chat_web_cards import strip_drawings
 from link_preview import strip_urls_for_message
 from providers import ProviderError, build_registry
-from providers.errors import CancelledError as ProviderCancelledError
-from providers.tts.contracts import TtsRequest
+from providers.errors import (
+    BadRequestError,
+    CancelledError as ProviderCancelledError,
+    ConfigError as ProviderConfigError,
+    TimeoutError as ProviderTimeoutError,
+)
+from providers.tts.contracts import TtsRequest, split_voice
 
 log = logging.getLogger("tts")
 _message_streamers = weakref.WeakValueDictionary()
@@ -312,6 +324,9 @@ def _tts_config_snapshot() -> dict:
         "core": {
             "edge_tts_favorites": list(SETTINGS.get("edge_tts_favorites") or []),
         },
+        "models": {
+            "fallbacks": {"tts": list(configured_fallbacks("tts"))},
+        },
     }
 
 
@@ -323,14 +338,8 @@ def _tts_registry(*, integrations: dict | None = None):
     return build_registry(snapshot, _tts_secret, transports=transports)
 
 
-async def _request_tts_audio(text: str, voice: str, *, seq: int | None = None) -> bytes | None:
-    """Legacy synthesis entry; every provider call delegates to the Registry."""
-    # Every ordinary entry point, including background and manual TTS, excludes
-    # the complete expressive block. Only the voice attachment calls its provider directly.
-    text = strip_voice_blocks(strip_drawings(text)).strip()
-    text = _WIDGET_TTS_COMMAND.sub('', text).strip()
-    if not text:
-        return None
+async def _request_tts_audio_primary(text: str, voice: str, *, seq: int | None = None) -> bytes | None:
+    """Pre-fallback dispatch: the voice prefix selects exactly one provider."""
     if voice.startswith("elevenlabs:"):
         if not integration_enabled("elevenlabs"):
             log.warning("TTS: ElevenLabs 集成未开启，跳过合成 seq=%s", seq)
@@ -342,6 +351,92 @@ async def _request_tts_audio(text: str, voice: str, *, seq: int | None = None) -
     if voice.startswith(MINIMAX_VOICE_PREFIX):
         return await _request_minimax_tts_audio(text, voice[len(MINIMAX_VOICE_PREFIX):], seq=seq)
     return await _request_siliconflow_tts_audio(text, voice, seq=seq)
+
+
+def _tts_attempt_request(name: str, text: str, voice: str) -> TtsRequest:
+    """Build one explicit fallback attempt.
+
+    The voice prefix still selects the primary provider.  A fallback receives
+    the same provider-specific voice id (prefix stripped); voice ids are
+    provider-specific, so a fallback provider is only meaningful when the
+    operator configures a compatible voice.
+    """
+    provider_voice = split_voice(voice)[1]
+    if name == "siliconflow":
+        if not get_key("siliconflow"):
+            raise ProviderConfigError("无硅基流动 API Key", capability="tts")
+        return TtsRequest(text=text, voice=provider_voice)
+    if name == "minimax":
+        if not integration_enabled("minimax_tts"):
+            raise ProviderConfigError("MiniMax 语音集成未开启", capability="tts")
+        if not get_key("minimax"):
+            raise ProviderConfigError("无 MiniMax 订阅 Key", capability="tts")
+        if not provider_voice:
+            raise BadRequestError("MiniMax 音色 ID 为空", capability="tts")
+        model = str(SETTINGS.get("minimax_tts_model") or "speech-2.8-hd").strip()
+        if model not in MINIMAX_TTS_MODELS:
+            model = "speech-2.8-hd"
+        return TtsRequest(text=text, voice=provider_voice, model=model)
+    if name == "edge":
+        return TtsRequest(text=text, voice=provider_voice)
+    if name == "elevenlabs":
+        if not integration_enabled("elevenlabs"):
+            raise ProviderConfigError("ElevenLabs 语音集成未开启", capability="tts")
+        model = str(SETTINGS.get("elevenlabs_tts_model") or "eleven_v4")
+        return TtsRequest(text=text, voice=provider_voice, model=model)
+    raise ProviderConfigError(f"未知 TTS Provider: {name}", capability="tts")
+
+
+def _tts_final_error(exc: ProviderError, primary: str, seq: int | None) -> bytes | None:
+    """Map the final explicit-fallback failure back to the legacy surface."""
+    if primary in ("siliconflow", "minimax"):
+        log.warning("TTS API 错误: %s seq=%s", exc, seq)
+        return None
+    if primary == "edge":
+        # The free route historically surfaced the normalized provider error.
+        raise exc
+    if isinstance(exc, ProviderTimeoutError):
+        raise RuntimeError("ElevenLabs 连接失败或超时，请先检查官方用量再重试") from None
+    if exc.status_code:
+        raise RuntimeError(
+            f"ElevenLabs HTTP {exc.status_code}，请检查 Key、额度和音色权限"
+        ) from None
+    if exc.category == "upstream":
+        if "未返回有效音频" in str(exc):
+            raise RuntimeError("ElevenLabs 未返回有效音频") from None
+        raise RuntimeError(
+            "ElevenLabs 连接失败或超时，请先检查官方用量再重试"
+        ) from None
+    raise RuntimeError(str(exc))
+
+
+async def _request_tts_audio(text: str, voice: str, *, seq: int | None = None) -> bytes | None:
+    """Legacy synthesis entry; every provider call delegates to the Registry."""
+    # Every ordinary entry point, including background and manual TTS, excludes
+    # the complete expressive block. Only the voice attachment calls its provider directly.
+    text = strip_voice_blocks(strip_drawings(text)).strip()
+    text = _WIDGET_TTS_COMMAND.sub('', text).strip()
+    if not text:
+        return None
+    registry = _tts_registry()
+    primary = split_voice(voice)[0]
+    chain = registry.fallback_chain("tts", primary=primary)
+    if len(chain) <= 1:
+        # No explicit fallback: keep the pre-fallback call path exactly.
+        return await _request_tts_audio_primary(text, voice, seq=seq)
+    try:
+        audio = await registry.call_with_fallback(
+            "tts",
+            lambda name: registry.tts_by_provider(
+                name, voice=split_voice(voice)[1]
+            ).synthesize(_tts_attempt_request(name, text, voice)),
+            primary=primary,
+        )
+        return audio.data
+    except ProviderCancelledError:
+        raise
+    except ProviderError as exc:
+        return _tts_final_error(exc, primary, seq)
 
 
 async def _request_siliconflow_tts_audio(text: str, voice: str, *, seq: int | None = None) -> bytes | None:
@@ -393,6 +488,11 @@ async def _request_edge_tts_audio(text: str, voice: str) -> bytes:
     provider = _tts_registry().tts("edge:" + voice)
     audio = await provider.synthesize(TtsRequest(text=text, voice=voice))
     return audio.data
+
+
+async def list_provider_voices(provider_id: str) -> list[dict]:
+    """Ask a TTS adapter for its catalog; business code never lists voices itself."""
+    return await _tts_registry().tts_by_provider(provider_id).list_voices()
 
 
 async def synthesize_text_to_mp3(

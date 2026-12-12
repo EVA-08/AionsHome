@@ -74,6 +74,9 @@ class ModelCatalog:
         # Runtime callers pass the complete effective mapping, so built-ins are
         # already present; ``include_builtins=False`` avoids duplicating them
         # when rendering an already-composed (and possibly filtered) view.
+        # Runtime entries always win: the business layer composes the effective
+        # catalog (including operator overrides) and passes it in.  The built-in
+        # mirror above only fills keys the runtime snapshot does not provide.
         merged: dict[str, Mapping[str, Any]] = (
             dict(BUILTIN_GEMINI_MODELS) if include_builtins else {}
         )

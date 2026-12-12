@@ -21,7 +21,6 @@ import httpx
 from ..errors import (
     BadRequestError,
     ProviderError,
-    TimeoutError as ProviderTimeoutError,
     UpstreamError,
     redact,
 )
@@ -233,7 +232,6 @@ class OpenAIImageProvider(BaseImageProvider):
 
     async def _read_stream(
         self,
-        client: httpx.AsyncClient,
         url: str,
         api_key: str,
         kwargs: Mapping[str, Any],
@@ -241,109 +239,70 @@ class OpenAIImageProvider(BaseImageProvider):
         model: str,
         progress: ProgressCallback | None,
     ) -> dict[str, Any]:
+        # The official OpenAI image stream historically retried once on a
+        # transport error.  Keep that legacy behavior explicit in the shared
+        # client call: a single transport retry, but never retry an HTTP status
+        # or a response that already produced data (non-idempotent creation).
         timeout = httpx.Timeout(IMAGE_GEN_TIMEOUT, read=STREAM_IDLE_TIMEOUT)
-        for attempt in (1, 2):
+        events = self._http.iter_sse_or_json(
+            "POST",
+            url,
+            headers={"Authorization": f"Bearer {api_key}"},
+            json=kwargs.get("json"),
+            data=kwargs.get("data"),
+            files=kwargs.get("files"),
+            timeout=timeout,
+            provider=self.provider_id,
+            capability=self.capability,
+            model=model,
+            secret=api_key,
+            retryable=True,
+            max_retries=1,
+            retry_statuses=frozenset(),
+        )
+        async for kind, payload in events:
+            if kind == "json":
+                return payload
             try:
-                async with client.stream(
-                    "POST",
-                    url,
-                    headers={"Authorization": f"Bearer {api_key}"},
-                    timeout=timeout,
-                    **kwargs,
-                ) as response:
-                    content_type = response.headers.get("content-type", "")
-                    if response.status_code >= 400 or "text/event-stream" not in content_type:
-                        content = await response.aread()
-                        if response.status_code >= 400:
-                            raise self._http.classify_response(
-                                response.status_code,
-                                content,
-                                response.headers,
-                                secret=api_key,
-                                provider=self.provider_id,
-                                capability=self.capability,
-                                model=model,
-                            )
-                        try:
-                            return json.loads(content)
-                        except ValueError:
-                            raise UpstreamError(
-                                "生图接口返回了无法解析的响应",
-                                provider=self.provider_id,
-                                capability=self.capability,
-                                model=model,
-                                code="bad_response",
-                            ) from None
-                    async for line in response.aiter_lines():
-                        if not line.startswith("data:"):
-                            continue
-                        try:
-                            event = json.loads(line[5:])
-                        except ValueError:
-                            continue
-                        kind = str(event.get("type") or "")
-                        if kind.endswith(".completed") and event.get("b64_json"):
-                            return {
-                                "data": [{"b64_json": event["b64_json"]}],
-                                "output_format": event.get("output_format", "png"),
-                            }
-                        if kind.endswith(".partial_image") and progress is not None:
-                            maybe = progress(
-                                {
-                                    "type": kind,
-                                    "partial_image_index": event.get(
-                                        "partial_image_index"
-                                    ),
-                                }
-                            )
-                            if hasattr(maybe, "__await__"):
-                                await maybe
-                        if kind == "error" or kind.endswith(".failed"):
-                            error = (
-                                event.get("error")
-                                if isinstance(event.get("error"), dict)
-                                else event
-                            )
-                            raise UpstreamError(
-                                "生图生成中途失败",
-                                provider=self.provider_id,
-                                capability=self.capability,
-                                model=model,
-                                code=_valid_code(
-                                    error.get("code") or error.get("type")
-                                ),
-                                detail=redact(str(error)[:200], api_key),
-                            )
-                    raise httpx.RemoteProtocolError(
-                        "image stream ended before completion"
-                    )
-            except ProviderError:
-                raise
-            except httpx.TransportError as exc:
-                if attempt == 2:
-                    if isinstance(exc, httpx.TimeoutException):
-                        raise ProviderTimeoutError(
-                            "生图请求超时",
-                            provider=self.provider_id,
-                            capability=self.capability,
-                            model=model,
-                            detail=type(exc).__name__,
-                        ) from None
-                    raise UpstreamError(
-                        "生图接口连接中断",
-                        provider=self.provider_id,
-                        capability=self.capability,
-                        model=model,
-                        detail=type(exc).__name__,
-                    ) from None
-                print(
-                    f"[image_gen] 流式生图连接中断（{type(exc).__name__}），重试一次"
+                event = json.loads(payload)
+            except ValueError:
+                continue
+            event_kind = str(event.get("type") or "")
+            if event_kind.endswith(".completed") and event.get("b64_json"):
+                return {
+                    "data": [{"b64_json": event["b64_json"]}],
+                    "output_format": event.get("output_format", "png"),
+                }
+            if event_kind.endswith(".partial_image") and progress is not None:
+                maybe = progress(
+                    {
+                        "type": event_kind,
+                        "partial_image_index": event.get("partial_image_index"),
+                    }
                 )
-        raise UpstreamError(  # pragma: no cover - loop always returns or raises
+                if hasattr(maybe, "__await__"):
+                    await maybe
+            if event_kind == "error" or event_kind.endswith(".failed"):
+                error = (
+                    event.get("error")
+                    if isinstance(event.get("error"), dict)
+                    else event
+                )
+                raise UpstreamError(
+                    "生图生成中途失败",
+                    provider=self.provider_id,
+                    capability=self.capability,
+                    model=model,
+                    code=_valid_code(error.get("code") or error.get("type")),
+                    detail=redact(str(error)[:200], api_key),
+                )
+        # The stream ended before a completed event.
+        raise UpstreamError(
             "生图接口连接中断",
             provider=self.provider_id,
             capability=self.capability,
             model=model,
+            code="stream_incomplete",
         )
 
     async def generate(
@@ -363,157 +322,119 @@ class OpenAIImageProvider(BaseImageProvider):
         )
         url, kwargs, _use_images, stream = self._build_request(request)
 
-        async with self._http.make_client(IMAGE_GEN_TIMEOUT) as client:
-            try:
-                if stream:
-                    body = await self._read_stream(
-                        client,
-                        url,
-                        api_key,
-                        kwargs,
-                        model=model,
-                        progress=progress,
-                    )
-                else:
-                    response = await client.post(
-                        url,
-                        headers={"Authorization": f"Bearer {api_key}"},
-                        **kwargs,
-                    )
-                    response.raise_for_status()
-                    body = response.json()
-            except ProviderError:
-                raise
-            except httpx.TimeoutException as exc:
-                raise ProviderTimeoutError(
-                    "生图请求超时",
-                    provider=self.provider_id,
-                    capability=self.capability,
+        try:
+            if stream:
+                body = await self._read_stream(
+                    url,
+                    api_key,
+                    kwargs,
                     model=model,
-                    detail=type(exc).__name__,
-                ) from None
-            except httpx.HTTPStatusError as exc:
-                raise self._http.classify_response(
-                    exc.response.status_code,
-                    exc.response.content,
-                    exc.response.headers,
-                    secret=api_key,
-                    provider=self.provider_id,
-                    capability=self.capability,
-                    model=model,
-                ) from None
-            except httpx.HTTPError as exc:
-                raise UpstreamError(
-                    "图片服务连接或响应异常",
-                    provider=self.provider_id,
-                    capability=self.capability,
-                    model=model,
-                    detail=type(exc).__name__,
-                ) from None
-            except ValueError as exc:
-                raise UpstreamError(
-                    "生图接口返回了无法解析的响应",
-                    provider=self.provider_id,
-                    capability=self.capability,
-                    model=model,
-                    detail=redact(type(exc).__name__, api_key),
-                    code="bad_response",
-                ) from None
-
-            if not isinstance(body, dict):
-                raise UpstreamError(
-                    "生图接口返回了无法解析的响应",
-                    provider=self.provider_id,
-                    capability=self.capability,
-                    model=model,
-                    code="bad_response",
+                    progress=progress,
                 )
-            source = _openai_image_source(
-                body, output_format=request.effective_format
-            )
-            if not source:
-                raise UpstreamError(
-                    "自定义接口响应中未找到图片",
-                    provider=self.provider_id,
-                    capability=self.capability,
-                    model=model,
-                    code="no_image",
-                )
-
-            if source.startswith("data:image/"):
-                header, encoded = source.split(",", 1)
-                if ";base64" not in header:
-                    raise BadRequestError(
-                        "图片数据不是 Base64 格式",
-                        provider=self.provider_id,
-                        capability=self.capability,
-                        model=model,
-                    )
-                try:
-                    image_bytes = base64.b64decode(encoded, validate=True)
-                except (ValueError, TypeError):
-                    raise UpstreamError(
-                        "图片数据不是有效的 Base64",
-                        provider=self.provider_id,
-                        capability=self.capability,
-                        model=model,
-                        code="bad_response",
-                    ) from None
-                mime = header[len("data:") :].split(";", 1)[0] or (
-                    "image/gif" if request.effective_format == "gif" else "image/png"
-                )
-            elif source.startswith(("https://", "http://")):
-                # Never send the relay key to the independent image CDN.
-                try:
-                    image_response = await client.get(source, follow_redirects=True)
-                    image_response.raise_for_status()
-                    image_bytes = image_response.content
-                    mime = (
-                        image_response.headers.get("content-type", "").split(";", 1)[0]
-                        or (
-                            "image/gif"
-                            if request.effective_format == "gif"
-                            else "image/png"
-                        )
-                    )
-                except httpx.TimeoutException as exc:
-                    raise ProviderTimeoutError(
-                        "生图下载超时",
-                        provider=self.provider_id,
-                        capability=self.capability,
-                        model=model,
-                        detail=type(exc).__name__,
-                    ) from None
-                except httpx.HTTPStatusError as exc:
-                    raise self._http.classify_response(
-                        exc.response.status_code,
-                        exc.response.content,
-                        exc.response.headers,
-                        secret=api_key,
-                        provider=self.provider_id,
-                        capability=self.capability,
-                        model=model,
-                    ) from None
-                except httpx.HTTPError as exc:
-                    raise UpstreamError(
-                        "图片下载失败",
-                        provider=self.provider_id,
-                        capability=self.capability,
-                        model=model,
-                        detail=type(exc).__name__,
-                    ) from None
             else:
+                # Image creation is non-idempotent; the shared client does not
+                # retry it by default.
+                response = await self._http.post(
+                    "POST",
+                    url,
+                    headers={"Authorization": f"Bearer {api_key}"},
+                    json=kwargs.get("json"),
+                    data=kwargs.get("data"),
+                    files=kwargs.get("files"),
+                    timeout=IMAGE_GEN_TIMEOUT,
+                    provider=self.provider_id,
+                    capability=self.capability,
+                    model=model,
+                    secret=api_key,
+                )
+                body = response.json()
+        except ProviderError:
+            raise
+        except ValueError as exc:
+            raise UpstreamError(
+                "生图接口返回了无法解析的响应",
+                provider=self.provider_id,
+                capability=self.capability,
+                model=model,
+                detail=redact(type(exc).__name__, api_key),
+                code="bad_response",
+            ) from None
+
+        if not isinstance(body, dict):
+            raise UpstreamError(
+                "生图接口返回了无法解析的响应",
+                provider=self.provider_id,
+                capability=self.capability,
+                model=model,
+                code="bad_response",
+            )
+        source = _openai_image_source(
+            body, output_format=request.effective_format
+        )
+        if not source:
+            raise UpstreamError(
+                "自定义接口响应中未找到图片",
+                provider=self.provider_id,
+                capability=self.capability,
+                model=model,
+                code="no_image",
+            )
+
+        if source.startswith("data:image/"):
+            header, encoded = source.split(",", 1)
+            if ";base64" not in header:
+                raise BadRequestError(
+                    "图片数据不是 Base64 格式",
+                    provider=self.provider_id,
+                    capability=self.capability,
+                    model=model,
+                )
+            try:
+                image_bytes = base64.b64decode(encoded, validate=True)
+            except (ValueError, TypeError):
                 raise UpstreamError(
-                    "不支持的图片地址格式",
+                    "图片数据不是有效的 Base64",
                     provider=self.provider_id,
                     capability=self.capability,
                     model=model,
                     code="bad_response",
-                )
-
-            return self._result(
-                image_bytes,
-                mime_type=mime,
-                output_format=request.effective_format,
-                model=model,
+                ) from None
+            mime = header[len("data:") :].split(";", 1)[0] or (
+                "image/gif" if request.effective_format == "gif" else "image/png"
             )
+        elif source.startswith(("https://", "http://")):
+            # Never send the relay key to the independent image CDN.
+            image_response = await self._http.request(
+                "GET",
+                source,
+                timeout=IMAGE_GEN_TIMEOUT,
+                follow_redirects=True,
+                provider=self.provider_id,
+                capability=self.capability,
+                model=model,
+                secret=api_key,
+            )
+            image_bytes = image_response.content
+            mime = (
+                image_response.headers.get("content-type", "").split(";", 1)[0]
+                or (
+                    "image/gif"
+                    if request.effective_format == "gif"
+                    else "image/png"
+                )
+            )
+        else:
+            raise UpstreamError(
+                "不支持的图片地址格式",
+                provider=self.provider_id,
+                capability=self.capability,
+                model=model,
+                code="bad_response",
+            )
+
+        return self._result(
+            image_bytes,
+            mime_type=mime,
+            output_format=request.effective_format,
+            model=model,
+        )

@@ -13,6 +13,7 @@ __all__ = ["SiliconFlowTtsProvider", "DEFAULT_MODEL", "DEFAULT_BASE_URL"]
 
 DEFAULT_MODEL = "FunAudioLLM/CosyVoice2-0.5B"
 DEFAULT_BASE_URL = "https://api.siliconflow.cn/v1/audio/speech"
+VOICE_LIST_URL = "https://api.siliconflow.cn/v1/audio/voice/list"
 DEFAULT_TIMEOUT = 30.0
 _MAX_ATTEMPTS = 3
 
@@ -86,3 +87,31 @@ class SiliconFlowTtsProvider:
                 await self._sleep(0.5 * (attempt + 1))
         assert last_error is not None
         raise last_error
+
+    async def list_voices(self) -> list[dict]:
+        """Return the provider catalog (the only place this HTTP call happens)."""
+        secret = self._get_secret("siliconflow_key") or ""
+        if not secret:
+            from ..errors import ConfigError
+
+            raise ConfigError(
+                "无硅基流动 API Key",
+                provider=self.provider_id,
+                capability="tts",
+                model=self.default_model,
+            )
+        data = await self._http.post_json(
+            VOICE_LIST_URL,
+            method="GET",
+            headers={"Authorization": f"Bearer {secret}"},
+            timeout=15,
+            provider=self.provider_id,
+            capability="tts",
+            model=self.default_model,
+            secret=secret,
+            retryable=False,
+        )
+        if not isinstance(data, dict):
+            return []
+        voices = data.get("result") or data.get("voices") or data.get("data") or []
+        return list(voices) if isinstance(voices, list) else []
