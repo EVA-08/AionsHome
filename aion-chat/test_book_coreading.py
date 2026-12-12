@@ -41,8 +41,8 @@ class CoreadingTests(unittest.IsolatedAsyncioTestCase):
                   patch.object(api, '_get_chat_context_merged', AsyncMock(return_value=[])),
                   patch.object(api, '_get_prev_summaries', AsyncMock(return_value=[])),
                   patch.object(api, '_is_connor_available', AsyncMock(return_value=True)),
-                  patch.object(api, 'MODELS', {'test': {}}),
-                  patch.object(api, 'DEFAULT_MODEL', 'test')):
+                  patch.object(api, 'model_catalog_entries', return_value={'test': {}}),
+                  patch.object(api, 'default_model_key', return_value='test')):
             p.start(); self.patches.append(p)
 
     async def set_segments(self, segments):

@@ -170,19 +170,46 @@ class QQProviderTests(unittest.IsolatedAsyncioTestCase):
         from qq_social.context import call_model
         from stream_safety import StreamActivity
 
-        async def agy(messages, model, *args, **kwargs):
-            yield ai_providers.CLI_STATUS_PREFIX + '正在回复'
-            yield StreamActivity()
-            yield 'AGY:' + model
-
-        async def vertex(messages, model, *args, **kwargs):
-            yield 'Vertex:' + model
+        from providers import StatusChunk, TextChunk
 
         models = {'qq-agy':{'provider':'antigravity_acp','model':'agy-model'},
                   'qq-vertex':{'provider':'vertex','model':'vertex-model'}}
-        with patch.dict(ai_providers.MODELS, models), \
-             patch('ai_providers.call_antigravity_acp', new=agy), \
-             patch('ai_providers._call_vertex_via_registry', new=vertex):
+
+        class Info:
+            def __init__(self, provider): self.provider = provider
+
+        class Catalog:
+            def get(self, key):
+                return Info(models[key]['provider']) if key in models else None
+
+        class Bound:
+            def __init__(self, provider): self.provider = provider
+
+            async def stream(self, request):
+                if self.provider == 'antigravity_acp':
+                    yield StatusChunk('正在回复')
+                    yield TextChunk('AGY:' + request.model)
+                else:
+                    yield TextChunk('Vertex:' + request.model)
+
+        class Registry:
+            catalog = Catalog()
+
+            def fallback_chain(self, capability, primary=None):
+                return (primary,)
+
+            def chat(self, name):
+                return Bound(models[name]['provider'])
+
+            def chat_by_provider(self, provider, model='', model_key=''):
+                return Bound(provider)
+
+        with patch.object(ai_providers, 'model_config', side_effect=lambda key: models.get(key)), \
+             patch.object(ai_providers, 'model_catalog_entries', return_value=models), \
+             patch.object(ai_providers, '_runtime_registry', return_value=Registry()), \
+             patch.object(ai_providers, 'resolve_model_key', side_effect=lambda key: key), \
+             patch.object(ai_providers, 'is_model_deprecated', return_value=False), \
+             patch('config.model_config', side_effect=lambda key: models.get(key)):
             for key, expected in [('qq-agy','AGY:agy-model'), ('qq-vertex','Vertex:vertex-model')]:
                 with self.subTest(model=key):
                     self.assertEqual(await call_model([{'role':'user','content':'你好'}], key), expected)

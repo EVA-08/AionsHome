@@ -1559,6 +1559,7 @@ def _http_client(
         sleep=options.get("sleep"),
         client=client,
         proxy=options.get("proxy"),
+        on_stream=options.get("on_stream"),
     )
 
 

@@ -17,7 +17,7 @@ from typing import Annotated, Any, Dict, Optional, Literal
 import httpx
 
 import config
-from config import SETTINGS, get_key, get_sentinel_config, load_worldbook, save_worldbook, load_chat_status, TTS_CACHE_DIR, TTS_CACHE_MAX_BYTES, THEATER_TTS_CACHE_DIR, normalize_custom_model_routes, normalize_sentinel_route, refresh_custom_models, iter_visible_models, resolve_model_transport_mode, model_supports_safe_live
+from config import SETTINGS, get_key, get_sentinel_config, load_worldbook, save_worldbook, load_chat_status, TTS_CACHE_DIR, TTS_CACHE_MAX_BYTES, THEATER_TTS_CACHE_DIR, normalize_custom_model_routes, normalize_sentinel_route, visible_models, resolve_model_transport_mode, model_supports_safe_live
 from tts import cleanup_tts_cache_dir, _request_tts_audio, EDGE_VOICES, MINIMAX_TTS_MODELS, MINIMAX_VOICE_PREFIX
 from config import EXPRESSIVE_VOICE_DIR, validate_flowai_model
 from ws import manager
@@ -93,7 +93,7 @@ async def list_models():
         await asyncio.shield(_agy_catalog_refresh)  # First run has no saved catalog yet.
     # Rendering comes from the Catalog built over the effective visible view;
     # the response contract (fields and relay-last ordering) is unchanged.
-    visible = [(key, cfg) for key, cfg in iter_visible_models() if isinstance(cfg, dict)]
+    visible = [(key, cfg) for key, cfg in visible_models() if isinstance(cfg, dict)]
     catalog = ModelCatalog(
         {key: cfg for key, cfg in visible},
         include_builtins=False,
@@ -563,7 +563,6 @@ async def update_settings(body: SettingsUpdate):
             updates[field] = getattr(body, field)
 
     # ── Custom routes (nested hydration by id) ──────────────────────────
-    routes_changed = False
     if body.custom_model_routes is not None:
         stored_routes = _stored_custom_routes()
         submitted_routes = _hydrate_secret_items(
@@ -581,7 +580,6 @@ async def update_settings(body: SettingsUpdate):
         updates["custom_model_routes"] = normalize_custom_model_routes(
             submitted_routes, hydrate_keys=False
         )
-        routes_changed = True
 
     netease_changed = False
     if _submitted(body, "netease_music_u"):
@@ -599,8 +597,6 @@ async def update_settings(body: SettingsUpdate):
     except config.ConfigLockTimeout as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
-    if routes_changed:
-        refresh_custom_models()
     if netease_changed:
         try:
             from music import reload_login

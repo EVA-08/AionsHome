@@ -315,7 +315,7 @@ def test_models_defaults_round_trip_and_empty_is_absent_safe(isolated_data_dir):
     config.apply_settings({"models_defaults": {}, "models_fallbacks": {}})
     assert config.configured_default("chat") == ""
     assert config.configured_fallbacks("chat") == ()
-    assert config.resolve_model_key("") == config.DEFAULT_MODEL
+    assert config.resolve_model_key("") == config.default_model_key()
 
 
 def test_registry_defaults_honor_models_defaults():

@@ -10,7 +10,6 @@ from generation_control import current_generation, spawn_generation_task
 import re, asyncio, logging, time
 from collections import deque
 from pathlib import Path
-import httpx
 import weakref
 
 from config import SETTINGS, get_key, integration_enabled, TTS_CACHE_DIR, TTS_CACHE_MAX_BYTES

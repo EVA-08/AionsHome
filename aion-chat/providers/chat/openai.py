@@ -199,7 +199,8 @@ class OpenAICompatibleChatProvider:
         url, model, api_key, headers = self._endpoint(request, route)
         payload = self._payload(request, model=model, url=url, route=route, stream=True)
 
-        async for data in self._http.iter_sse(
+        normal_stop_seen = False
+        data_iter = self._http.iter_sse(
             "POST",
             url,
             headers=headers,
@@ -210,10 +211,11 @@ class OpenAICompatibleChatProvider:
             capability="chat",
             model=model,
             secret=api_key,
-        ):
+        )
+        async for data in data_iter:
             self._check_cancel(request)
             if data == "[DONE]":
-                return
+                break
             try:
                 chunk = json.loads(data)
             except (TypeError, ValueError):
@@ -223,17 +225,14 @@ class OpenAICompatibleChatProvider:
 
             error = chunk.get("error")
             if error:
-                error_text = (
-                    error
-                    if isinstance(error, str)
-                    else json.dumps(error, ensure_ascii=False)
-                )
+                # Preserve the legacy compatibility surface, which yielded the
+                # raw SSE payload (not just the nested error object).
                 raise UpstreamError(
                     "Provider 返回错误",
                     provider=self.provider_id,
                     capability="chat",
                     model=model,
-                    detail=redact(error_text, api_key),
+                    detail=redact(data, api_key),
                     code="stream_error",
                 )
 
@@ -249,6 +248,7 @@ class OpenAICompatibleChatProvider:
             choice = (chunk.get("choices") or [{}])[0]
             if not isinstance(choice, dict):
                 choice = {}
+            normal_stop_seen = normal_stop_seen or choice.get("finish_reason") == "stop"
             delta = choice.get("delta") or {}
             if not isinstance(delta, dict):
                 delta = {}
@@ -257,8 +257,12 @@ class OpenAICompatibleChatProvider:
                 yield ReasoningChunk(str(reasoning))
             if delta.get("content"):
                 yield TextChunk(str(delta["content"]))
-            if choice.get("finish_reason") == "stop" and isinstance(usage, dict) and usage:
-                return
+            # A provider can split the stop marker and usage across frames;
+            # keep the last delta and close once both have arrived.
+            if normal_stop_seen and isinstance(usage, dict) and usage:
+                break
+        # Close the SSE response deterministically when we stop before EOF.
+        await data_iter.aclose()
 
     # ── non-streaming ──────────────────────────────────────────────
     async def complete(self, request: ChatRequest) -> ChatResult:

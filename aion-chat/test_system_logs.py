@@ -118,7 +118,7 @@ class SystemLogTests(unittest.IsolatedAsyncioTestCase):
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(respond), trust_env=False)
         meta = {}
-        with patch("ai_providers.httpx.AsyncClient", return_value=client):
+        with patch("providers.http.httpx.AsyncClient", return_value=client):
             chunks = [c async for c in ai_providers.call_custom_openai(
                 [{"role": "user", "content": "wake up"}],
                 {"base_url": "https://relay.example/v1", "model": "test-model"},
@@ -164,8 +164,12 @@ class SystemLogTests(unittest.IsolatedAsyncioTestCase):
         snapshot = dict(enabled=True,epoch=1,items=[],menus=[],proposals=[],preferences={},pending=[],errors=[])
         def generate(messages):
             return ai_providers.stream_ai(messages,"test-model",meta)
-        with patch.dict(ai_providers.MODELS,{"test-model":{"provider":"custom_openai","model":"test","base_url":"https://relay.example/v1"}}), \
-             patch.object(ai_providers.httpx,"AsyncClient",side_effect=client), \
+        route = {"provider":"custom_openai","model":"test","base_url":"https://relay.example/v1"}
+        with patch.object(ai_providers, "model_config", side_effect=lambda key: route if key == "test-model" else None), \
+             patch.object(ai_providers, "model_catalog_entries", return_value={"test-model": route}), \
+             patch.object(ai_providers, "resolve_model_key", side_effect=lambda key: key), \
+             patch.object(ai_providers, "is_model_deprecated", return_value=False), \
+             patch("providers.http.httpx.AsyncClient", side_effect=client), \
              patch.object(ai_providers,"with_current_device_context",side_effect=lambda msgs:msgs+[{"role":"user","content":"当前设备样例"}]), \
              patch.object(kitchen_chat.kitchen,"enabled",return_value=True), \
              patch.object(kitchen_chat.kitchen,"state",AsyncMock(return_value=snapshot)), \

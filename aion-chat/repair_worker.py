@@ -74,7 +74,7 @@ AION_DISCUSSION_TIMEOUT = 45
 
 
 async def reply_aion(store, job):
-    from config import DEFAULT_MODEL
+    from config import default_model_key
     from chatroom import load_chatroom_config
     from ai_providers import stream_ai, CLI_STATUS_PREFIX
     from repair_context import build_context
@@ -97,7 +97,7 @@ async def reply_aion(store, job):
     if image_parts:
         messages[-1]["content"] = [{"type": "text", "text": context + extra}, *image_parts[-4:]]
     cfg = load_chatroom_config()
-    key = cfg.get("aion_model") or DEFAULT_MODEL
+    key = cfg.get("aion_model") or default_model_key()
     result = ""
     meta = {}
     stream_id = job["id"] + actor

@@ -300,7 +300,7 @@ class RelayAudioRequestTests(unittest.IsolatedAsyncioTestCase):
             factory = fake_client_factory(FakeStreamResponse())
             with patch('ai_providers._resolve_attachment_path', return_value=source), patch(
                 'ai_providers.shutil.which', return_value=None
-            ), patch('ai_providers.httpx.AsyncClient', new=factory):
+            ), patch('providers.http.httpx.AsyncClient', new=factory):
                 chunks = [chunk async for chunk in ai_providers.call_custom_openai(
                     [{'role': 'user', 'content': 'transcript', 'attachments': [voice_attachment()]}],
                     {'model': 'test', 'base_url': 'https://relay.example/v1', 'audio': True})]
@@ -324,12 +324,9 @@ class RelayAudioRequestTests(unittest.IsolatedAsyncioTestCase):
                 factory = fake_client_factory(FakeStreamResponse())
                 history = [{'role': 'user', 'content': 'transcript', 'attachments': [voice_attachment()]}]
                 config.apply_settings({'custom_model_routes': routes})
-                with self.subTest(enabled=enabled), patch.dict(
-                    config.MODELS
-                ), patch.object(ai_providers, 'UPLOADS_DIR', Path(directory)), patch(
-                    'ai_providers.httpx.AsyncClient', new=factory
-                ):
-                    config.refresh_custom_models()
+                with self.subTest(enabled=enabled), patch.object(
+                    ai_providers, 'UPLOADS_DIR', Path(directory)
+                ), patch('providers.http.httpx.AsyncClient', new=factory):
                     _ = [chunk async for chunk in ai_providers.stream_ai(
                         history, 'test-relay-audio', include_device_context=False)]
                 content = factory.clients[0].calls[0][1]['json']['messages'][0]['content']
@@ -340,7 +337,6 @@ class RelayAudioRequestTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     self.assertEqual(content, 'transcript')
         config.apply_settings({'custom_model_routes': []})
-        config.refresh_custom_models()
 
     def test_browser_recordings_are_converted_to_wav_only_when_enabled(self):
         import io
@@ -391,7 +387,7 @@ class OfficialGeminiAudioRequestTests(unittest.IsolatedAsyncioTestCase):
                     _process_voice_attachments_in_history(history)
                     factory = fake_client_factory(FakeStreamResponse())
                     with patch.object(ai_providers, 'UPLOADS_DIR', Path(directory)), patch(
-                        'ai_providers.httpx.AsyncClient', new=factory
+                        'providers.http.httpx.AsyncClient', new=factory
                     ), patch('ai_providers.get_key', return_value='test'):
                         _ = [chunk async for chunk in ai_providers.stream_ai(
                             history, model_key, include_device_context=False)]

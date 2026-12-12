@@ -282,17 +282,12 @@ def load_settings() -> dict:
 def reload_settings() -> dict:
     """Refresh the shared view in place for long-lived processes (QQ worker).
 
-    Re-reads the store from disk into the same ``SETTINGS`` object and rebuilds
-    the runtime model catalog. Consumers must call this instead of mutating
-    ``SETTINGS`` from ``load_settings()`` across process boundaries.
+    Re-reads the store from disk into the same ``SETTINGS`` object. The model
+    catalog is computed on demand from this view, so no separate refresh step
+    is needed. Consumers must call this instead of mutating ``SETTINGS`` from
+    ``load_settings()`` across process boundaries.
     """
-    flat = load_settings()
-    try:
-        refresh_custom_models()
-    except NameError:
-        # ``refresh_custom_models`` is defined below during import.
-        pass
-    return flat
+    return load_settings()
 
 
 def get_secret(name: str) -> str:
@@ -832,15 +827,38 @@ def _antigravity_routes() -> dict:
     }
 
 
-def refresh_custom_models() -> None:
-    """根据配置存储里的自定义线路刷新运行时模型列表。"""
-    MODELS.clear()
-    MODELS.update(BUILTIN_MODELS)
-    MODELS.update(_antigravity_routes())
+def replace_antigravity_models(models: dict, *, persist: bool = False) -> None:
+    """Apply the AGY switches; save the whole catalog so newly enabled switches work after restart.
+
+    This only updates the source catalog (:data:`ANTIGRAVITY_MODELS`); the
+    effective model view is derived from it on demand.
+    """
+    if persist:
+        temporary = ANTIGRAVITY_MODELS_PATH.with_suffix(".tmp")
+        temporary.write_text(json.dumps(models, ensure_ascii=False, indent=2), encoding="utf-8")
+        temporary.replace(ANTIGRAVITY_MODELS_PATH)
+    models = {key: {**value, "vision": antigravity_model_supports_vision(value.get("model", "")),
+                   "audio": antigravity_model_supports_audio(value.get("model", ""))}
+              for key, value in models.items()
+              if value.get("model") in ANTIGRAVITY_CATALOG_MODELS}
+    ANTIGRAVITY_MODELS.clear()
+    ANTIGRAVITY_MODELS.update(models)
+
+
+def _effective_models() -> dict[str, dict]:
+    """Compose the effective model catalog from the current config snapshot.
+
+    Built on demand from :data:`BUILTIN_MODELS`, the saved ACP catalog and the
+    custom OpenAI-compatible routes in ``SETTINGS``. Every call returns fresh
+    dicts, so callers cannot mutate the source state through the result.
+    """
+    models: dict[str, dict] = {
+        key: dict(cfg) for key, cfg in BUILTIN_MODELS.items()
+    }
+    models.update({key: dict(cfg) for key, cfg in _antigravity_routes().items()})
     for route in normalize_custom_model_routes(SETTINGS.get("custom_model_routes")):
         for item in route.get("models", []):
-            key = item["key"]
-            MODELS[key] = {
+            models[item["key"]] = {
                 "provider": CUSTOM_OPENAI_PROVIDER,
                 "model": item["model"],
                 "vision": bool(item.get("vision", True)),
@@ -853,49 +871,41 @@ def refresh_custom_models() -> None:
                 "route_id": route["id"],
                 "route_name": route["name"],
             }
+    return models
 
 
-def replace_antigravity_models(models: dict, *, persist: bool = False) -> None:
-    """Apply the AGY switches; save the whole catalog so newly enabled switches work after restart."""
-    if persist:
-        temporary = ANTIGRAVITY_MODELS_PATH.with_suffix(".tmp")
-        temporary.write_text(json.dumps(models, ensure_ascii=False, indent=2), encoding="utf-8")
-        temporary.replace(ANTIGRAVITY_MODELS_PATH)
-    models = {key: {**value, "vision": antigravity_model_supports_vision(value.get("model", "")),
-                   "audio": antigravity_model_supports_audio(value.get("model", ""))}
-              for key, value in models.items()
-              if value.get("model") in ANTIGRAVITY_CATALOG_MODELS}
-    for key in _antigravity_routes():
-        MODELS.pop(key, None)
-    ANTIGRAVITY_MODELS.clear()
-    ANTIGRAVITY_MODELS.update(models)
-    MODELS.update(_antigravity_routes())
+def model_config(model_key: str | None) -> dict | None:
+    """Return one effective model entry, including the route API key.
 
-
-MODELS = {}
-refresh_custom_models()
-
-
-def model_catalog_entries() -> dict:
-    """Secret-free ``config.MODELS`` shape for building the Model Catalog.
-
-    ``config.MODELS`` remains the compatibility view until #61; this helper
-    keeps the Catalog seam free of nested route/preset API keys.
+    Runtime dispatch needs the relay key; every display/readiness consumer
+    should use :func:`model_catalog_entries` or :func:`visible_models`, which
+    never expose it.
     """
+    return _effective_models().get(_clean_text(model_key))
+
+
+def model_catalog_entries() -> dict[str, dict]:
+    """Secret-free effective model catalog for read-only consumers."""
     return {
         key: {name: value for name, value in cfg.items() if name != "api_key"}
-        for key, cfg in MODELS.items()
+        for key, cfg in _effective_models().items()
     }
 
 
 def model_supports_safe_live(model_key: str | None) -> bool:
     """Every registered route uses the same checked text stream."""
-    return _clean_text(model_key) in MODELS
+    return _clean_text(model_key) in _effective_models()
 
 
 def resolve_model_transport_mode(model_key: str | None) -> str:
     """Ignore historical overrides, including those saved by older clients."""
     return "safe_live"
+
+
+def _is_deprecated_entry(key: str, cfg: dict) -> bool:
+    if key in DEPRECATED_MODEL_KEYS:
+        return True
+    return (cfg.get("provider") or "") in DEPRECATED_MODEL_PROVIDERS
 
 
 def is_model_deprecated(model_key: str | dict | None) -> bool:
@@ -904,37 +914,40 @@ def is_model_deprecated(model_key: str | dict | None) -> bool:
     key = _clean_text(model_key)
     if key in DEPRECATED_MODEL_KEYS:
         return True
-    return (MODELS.get(key) or {}).get("provider", "") in DEPRECATED_MODEL_PROVIDERS
+    cfg = _effective_models().get(key) or {}
+    return (cfg.get("provider") or "") in DEPRECATED_MODEL_PROVIDERS
 
 
-def iter_visible_models():
-    for key, cfg in MODELS.items():
-        if not is_model_deprecated(key):
+def visible_models():
+    """Iterate the effective, non-deprecated catalog (secret-free)."""
+    for key, cfg in model_catalog_entries().items():
+        if not _is_deprecated_entry(key, cfg):
             yield key, cfg
 
 
-def _first_visible_model_key() -> str:
-    for key, _cfg in iter_visible_models():
+def default_model_key() -> str:
+    """First visible model key; ``""`` when no model is registered."""
+    for key, _cfg in visible_models():
         return key
     return ""
-
-
-DEFAULT_MODEL = _first_visible_model_key()
 
 
 def resolve_model_key(model_key: str | None) -> str:
     key = _clean_text(model_key)
     if key.startswith("AGY · "):  # Saved choices of the removed AGY CLI routes use ACP.
         key = key.replace("AGY · ", "AGY ACP · ", 1)
+    models = _effective_models()
     # ``models.defaults.chat`` is an operator override for an absent/unknown
     # saved key; an explicit visible key still wins.
-    candidates = [key, configured_default("chat"), _clean_text(DEFAULT_MODEL)]
-    for key in candidates:
-        if key in MODELS and not is_model_deprecated(key):
-            return key
-    for key, _cfg in iter_visible_models():
-        return key
-    return candidates[0] or candidates[1]
+    configured = configured_default("chat")
+    for candidate in (key, configured):
+        cfg = models.get(candidate)
+        if cfg is not None and not _is_deprecated_entry(candidate, cfg):
+            return candidate
+    for candidate, cfg in models.items():
+        if not _is_deprecated_entry(candidate, cfg):
+            return candidate
+    return key or configured
 
 # ── 摄像头默认配置 ───────────────────────────────
 DEFAULT_CAM_CFG = {

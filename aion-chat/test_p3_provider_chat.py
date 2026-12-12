@@ -378,9 +378,9 @@ class ModelCatalogTests(unittest.TestCase):
             self.assertEqual(legacy[key]["vision"], cfg.get("vision", True))
             self.assertEqual(legacy[key]["audio"], cfg.get("audio", False))
             self.assertEqual(legacy[key].get("thinking_level"), cfg.get("thinking_level"))
-        # The catalog never replaces the compatibility dict in this ticket.
-        self.assertIsInstance(config.MODELS, dict)
-        self.assertIn("官neon", config.MODELS)
+        # P3-T12: the effective catalog is the runtime source of truth.
+        self.assertFalse(hasattr(config, "MODELS"))
+        self.assertIn("官neon", config.model_catalog_entries())
 
 
 class ProviderImportTests(unittest.TestCase):

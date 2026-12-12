@@ -13,7 +13,7 @@ from ai_providers import CLI_STATUS_PREFIX, stream_ai
 from album import get_album_store
 import config
 import idle_autonomy_runtime
-from config import DEFAULT_MODEL, SETTINGS, load_worldbook, update_config
+from config import default_model_key, SETTINGS, load_worldbook, update_config
 from context_builder import fetch_merged_timeline, render_merged_timeline
 from database import get_db
 from active_window_state import last_user_private_conversation
@@ -425,8 +425,8 @@ async def _latest_conversation(*, prefer_user: bool = False) -> tuple[str, str] 
             cur = await db.execute("SELECT id, model FROM conversations ORDER BY updated_at DESC LIMIT 1")
             row = await cur.fetchone()
     if row:
-        return row["id"], row["model"] or DEFAULT_MODEL
-    return None, DEFAULT_MODEL
+        return row["id"], row["model"] or default_model_key()
+    return None, default_model_key()
 
 
 async def _aion_model() -> str:
@@ -440,7 +440,7 @@ async def _aion_model() -> str:
         except Exception:
             pass
     _, model = await _latest_conversation()
-    return model or DEFAULT_MODEL
+    return model or default_model_key()
 
 
 def _connor_model() -> str:
@@ -1050,7 +1050,7 @@ async def _save_aion_private_message(
             conv_id = f"conv_{int(now * 1000)}_idle"
             await db.execute(
                 "INSERT INTO conversations (id, title, model, created_at, updated_at) VALUES (?,?,?,?,?)",
-                (conv_id, "空闲消息", model or DEFAULT_MODEL, now, now),
+                (conv_id, "空闲消息", model or default_model_key(), now, now),
             )
         await db.commit()
     msg_id = f"msg_{time.time_ns()}_idle"

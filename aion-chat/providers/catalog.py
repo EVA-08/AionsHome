@@ -1,9 +1,9 @@
 """Model catalog: the single source of model-key metadata.
 
-This ticket only needs the built-in Gemini chat models.  The catalog accepts a
-read-only mapping (runtime passes a secret-stripped copy of ``config.MODELS``)
-and merges it over the built-in entries, so the existing compatibility view
-keeps working unchanged.
+The catalog accepts a read-only mapping (the runtime passes the secret-free
+``config.model_catalog_entries()`` view) and merges it over the built-in Gemini
+entries. ``legacy_view()`` preserves the historical dict shape for compatibility
+tests; there is no mutable ``config.MODELS`` view any more.
 """
 
 from __future__ import annotations
@@ -134,9 +134,9 @@ class ModelCatalog:
         return iter(self._entries.values())
 
     def legacy_view(self) -> dict[str, dict[str, Any]]:
-        """Return the ``config.MODELS``-compatible mapping.
+        """Return the historical model-dict shape used by compatibility tests.
 
-        Fields and ordering follow the existing dict: provider/model/vision/
+        Fields and ordering follow the old mapping: provider/model/vision/
         audio/video plus any provider-specific keys (thinking_level,
         reasoning_effort, route metadata).  Secrets are never included.
         """

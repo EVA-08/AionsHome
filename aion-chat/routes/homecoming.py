@@ -12,7 +12,7 @@ from fastapi import APIRouter, Header, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
 from chatroom import load_chatroom_config
-from config import DATA_DIR, MODELS, SETTINGS
+from config import DATA_DIR, model_catalog_entries, SETTINGS
 from database import get_db
 from homecoming.contracts import (
     HOMECOMING_SCHEMA_VERSION,
@@ -219,7 +219,7 @@ async def build_homecoming_snapshot(
             sections = await build_snapshot_sections(db, now=now)
             route_bundle = build_portable_routes(
                 dict(SETTINGS),
-                dict(MODELS),
+                dict(model_catalog_entries()),
                 load_chatroom_config(),
             )
             snapshot_id = sha256_hex(canonical_json_bytes({

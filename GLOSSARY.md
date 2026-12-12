@@ -21,8 +21,16 @@ _Avoid_: 客户端、封装
 _Avoid_: 模型表、路由表
 
 **Model Catalog（模型目录）**:
-模型键到 provider、模型 ID、vision/audio/video/tools 能力与 reasoning 选项的映射。
-_Avoid_: 模型列表、MODELS
+模型键到 provider、模型 ID、vision/audio/video/tools 能力与 reasoning 选项的映射。运行时的有效目录由配置快照按需组合（内置模型 + ACP 目录 + 自定义线路 + `models.defaults`），只读访问器为 `model_config` / `model_catalog_entries` / `visible_models` / `default_model_key` / `resolve_model_key`。
+_Avoid_: 模型列表、MODELS、`config.MODELS`
+
+**UsageSink（用量出口）**:
+Registry 边界每次尝试记录一条 `UsageRecord` 的出口；业务侧 `SystemLogUsageSink` 把它写入 system log，显式 fallback 的每次尝试各记一条。
+_Avoid_: 用量表、token 日志
+
+**Compatibility entry point（兼容入口）**:
+调用方继续使用的旧函数名（如 `stream_ai`、`generate_image`、`get_embedding`），实现上只是 Registry 的薄委托，不直接发外部请求。
+_Avoid_: 旧接口、遗留 API
 
 **Route（线路）**:
 用户在设置页选择的模型条目；一个 route 指向 Model Catalog 中的一个模型键。
@@ -53,3 +61,7 @@ _Avoid_: Key、Token
 **Ready / Enabled**:
 `enabled` 表示用户是否开启；`ready` 表示开启且必需配置/密钥完整、可以实际调用。
 _Avoid_: 可用、激活
+
+## Provider 文档
+
+架构、六个 Capability 的 Adapter 清单、外部调用审计与兼容入口见 `docs/providers.md`；决策记录见 `docs/adr/0001-capability-provider-layer.md`。

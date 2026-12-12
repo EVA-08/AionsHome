@@ -8,12 +8,12 @@ from datetime import datetime, timedelta
 
 import aiosqlite, httpx
 
-from config import get_embedding_config, load_worldbook, load_digest_anchor, save_digest_anchor, DEFAULT_MODEL
+from config import get_embedding_config, load_worldbook, load_digest_anchor, save_digest_anchor, default_model_key
 from providers import EmbeddingRequest, build_registry
 from database import get_db
 from model_json import extract_json_object
 from ws import manager
-from system_logs import logged_ai_call
+from system_logs import provider_call
 
 # ── 向量工具 ──────────────────────────────────────
 EMBEDDING_MODEL = "gemini-embedding-001"
@@ -610,6 +610,21 @@ async def _sentinel_call(
     from providers import ChatMessage, ChatPart, ChatRequest
 
     route = _sentinel_registry().sentinel(scfg)
+    label = "sentinel_vision" if img_b64 else "sentinel_text"
+    async with provider_call(
+        label,
+        model=route.model,
+        messages=[{"role": "user", "content": prompt}],
+    ) as tracker:
+        result = await _complete_sentinel_route(route, prompt, img_b64, mime_type, timeout)
+        tracker.set_response(result)
+        return result
+
+
+async def _complete_sentinel_route(route, prompt, img_b64, mime_type, timeout):
+    """Run the resolved sentinel chat route (kept separate for one-log scoping)."""
+    from providers import ChatMessage, ChatPart, ChatRequest
+
     if img_b64:
         message = ChatMessage(
             role="user",
@@ -636,13 +651,11 @@ async def _sentinel_call(
     return (result.text or "").strip()
 
 
-@logged_ai_call("sentinel_text")
 async def _call_sentinel_text(scfg: dict, prompt: str, timeout: int = 60) -> str | None:
     """统一调用哨兵模型（纯文本），线路由 Registry 解析。"""
     return await _sentinel_call(scfg, prompt, timeout=timeout)
 
 
-@logged_ai_call("sentinel_vision")
 async def _call_sentinel_vision(scfg: dict, prompt: str, img_b64: str, mime_type: str = "image/jpeg", timeout: int = 60) -> str | None:
     """统一调用哨兵模型（带图片），线路由 Registry 解析。"""
     return await _sentinel_call(
@@ -1110,8 +1123,8 @@ async def _get_active_model_and_conv() -> tuple[str, str | None]:
         )
         row = await cur.fetchone()
     if row:
-        return row["model"] or DEFAULT_MODEL, row["id"]
-    return DEFAULT_MODEL, None
+        return row["model"] or default_model_key(), row["id"]
+    return default_model_key(), None
 
 
 async def _generate_digest_diary(

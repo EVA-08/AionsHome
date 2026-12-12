@@ -574,8 +574,11 @@ class StreamAiVisibleEquivalenceTests(unittest.IsolatedAsyncioTestCase):
             "api_key": SECRET,
         }
         with (
-            patch.dict(ai_providers.MODELS, {"unit-relay": route}),
-            patch("ai_providers.httpx.AsyncClient", return_value=client),
+            patch.object(ai_providers, "model_config", side_effect=lambda key: route if key == "unit-relay" else None),
+            patch.object(ai_providers, "model_catalog_entries", return_value={"unit-relay": route}),
+            patch.object(ai_providers, "resolve_model_key", side_effect=lambda key: key),
+            patch.object(ai_providers, "is_model_deprecated", return_value=False),
+            patch("providers.http.httpx.AsyncClient", return_value=client),
         ):
             chunks = [
                 chunk
@@ -598,11 +601,16 @@ class StreamAiVisibleEquivalenceTests(unittest.IsolatedAsyncioTestCase):
     async def test_stream_ai_vertex_auth_failure_keeps_legacy_visible_text(self):
         import ai_providers
 
+        from providers.chat.vertex import VertexChatProvider
+
         route = {"provider": "vertex", "model": VERTEX_MODEL}
         with (
-            patch.dict(ai_providers.MODELS, {"unit-vertex": route}),
-            patch(
-                "ai_providers._vertex_credentials",
+            patch.object(ai_providers, "model_config", side_effect=lambda key: route if key == "unit-vertex" else None),
+            patch.object(ai_providers, "model_catalog_entries", return_value={"unit-vertex": route}),
+            patch.object(ai_providers, "resolve_model_key", side_effect=lambda key: key),
+            patch.object(ai_providers, "is_model_deprecated", return_value=False),
+            patch.object(
+                VertexChatProvider, "_token_endpoint",
                 side_effect=FileNotFoundError("missing credentials"),
             ),
         ):
