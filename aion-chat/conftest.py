@@ -300,6 +300,7 @@ def smoke_fake_providers(
     from routes import chat as chat_routes
     from routes import memory_library as memory_library_routes
     from routes import settings as settings_routes
+    from services import chat_send as chat_send_service
 
     fakes = SmokeFakeProviders()
 
@@ -336,6 +337,9 @@ def smoke_fake_providers(
         return None
 
     # Centralised provider patch points: P3 only retargets these four lines.
+    # ``send`` generation runs in its service; the remaining private-chat
+    # generation paths (edit-resend/regenerate/read-stamp) still live in legacy.
+    monkeypatch.setattr(chat_send_service, "stream_ai", fake_stream_ai)
     monkeypatch.setattr(chat_routes.legacy, "stream_ai", fake_stream_ai)
     monkeypatch.setattr(settings_routes, "_request_tts_audio", fake_tts)
     monkeypatch.setattr(image_gen, "generate_chat_image", fake_generate_chat_image)

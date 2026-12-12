@@ -10,7 +10,7 @@ import aiosqlite
 
 import book
 import database
-from routes.chat import legacy as chat_routes
+from routes import chat as chat_routes
 from routes.chatroom import legacy as chatroom_routes
 
 
@@ -352,30 +352,30 @@ class ReadingSelectionContextTests(unittest.IsolatedAsyncioTestCase):
 
                 patches = [
                     patch("kitchen.enabled", return_value=False),
-                    patch("routes.chat.legacy.validate_send", new=AsyncMock()),
-                    patch("routes.chat.legacy.attach_to_message", new=AsyncMock(side_effect=lambda _t, _id, msg, _r: (msg, None))),
-                    patch("routes.chat.legacy.record_aion_private_active", new=AsyncMock()),
+                    patch("routes.chat.send.validate_send", new=AsyncMock()),
+                    patch("services.chat_send.attach_to_message", new=AsyncMock(side_effect=lambda _t, _id, msg, _r: (msg, None))),
+                    patch("services.chat_send.record_aion_private_active", new=AsyncMock()),
                     patch("services.chat_context.resolve_model_key", return_value="unit-model"),
                     patch("services.chat_context.pick_random_model_from_pool", return_value=None),
-                    patch("routes.chat.legacy.fetch_merged_timeline", new=AsyncMock(return_value=[{"created_at": 10.0}])),
-                    patch("routes.chat.legacy.render_merged_timeline", side_effect=lambda *a, **k: [dict(m) for m in rendered_history]),
-                    patch("routes.chat.legacy.load_worldbook", return_value={}),
-                    patch("routes.chat.legacy._insert_private_ability_block", new=AsyncMock(return_value=0)),
-                    patch("routes.chat.legacy.instant_digest", new=AsyncMock(return_value={"keywords": ["灯塔"], "topic": "读书", "is_search_needed": False, "require_detail": False, "status": ""})),
-                    patch("routes.chat.legacy.build_health_summary", new=AsyncMock(return_value="")),
-                    patch("routes.chat.legacy.build_surfacing_memories", new=AsyncMock(return_value=([], set()))),
-                    patch("routes.chat.legacy.recall_memories", new=AsyncMock(return_value=([{"id": "m1", "type": "event", "content": "之前去过海边", "score": 0.9}], []))),
-                    patch("routes.chat.legacy.fetch_source_details", new=AsyncMock(return_value="")),
-                    patch("routes.chat.legacy.stream_ai", new=fake_stream_ai),
-                    patch("routes.chat.legacy.kitchen_stream", new=fake_kitchen_stream),
-                    patch("routes.chat.legacy.process_schedule_commands", new=AsyncMock(side_effect=lambda text, *a, **k: text)),
-                    patch("routes.chat.legacy._process_home_commands", new=AsyncMock(side_effect=lambda text: text)),
-                    patch("routes.chat.legacy.handle_luckin_commands", new=AsyncMock(side_effect=lambda text: (text, []))),
-                    patch("routes.chat.legacy._process_wish_commands", new=AsyncMock(side_effect=lambda text, **k: text)),
-                    patch("routes.chat.legacy._extract_reply_image_attachments", side_effect=lambda text: (text, [])),
-                    patch("routes.chat.legacy.luckin_payment_attachments", return_value=[]),
-                    patch("routes.chat.legacy.with_band_vibration_attachment", new=AsyncMock(side_effect=lambda message_id, attachments: attachments)),
-                    patch("routes.chat.legacy.export_conversation", new=AsyncMock()),
+                    patch("services.chat_send.fetch_merged_timeline", new=AsyncMock(return_value=[{"created_at": 10.0}])),
+                    patch("services.chat_send.render_merged_timeline", side_effect=lambda *a, **k: [dict(m) for m in rendered_history]),
+                    patch("services.chat_send.load_worldbook", return_value={}),
+                    patch("services.chat_send._insert_private_ability_block", new=AsyncMock(return_value=0)),
+                    patch("services.chat_send.instant_digest", new=AsyncMock(return_value={"keywords": ["灯塔"], "topic": "读书", "is_search_needed": False, "require_detail": False, "status": ""})),
+                    patch("services.chat_send.build_health_summary", new=AsyncMock(return_value="")),
+                    patch("services.chat_send.build_surfacing_memories", new=AsyncMock(return_value=([], set()))),
+                    patch("services.chat_send.recall_memories", new=AsyncMock(return_value=([{"id": "m1", "type": "event", "content": "之前去过海边", "score": 0.9}], []))),
+                    patch("services.chat_send.fetch_source_details", new=AsyncMock(return_value="")),
+                    patch("services.chat_send.stream_ai", new=fake_stream_ai),
+                    patch("services.chat_send.kitchen_stream", new=fake_kitchen_stream),
+                    patch("services.chat_send.process_schedule_commands", new=AsyncMock(side_effect=lambda text, *a, **k: text)),
+                    patch("services.chat_send.process_home_commands", new=AsyncMock(side_effect=lambda text: text)),
+                    patch("services.chat_send.handle_luckin_commands", new=AsyncMock(side_effect=lambda text: (text, []))),
+                    patch("services.chat_send.process_wish_commands", new=AsyncMock(side_effect=lambda text, **k: text)),
+                    patch("services.chat_send._extract_reply_image_attachments", side_effect=lambda text: (text, [])),
+                    patch("services.chat_send.luckin_payment_attachments", return_value=[]),
+                    patch("services.chat_send.with_band_vibration_attachment", new=AsyncMock(side_effect=lambda message_id, attachments: attachments)),
+                    patch("services.chat_send.export_conversation", new=AsyncMock()),
                     patch.object(chat_routes.manager, "broadcast", new=AsyncMock()),
                     patch.object(chat_routes.manager, "set_tts_fallback", new=Mock()),
                     patch.object(chat_routes.cam, "reset_patrol_timer"),

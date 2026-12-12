@@ -124,7 +124,7 @@ def test_command_notices_persist_but_never_enter_model_history(isolated, tmp_pat
 
 
 def test_real_private_and_group_prompt_assembly(isolated):
-    from routes.chat import legacy as chat
+    import services.chat_stream as chat
     import chatroom
     isolated.setattr(chat, 'with_current_device_context', lambda history, **kwargs: history)
     isolated.setattr(chatroom, 'with_current_device_context', lambda history, **kwargs: history)

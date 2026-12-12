@@ -8,14 +8,4 @@ and link previews are service concerns.
 
 from __future__ import annotations
 
-from typing import Any
-
-
-def parse_request_attachments(value: Any) -> list:
-    """Return the request's ``attachments`` field as a plain list.
-
-    Entries are deliberately left untouched: the external contract accepts
-    both URL strings and attachment objects, and de-duplication is owned by the
-    attachment service.
-    """
-    return list(value) if isinstance(value, list) else []
+from services.chat_attachments import parse_request_attachments  # noqa: F401 - facade
