@@ -62,6 +62,12 @@ _Avoid_: Key、Token
 `enabled` 表示用户是否开启；`ready` 表示开启且必需配置/密钥完整、可以实际调用。
 _Avoid_: 可用、激活
 
+## 安装与依赖
+
+**Dependency group（依赖组）**:
+一个可独立安装、可独立缺失的可选依赖集合。每组对应一个 `requirements-optional/<组>.txt` 文件；运行时只用 `find_spec` 探测是否就绪，并在设置页的 `dependencies` 中报告缺失模块、清单文件与安装命令。`core` 不是可选组，`requirements-full.txt` 是 core 与全部可选组的并集。
+_Avoid_: 可选功能、插件、扩展包
+
 ## Provider 文档
 
 架构、六个 Capability 的 Adapter 清单、外部调用审计与兼容入口见 `docs/providers.md`；决策记录见 `docs/adr/0001-capability-provider-layer.md`。
