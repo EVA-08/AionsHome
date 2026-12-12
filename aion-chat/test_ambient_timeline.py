@@ -31,7 +31,7 @@ class AmbientTimelineTests(unittest.TestCase):
 
 class AmbientRoutingTests(unittest.IsolatedAsyncioTestCase):
     async def test_sound_only_request_reaches_sentinel_and_reply_context_keeps_timeline(self):
-        from routes import chatroom as route
+        from routes.chatroom import legacy as route
         now = time.time() * 1000
         body = route.AmbientVoiceEvaluate(events=[
             {"kind": "humming", "start": now - 5000, "end": now - 1000}
@@ -53,7 +53,7 @@ class AmbientRoutingTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("哼歌", prompt)
 
     async def test_sentinel_prompt_receives_the_timestamped_context(self):
-        from routes import chatroom as route
+        from routes.chatroom import legacy as route
         timeline = "21:00:02 咳嗽\n21:00:12 哼歌\n21:00:30 说：盐放多了"
         call = AsyncMock(return_value='{"should_wake":false}')
         with patch.object(route, "get_sentinel_config", return_value={"ready": True}), \

@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-from routes import chatroom
+from routes.chatroom import legacy as chatroom
 import schedule
 
 

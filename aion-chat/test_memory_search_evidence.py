@@ -149,7 +149,7 @@ class MemoryEvidenceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_reply_routes_can_continue_search_and_save_only_final_answer(self):
         from routes.chat import legacy as chat
-        from routes import chatroom
+        from routes.chatroom import legacy as chatroom
         import schedule
 
         async with self.connect() as db:

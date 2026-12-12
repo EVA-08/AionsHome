@@ -35,7 +35,7 @@ class _FakeDbContext:
 
 class ChatroomWeChatSystemDisplayTests(unittest.IsolatedAsyncioTestCase):
     async def test_wechat_system_message_is_broadcast_for_realtime_frontend_display(self):
-        import routes.chatroom as chatroom_routes
+        import routes.chatroom.legacy as chatroom_routes
 
         fake_db = _FakeDb()
         queue = asyncio.Queue()

@@ -508,7 +508,7 @@ class IndependentAutonomyTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(1, sum(1 for item in non_rest if item in autonomy.INTERACTIVE_ACTIONS))
 
     async def test_autonomy_monitor_card_uses_autonomous_label_in_chatroom_and_private(self):
-        from routes import chatroom as chatroom_routes
+        from routes.chatroom import legacy as chatroom_routes
 
         snapshot = {"type": "monitor_camera_snapshot", "url": "/screenshots/monitor_camera_autonomy_wake_test.jpg"}
         monitor_context = camera.MonitorPromptContext(
