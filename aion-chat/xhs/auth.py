@@ -31,9 +31,8 @@ def _sync_logged_in_user(logged_in_user: dict[str, Any] | None, cfg: dict[str, A
         save_config(updates)
 
 async def check_login() -> dict:
-    # Late import: the worker client still lives in the xhs_lite compatibility
-    # module until P4-T06 moves it into xhs.client.
-    from xhs_lite import _call_worker
+    # Late import keeps the client patchable on its defining submodule.
+    from xhs.client import _call_worker
 
     cfg = load_config()
     if not has_xhs_auth(cfg):
@@ -87,8 +86,8 @@ async def _resolve_target_user_id(
     *,
     allow_empty: bool = False,
 ) -> tuple[str, str]:
-    # Late import: the worker client still lives in xhs_lite until P4-T06.
-    from xhs_lite import _call_worker
+    # Late import keeps the client patchable on its defining submodule.
+    from xhs.client import _call_worker
 
     target_user_id = str(cfg.get("target_user_id") or "").strip()
     target_resolved = str(cfg.get("target_resolved_user_id") or "").strip()

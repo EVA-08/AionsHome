@@ -28,6 +28,13 @@ _IDENTITY_NAMES = (
     "strip_xhs_share_text",
     "build_xhs_note_card",
     "resolve_xhs_share_card",
+    "_call_worker",
+    "_run_worker",
+    "_pace_before_request",
+    "_classify_worker_failure",
+    "_compute_read_delay",
+    "_compute_write_delay",
+    "_worker_subprocess_env",
 )
 
 
