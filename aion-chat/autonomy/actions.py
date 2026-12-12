@@ -2,8 +2,8 @@
 
 Each executor is the body of one autonomous action: private chat, web roam,
 role chat, album/memory browsing and the doodle board. Heavy or integration
-actions (friend visits, Seeky, wish pool, karaoke, XHS roam) stay with the
-manager module until their own tickets.
+actions (friend visits, Seeky, wish pool, home dynamics, XHS roam) live in
+``autonomy.integration``.
 """
 
 from __future__ import annotations
