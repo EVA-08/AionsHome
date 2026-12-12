@@ -179,12 +179,31 @@ def _requires_python_ok(wheel: WheelInfo) -> bool:
         return True
 
 
+# A distribution required by several optional groups is attributed to the
+# first group in this canonical order.  In particular lxml stays a ``reading``
+# transitive dependency (ebooklib / python-docx) even though akshare also needs
+# it, matching the P5 lxml decision.
+_OPTIONAL_GROUP_ORDER = (
+    "voice",
+    "camera",
+    "reading",
+    "music",
+    "finance",
+    "mcp",
+    "google",
+)
+
+
 def _group_rank(group: str) -> tuple[int, str]:
     if group == "core":
-        return (0, group)
+        return (0, "")
     if group == "dev":
-        return (2, group)
-    return (1, group)
+        return (2, "")
+    try:
+        index = _OPTIONAL_GROUP_ORDER.index(group)
+    except ValueError:
+        return (1, f"99:{group}")
+    return (1, f"{index:02d}")
 
 
 # ---------------------------------------------------------------------------
