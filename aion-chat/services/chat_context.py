@@ -23,7 +23,7 @@ from active_memory_search import (
 from activity import get_activity_summary_for_prompt, get_user_dynamics_for_prompt
 from ai_providers import CLI_STATUS_PREFIX, stream_ai
 from band_commands import with_band_vibration_attachment
-from camera import perform_cam_check
+from camera import CAM_CHECK_CMD, build_monitor_alert_data, perform_cam_check
 from capabilities import is_capability_enabled
 from chatroom import insert_private_assistant_message, pick_random_model_from_pool
 from config import SETTINGS, load_worldbook, model_catalog_entries, resolve_model_key
@@ -35,6 +35,8 @@ from schedule import ALARM_CMD, MONITOR_CMD, REMINDER_CMD, SCHEDULE_DEL_CMD, SCH
 from stream_reply import resolve_stream_failure
 from tts import TTSStreamer
 from web_search import (
+    WEB_EXTRACT_CMD_PATTERN,
+    WEB_SEARCH_CMD_PATTERN,
     WebCommandStreamFilter,
     clean_web_command_text,
     format_web_system_message,
@@ -47,6 +49,8 @@ ORPHAN_HOME_ARGS_PATTERN = re.compile(
     r'(?im)^\s*[^\n\[]+\|(?:mode|hvac_mode|temperature|temp|fan_mode|fan|swing_mode|swing)\s*=[^\n\]]*\]?\s*$'
 )
 TRANSFER_CMD_PATTERN = re.compile(r'\[转账[：:]\s*(-?\d+(?:\.\d+)?)\s*元\]')
+ACTIVITY_CHECK_PATTERN = re.compile(r'\[查看动态:(\d+)\]')
+POI_SEARCH_PATTERN = re.compile(r'\[POI_SEARCH:([^\]]+)\]')
 
 
 async def export_conversation(conv_id: str) -> None:
@@ -134,6 +138,90 @@ async def _guarded_cam_check(conv_id: str, model_key: str):
         await perform_cam_check(conv_id, model_key)
     finally:
         _cam_check_active.discard(conv_id)
+
+
+# ── 回复后条件触发的后续流程：触发条件与分发 ─────────
+def extract_followup_triggers(full_text: str) -> tuple[str, dict]:
+    """识别并剥离回复中的后续流程指令，返回清理后的文本与触发状态。
+
+    检测顺序与剥离顺序必须与搬移前的内联实现一致，以保证可见回复与持久化
+    状态不变。
+    """
+    cam_triggered = CAM_CHECK_CMD in full_text
+    if cam_triggered:
+        full_text = full_text.replace(CAM_CHECK_CMD, "").strip()
+
+    activity_match = ACTIVITY_CHECK_PATTERN.search(full_text)
+    activity_n = 0
+    if activity_match:
+        try:
+            activity_n = int(activity_match.group(1))
+        except (ValueError, IndexError):
+            activity_n = 6
+        activity_n = max(1, min(12, activity_n)) if activity_n > 0 else 6
+        full_text = ACTIVITY_CHECK_PATTERN.sub("", full_text).strip()
+
+    web_search_matches = WEB_SEARCH_CMD_PATTERN.findall(full_text)
+    web_extract_matches = WEB_EXTRACT_CMD_PATTERN.findall(full_text)
+    if web_search_matches or web_extract_matches:
+        full_text = clean_web_command_text(full_text)
+
+    poi_matches = POI_SEARCH_PATTERN.findall(full_text)
+    if poi_matches:
+        full_text = POI_SEARCH_PATTERN.sub("", full_text).strip()
+
+    return full_text, {
+        "cam_triggered": cam_triggered,
+        "activity_n": activity_n,
+        "web_search_matches": web_search_matches,
+        "web_extract_matches": web_extract_matches,
+        "poi_matches": poi_matches,
+    }
+
+
+async def dispatch_followup_triggers(
+    triggers: dict,
+    *,
+    conv_id: str,
+    model_key: str,
+    ai_msg_id: str,
+    queue: asyncio.Queue,
+) -> None:
+    """按原顺序推送后续流程事件并启动后台追加回复。"""
+    if triggers["cam_triggered"]:
+        cam_data = build_monitor_alert_data('监控查看', type='cam_check', conv_id=conv_id, model_key=model_key, msg_id=ai_msg_id)
+        await queue.put(cam_data)
+        await manager.broadcast({"type": "cam_check", "data": cam_data})
+        spawn_generation_task(_delayed_cam_check(conv_id, model_key), background=True)
+
+    if triggers["poi_matches"]:
+        poi_matches = triggers["poi_matches"]
+        poi_data = {'type': 'poi_search', 'conv_id': conv_id, 'categories': poi_matches, 'msg_id': ai_msg_id}
+        await queue.put(poi_data)
+        await manager.broadcast({"type": "poi_search", "data": poi_data})
+        spawn_generation_task(perform_poi_check(conv_id, model_key, poi_matches), background=True)
+
+    if triggers["web_search_matches"] or triggers["web_extract_matches"]:
+        web_search_matches = triggers["web_search_matches"]
+        web_extract_matches = triggers["web_extract_matches"]
+        web_data = {
+            'type': 'web_search',
+            'conv_id': conv_id,
+            'searches': web_search_matches,
+            'extracts': web_extract_matches,
+            'msg_id': ai_msg_id,
+        }
+        await queue.put(web_data)
+        await manager.broadcast({"type": "web_search", "data": web_data})
+        await _web_search_sys_msg(conv_id, web_search_matches, web_extract_matches, after_msg_id=ai_msg_id)
+        spawn_generation_task(perform_web_search_check(conv_id, model_key, web_search_matches, web_extract_matches), background=True)
+
+    if triggers["activity_n"] > 0:
+        activity_n = triggers["activity_n"]
+        activity_data = {'type': 'activity_check', 'conv_id': conv_id, 'n': activity_n, 'msg_id': ai_msg_id}
+        await queue.put(activity_data)
+        await manager.broadcast({"type": "activity_check", "data": activity_data})
+        spawn_generation_task(perform_activity_check(conv_id, model_key, activity_n), background=True)
 
 
 def _private_memory_status_text(worldbook: dict) -> str:
