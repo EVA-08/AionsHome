@@ -9,6 +9,7 @@ never imports FastAPI.
 from __future__ import annotations
 
 import asyncio
+import importlib
 import json
 import re
 import time
@@ -16,7 +17,6 @@ from typing import Any
 
 import hug_pillow_commands
 import lounge_visit_commands
-import music
 import wechat_bridge
 from config import SETTINGS, load_worldbook
 from context_builder import WISH_CMD_PATTERN
@@ -26,6 +26,21 @@ from mcp_client import mcp_manager
 from music_station import record_music_request
 from toy_profiles import allow_legacy as allow_legacy_toy, state as toy_selection_state
 from ws import manager
+
+
+class _LazyMusicModule:
+    """Resolve the optional ``music`` module on first attribute access (#102).
+
+    ``music`` (and therefore ``pyncm``) must not be imported with this core
+    service.  A module-level proxy keeps the existing ``chat.music`` patch
+    seam while deferring the import to the call site.
+    """
+
+    def __getattr__(self, attribute: str) -> Any:
+        return getattr(importlib.import_module("music"), attribute)
+
+
+music = _LazyMusicModule()
 
 # ``routes.music`` owns the public HTTP pattern; chat command parsing keeps the
 # same expression so stripping behavior is unchanged and this layer stays free
@@ -207,6 +222,7 @@ async def search_music_commands(text: str) -> tuple[str, list[str], list[dict]]:
         for keyword in matches:
             keyword = keyword.strip()
             try:
+                # Call-site resolution: the music group may be missing (#102).
                 results = await asyncio.to_thread(music.search_songs, keyword, limit=5)
                 if results:
                     song = results[0]

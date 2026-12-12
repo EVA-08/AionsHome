@@ -37,7 +37,6 @@ from date_theater import (
     scan_date_assets,
 )
 from chatroom import get_chatroom_names, load_chatroom_config
-from music import get_audio_url, search_songs
 from tts import TTSStreamer
 from ws import manager
 
@@ -193,6 +192,12 @@ def _validated_commands(commands: dict, assets: dict) -> dict:
 
 
 def _resolve_music_cards(keywords: list[str]) -> list[dict]:
+    # Call-site import: the optional music group may be missing (#102).
+    try:
+        from music import get_audio_url, search_songs
+    except Exception:
+        return []
+
     cards: list[dict] = []
     seen: set[int] = set()
     for keyword in keywords:

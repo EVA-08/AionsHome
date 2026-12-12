@@ -114,6 +114,18 @@ def _stop_camera() -> None:
     cam.close_camera()
 
 
+# ── music (#102) ─────────────────────────────────────────────────────────────
+# NetEase search/detail/stream and the 点歌台 API exist only with pyncm.
+# Importing the route modules inside the hook keeps `pyncm` (and the music
+# modules that rely on it) out of the core import path.
+def _register_music(app: Any) -> None:
+    from routes import music as music_routes
+    from routes import music_station as music_station_routes
+
+    app.include_router(music_routes.router)
+    app.include_router(music_station_routes.router)
+
+
 GROUP_ASSEMBLIES: dict[str, GroupAssembly] = {
     "finance": GroupAssembly(
         group_id="finance",
@@ -126,6 +138,10 @@ GROUP_ASSEMBLIES: dict[str, GroupAssembly] = {
         register=_register_camera,
         start=_start_camera,
         stop=_stop_camera,
+    ),
+    "music": GroupAssembly(
+        group_id="music",
+        register=_register_music,
     ),
 }
 
