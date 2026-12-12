@@ -1,8 +1,9 @@
 """Chatroom AI turn HTTP endpoints: send, reply-once, AI chat, state, abort,
 regenerate, edit-resend and ambient voice.
 
-Parsing, validation and SSE wrapping live here; orchestration lives in
-``services.chatroom_ai_turns`` and reply generation in
+Parsing, validation and SSE wrapping live here; turn orchestration lives in
+``services.chatroom_ai_turns``, regenerate/edit-resend/abort in
+``services.chatroom_regeneration`` and reply generation in
 ``services.chatroom_replies``.  This submodule contains no SQL.
 """
 

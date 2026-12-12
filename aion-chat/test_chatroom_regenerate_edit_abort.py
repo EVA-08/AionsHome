@@ -5,7 +5,7 @@ moves out of ``routes.chatroom.legacy``: status codes, SSE event names, response
 headers, persistence read back through the API/database, and cancellation.
 They run at the HTTP boundary so the assertions stay valid when the
 implementation moves to ``routes.chatroom.ai_turns`` and
-``services.chatroom_ai_turns``.
+``services.chatroom_regeneration``.
 """
 
 from __future__ import annotations
