@@ -2,7 +2,7 @@
 
 ``router`` is the single assembly point consumed by ``main`` and therefore keeps
 the public HTTP surface unchanged after the module became a package.  Rooms,
-settings and Connor route submodules do HTTP only; messages, AI turns, memory
+settings, messages and Connor route submodules do HTTP only; AI turns, memory
 and uploads still live in ``legacy`` until later tickets move them.
 """
 
@@ -12,6 +12,7 @@ from peer_dm import ROOM_ID as PEER_ROOM_ID
 
 from . import connor
 from . import legacy
+from . import messages
 from . import rooms
 from . import settings
 
@@ -26,6 +27,7 @@ async def _protect_peer_history(request: Request):
 
 router = APIRouter(prefix="/api/chatroom", tags=["chatroom"], dependencies=[Depends(_protect_peer_history)])
 router.include_router(settings.router)
+router.include_router(messages.router)
 router.include_router(legacy.router)
 router.include_router(rooms.router)
 router.include_router(connor.router)
@@ -39,7 +41,7 @@ def __getattr__(name):
     ``routes.chatroom.settings``, ``routes.chatroom.connor``, or the owning
     service module).
     """
-    for module in (legacy, rooms, settings, connor):
+    for module in (legacy, messages, rooms, settings, connor):
         if hasattr(module, name):
             return getattr(module, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

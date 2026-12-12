@@ -12,6 +12,7 @@ import book
 import database
 from routes.chat import legacy as chat_routes
 from routes.chatroom import legacy as chatroom_routes
+from services import chatroom_messages as chatroom_message_service
 
 
 def _create_books_db(db_path: Path):
@@ -233,7 +234,7 @@ class ReadingSelectionContextTests(unittest.IsolatedAsyncioTestCase):
                 patch("kitchen.enabled", return_value=False),
                 patch.object(chatroom_routes, "load_reading_selection_context", side_effect=load_from_test_db),
                 patch.object(chatroom_routes, "validate_send", new=AsyncMock()),
-                patch.object(chatroom_routes, "reserve_message_ingress", new=AsyncMock(return_value=None)),
+                patch.object(chatroom_message_service, "reserve_message_ingress", new=AsyncMock(return_value=None)),
                 patch.object(chatroom_routes, "attach_to_message", new=AsyncMock(side_effect=lambda _t, _id, msg, _r: (msg, None))),
                 patch.object(chatroom_routes, "record_chatroom_active", new=AsyncMock()),
                 patch.object(chatroom_routes, "get_chatroom_names", return_value=("用户", "Aion", "Connor")),

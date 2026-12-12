@@ -60,7 +60,9 @@ class PeerConversationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_pending_turn_resumes_with_a_real_room_and_read_only_http_history(self):
         from routes import chatroom as routes
+        from services import chatroom_messages as chatroom_message_service
         self.enterContext(patch.object(routes.legacy, "get_db", peer_dm.get_db))
+        self.enterContext(patch.object(chatroom_message_service, "get_db", peer_dm.get_db))
         with patch.object(peer_dm, "_schedule"):
             await peer_dm.start_peer_dm("aion", "你挑礼物好吗？", trigger_id="patrol:one")
         seen = []

@@ -23,17 +23,13 @@ from capabilities import is_capability_enabled
 from message_reactions import (
     AUTONOMOUS_NO_REPLY_CAPABILITY_KEY,
     EMOJI_REACTION_CAPABILITY_KEY,
-    attach_reactions_to_messages,
     broadcast_reaction_update,
     build_user_read_stamp_notice,
     clear_message_reactions_and_reads,
-    extract_single_emoji,
     intercept_reaction_stream,
     latest_user_msg_id,
     parse_message_reaction_commands,
     record_message_read,
-    remove_message_reaction,
-    remove_message_read,
     upsert_message_reaction,
 )
 from database import get_db
@@ -51,8 +47,8 @@ from cancelled_reply import save_cancelled_replies
 from active_window_state import record_chatroom_active
 from ai_providers import stream_ai, CLI_STATUS_PREFIX, model_chat_idle_timeout
 from chat_web_cards import chat_stream as kitchen_stream, finish_reply as finish_kitchen_reply
-from tts import TTSStreamer, synthesize_message_tts_later
-from message_dedup import build_message_dedupe_key, reserve_message_ingress
+from tts import TTSStreamer
+from message_dedup import build_message_dedupe_key
 from sync_events import broadcast_synced
 from chatroom import (
     send_to_connor, check_connor_online, load_chatroom_config,
@@ -72,6 +68,13 @@ from services.connor import (
     _stream_connor_model,
 )
 from services.chatroom_settings import _clamp_int
+from services.chatroom_messages import (
+    _chatroom_auto_tts_voice,
+    _chatroom_message_dict,
+    _with_link_previews,
+    load_room_and_messages as _load_room_and_messages,
+    save_message as _save_msg,
+)
 from context_builder import (
     MUSIC_CMD_PATTERN, MOMENT_CMD_PATTERN, MEMORY_CMD_PATTERN,
     ACTIVITY_CHECK_PATTERN, extract_image_command, SONG_CMD_PATTERN,
@@ -94,7 +97,6 @@ from schedule import (
 from music import search_songs, get_audio_url
 from camera import cam, CAM_CHECK_CMD
 from luckin import handle_luckin_commands, luckin_payment_attachments
-from link_preview import build_link_preview_attachments, strip_urls_for_message
 from song_gen import clean_song_visible_reply
 from book import ReadingContextRef, load_reading_selection_context
 from stream_reply import resolve_stream_failure
@@ -107,7 +109,7 @@ from stream_safety import (
 )
 from safe_live_stream import consume_safe_live_stream, KnownCommandStreamFilter
 from realtime_stream_transport import consume_realtime_transport
-from band_commands import process_band_vibration, with_band_vibration_attachment
+from band_commands import process_band_vibration
 from hug_pillow_commands import process_hug_pillow_commands
 from capabilities import process_pat_commands
 from game_invites import process_game_invites
@@ -351,15 +353,6 @@ def _done_streaming_response() -> StreamingResponse:
     return StreamingResponse(generate(), media_type="text/event-stream")
 
 
-def _chatroom_msg_from_row(row) -> dict:
-    msg = dict(row)
-    try:
-        msg["attachments"] = json.loads(msg.get("attachments") or "[]") if msg.get("attachments") else []
-    except Exception:
-        msg["attachments"] = []
-    return msg
-
-
 def _chatroom_reply_failure_text(sender: str, reason: str | None = None) -> str:
     """Build a short, configured-name notice for a reply that produced no message."""
     label = _name_for_identity(sender)
@@ -442,31 +435,6 @@ def _chatroom_reply_guard(sender):
     return decorate
 
 
-def _dedupe_chatroom_attachments(items: list) -> list:
-    seen = set()
-    out = []
-    for item in items or []:
-        key = json.dumps(item, ensure_ascii=False, sort_keys=True) if isinstance(item, dict) else str(item)
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(item)
-    return out
-
-
-async def _with_link_previews(content: str, attachments: list | None, *, resolve_xhs: bool = False) -> list:
-    att_list = _dedupe_chatroom_attachments(list(attachments or []))
-    if resolve_xhs:
-        try:
-            from xhs.share import build_xhs_share_attachments
-            xhs_cards = await build_xhs_share_attachments(content, att_list, shared_by="user")
-            if xhs_cards:
-                att_list = _dedupe_chatroom_attachments(att_list + xhs_cards)
-        except Exception as exc:
-            print(f"[xhs_lite] chatroom share resolve failed: {exc}")
-    previews = await build_link_preview_attachments(content, att_list)
-    return _dedupe_chatroom_attachments(att_list + previews)
-
 TRANSFER_CMD_PATTERN = re.compile(r'\[转账(?:给([^：:]+?))?[：:]\s*(-?\d+(?:\.\d+)?)\s*元\]')
 ORPHAN_HOME_ARGS_PATTERN = re.compile(
     r'(?im)^\s*[^\n\[]+\|(?:mode|hvac_mode|temperature|temp|fan_mode|fan|swing_mode|swing)\s*=[^\n\]]*\]?\s*$'
@@ -498,16 +466,6 @@ def _visible_chatroom_text(text: str) -> str:
     for idx, transfer in enumerate(transfers):
         cleaned = cleaned.replace(f"__AION_CHATROOM_TRANSFER_{idx}__", transfer)
     return cleaned.strip()
-
-
-def _chatroom_auto_tts_voice(sender: str) -> str:
-    if sender not in ("aion", "connor"):
-        return ""
-    cfg = load_chatroom_config()
-    if not cfg.get("tts_enabled"):
-        return ""
-    key = "tts_aion_voice" if sender == "aion" else "tts_connor_voice"
-    return (cfg.get(key) or "").strip()
 
 
 # ══════════════════════════════════════════════════
@@ -2426,10 +2384,6 @@ class AmbientVoiceListenerRelease(BaseModel):
     client_id: str
 
 
-class MsgUpdate(BaseModel):
-    content: str
-
-
 class MsgEditResend(BaseModel):
     content: str
     model: str = Field(default_factory=default_model_key)
@@ -2451,11 +2405,6 @@ class MsgRegenerate(BaseModel):
 
 class DigestTrigger(BaseModel):
     connor_model: Optional[str] = None
-
-
-class MessageFeedbackUpdate(BaseModel):
-    rating: str
-    reason: str
 
 
 class MemoryCreate(BaseModel):
@@ -2687,286 +2636,6 @@ async def chatroom_upload(file: UploadFile = File(...)):
     return {"url": url, "type": file.content_type, "name": file.filename}
 
 
-# ══════════════════════════════════════════════════
-#  消息
-# ══════════════════════════════════════════════════
-
-@router.get("/rooms/{room_id}/messages")
-async def list_messages(room_id: str, limit: int = Query(50, ge=1, le=500), before: Optional[float] = Query(None)):
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        if before:
-            cur = await db.execute(
-                "SELECT * FROM chatroom_messages WHERE room_id=? AND created_at<? ORDER BY created_at DESC LIMIT ?",
-                (room_id, before, limit),
-            )
-        else:
-            cur = await db.execute(
-                "SELECT * FROM chatroom_messages WHERE room_id=? ORDER BY created_at DESC LIMIT ?",
-                (room_id, limit),
-            )
-        rows = await cur.fetchall()
-        result = [_chatroom_message_dict(r) for r in reversed(rows)]
-        await attach_reactions_to_messages(db, "chatroom", result)
-        return result
-
-
-def _like_escape(text: str) -> str:
-    return (text or "").replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-
-
-def _chatroom_message_dict(row: aiosqlite.Row) -> dict:
-    d = dict(row)
-    if d.get("room_id") != PEER_ROOM_ID and d["sender"] in ("connor", "aion"):
-        # Older scheduled replies can contain an unprocessed image command.
-        d["content"], _, _ = extract_image_command(d["content"] or "")
-    d["attachments"] = json.loads(d.get("attachments") or "[]") if d.get("attachments") else []
-    return d
-
-
-@router.get("/rooms/{room_id}/messages/search")
-async def search_messages(room_id: str, q: str = Query(..., min_length=1, max_length=80), limit: int = Query(50, ge=1, le=100)):
-    keyword = q.strip()
-    if not keyword:
-        return {"items": []}
-    like = f"%{_like_escape(keyword)}%"
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute(
-            "SELECT * FROM chatroom_messages "
-            "WHERE room_id=? AND COALESCE(content,'') LIKE ? ESCAPE '\\' "
-            "ORDER BY created_at DESC LIMIT ?",
-            (room_id, like, limit),
-        )
-        rows = await cur.fetchall()
-    return {"items": [_chatroom_message_dict(r) for r in rows]}
-
-
-@router.get("/rooms/{room_id}/messages/around/{msg_id}")
-async def messages_around(room_id: str, msg_id: str, before_count: int = Query(60, ge=10, le=200), after_count: int = Query(30, ge=0, le=100)):
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute("SELECT * FROM chatroom_messages WHERE room_id=? AND id=?", (room_id, msg_id))
-        target = await cur.fetchone()
-        if not target:
-            return {"ok": False, "error": "message not found", "messages": []}
-        target_ts = target["created_at"]
-        cur = await db.execute(
-            "SELECT * FROM chatroom_messages "
-            "WHERE room_id=? AND (created_at<? OR id=?) "
-            "ORDER BY created_at DESC LIMIT ?",
-            (room_id, target_ts, msg_id, before_count + 1),
-        )
-        older_rows = list(await cur.fetchall())
-        cur = await db.execute(
-            "SELECT * FROM chatroom_messages WHERE room_id=? AND created_at>? "
-            "ORDER BY created_at ASC LIMIT ?",
-            (room_id, target_ts, after_count),
-        )
-        newer_rows = list(await cur.fetchall())
-        older_rows.reverse()
-        messages = [_chatroom_message_dict(r) for r in older_rows + newer_rows]
-        await attach_reactions_to_messages(db, "chatroom", messages)
-
-    return {
-        "ok": True,
-        "target_id": msg_id,
-        "messages": messages,
-        "has_more_older": len(older_rows) >= before_count + 1,
-    }
-
-
-@router.delete("/messages/{msg_id}")
-async def delete_message(msg_id: str):
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute("SELECT room_id FROM chatroom_messages WHERE id=?", (msg_id,))
-        row = await cur.fetchone()
-        if row:
-            await db.execute("DELETE FROM chatroom_messages WHERE id=?", (msg_id,))
-            await clear_message_reactions_and_reads(db, "chatroom", [msg_id])
-            await db.commit()
-            await broadcast_synced(manager, {"type": "chatroom_msg_deleted", "data": {"id": msg_id, "room_id": row["room_id"]}})
-    return {"ok": True}
-
-
-@router.put("/messages/{msg_id}")
-async def update_message(msg_id: str, body: MsgUpdate):
-    """Save an AI text correction without invoking reply/command processing."""
-    require_non_empty_content(body.content)
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute("SELECT * FROM chatroom_messages WHERE id=?", (msg_id,))
-        msg = await cur.fetchone()
-        require_message(msg, detail="消息不存在")
-        require_actor(msg, field="sender", allowed=("aion", "connor"), detail="这里只能编辑 AI 回复")
-        await db.execute("UPDATE chatroom_messages SET content=? WHERE id=?", (body.content, msg_id))
-        await db.commit()
-        data = _chatroom_message_dict(msg)
-        data["content"] = body.content
-    await broadcast_synced(manager, {"type": "chatroom_msg_updated", "data": data})
-    return {"ok": True, "message": data}
-
-
-@router.patch("/messages/{msg_id}/feedback")
-async def update_message_feedback(msg_id: str, body: MessageFeedbackUpdate):
-    rating, reason = normalize_feedback(body.rating, body.reason)
-    now = time.time()
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute(
-            "SELECT m.*, r.type AS room_type FROM chatroom_messages m "
-            "JOIN chatroom_rooms r ON r.id = m.room_id WHERE m.id=?",
-            (msg_id,),
-        )
-        row = await cur.fetchone()
-        require_message(row, detail="message not found")
-        allowed = {
-            "group": ("aion", "connor"),
-            "connor_1v1": ("connor",),
-        }.get(row["room_type"], ())
-        require_actor(row, field="sender", allowed=allowed, detail="only AI messages can be rated here")
-        created_at = row["ai_feedback_created_at"] or now
-        await db.execute(
-            "UPDATE chatroom_messages SET ai_feedback_rating=?, ai_feedback_reason=?, "
-            "ai_feedback_created_at=?, ai_feedback_updated_at=? WHERE id=?",
-            (rating, reason, created_at, now, msg_id),
-        )
-        await db.commit()
-        cur = await db.execute("SELECT * FROM chatroom_messages WHERE id=?", (msg_id,))
-        updated = await cur.fetchone()
-        data = _chatroom_message_dict(updated)
-        await broadcast_synced(manager, {"type": "chatroom_msg_updated", "data": data})
-    return {"ok": True, "message": data}
-
-
-# ══════════════════════════════════════════════════
-#  发送消息 + AI 回复 (SSE)
-# ══════════════════════════════════════════════════
-
-async def _save_msg(
-    room_id: str,
-    sender: str,
-    content: str,
-    msg_id: str = None,
-    attachments: list = None,
-    *,
-    auto_tts: bool = True,
-    reasoning_content: str = "",
-    model_key: str = "",
-    dedupe_key: str | None = None,
-    dedupe_target_type: str = "chatroom",
-    dedupe_target_id: str = "",
-    reading_notice: str = "",
-) -> dict:
-    """保存消息到数据库"""
-    now = time.time()
-    if not msg_id:
-        msg_id = f"cm_{int(now * 1000)}_{sender[:1]}"
-    att_list = attachments or []
-    if sender != "system":
-        att_list = await _with_link_previews(content, att_list, resolve_xhs=(sender == "user"))
-        if sender == "user":
-            from xhs.types import strip_xhs_share_text
-            content = strip_xhs_share_text(content, att_list)
-        elif sender in ("aion", "connor"):
-            content = strip_urls_for_message(content)
-    else:
-        att_list = _dedupe_chatroom_attachments(list(att_list))
-    att_list = await with_band_vibration_attachment(msg_id, att_list)
-    att_json = json.dumps(att_list, ensure_ascii=False) if att_list else "[]"
-    duplicate_msg = None
-    notice_event = None
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        if dedupe_key:
-            duplicate = await reserve_message_ingress(
-                db,
-                dedupe_key=dedupe_key,
-                target_type=dedupe_target_type,
-                target_id=dedupe_target_id or room_id,
-                message_id=msg_id,
-                now=now,
-            )
-            if duplicate:
-                cur = await db.execute("SELECT * FROM chatroom_messages WHERE id=?", (duplicate.get("message_id", ""),))
-                row = await cur.fetchone()
-                if row:
-                    duplicate_msg = _chatroom_msg_from_row(row)
-                    duplicate_msg["duplicate"] = True
-                else:
-                    await db.execute("DELETE FROM message_ingress_dedupe WHERE dedupe_key=?", (dedupe_key,))
-                    duplicate = await reserve_message_ingress(
-                        db,
-                        dedupe_key=dedupe_key,
-                        target_type=dedupe_target_type,
-                        target_id=dedupe_target_id or room_id,
-                        message_id=msg_id,
-                        now=now,
-                    )
-        if not duplicate_msg:
-            if reading_notice:
-                from autonomy_reading import insert_reading_notice
-                notice_event = await insert_reading_notice(db, reading_notice, msg_id, now, room_id=room_id)
-            col_cur = await db.execute("PRAGMA table_info(chatroom_messages)")
-            cols = {r[1] for r in await col_cur.fetchall()}
-            if "model_key" in cols:
-                await db.execute(
-                    "INSERT INTO chatroom_messages (id, room_id, sender, content, attachments, reasoning_content, model_key, created_at) VALUES (?,?,?,?,?,?,?,?)",
-                    (msg_id, room_id, sender, content, att_json, reasoning_content, model_key or "", now),
-                )
-            else:
-                await db.execute(
-                    "INSERT INTO chatroom_messages (id, room_id, sender, content, attachments, reasoning_content, created_at) VALUES (?,?,?,?,?,?,?)",
-                    (msg_id, room_id, sender, content, att_json, reasoning_content, now),
-                )
-            await db.execute("UPDATE chatroom_rooms SET updated_at=? WHERE id=?", (now, room_id))
-        await db.commit()
-    if duplicate_msg:
-        return duplicate_msg
-    if notice_event:
-        await manager.broadcast(notice_event)
-    scope = current_generation()
-    if scope and msg_id in scope.partials:
-        scope.partials[msg_id]["saved"] = True
-    msg = {"id": msg_id, "room_id": room_id, "sender": sender, "content": content,
-           "created_at": now, "attachments": att_list, "reasoning_content": reasoning_content,
-           "model_key": model_key or ""}
-    await broadcast_synced(manager, {"type": "chatroom_msg_created", "data": msg})
-
-    if auto_tts and content.strip():
-        voice = _chatroom_auto_tts_voice(sender)
-        if voice:
-            synthesize_message_tts_later(msg_id, content, voice, manager)
-
-    # Connor 相关消息产生时重置自动总结计时器（私聊和群聊都触发）
-    async with get_db() as _db:
-        _db.row_factory = aiosqlite.Row
-        _cur = await _db.execute("SELECT type FROM chatroom_rooms WHERE id=?", (room_id,))
-        _room = await _cur.fetchone()
-        if _room and _room["type"] in ("connor_1v1", "group"):
-            connor_1v1_on_message()
-
-    return msg
-
-
-async def _load_room_and_messages(room_id: str, limit: int = 50) -> tuple[dict, list[dict]]:
-    """加载房间信息和最近消息"""
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute("SELECT * FROM chatroom_rooms WHERE id=?", (room_id,))
-        room = await cur.fetchone()
-        if not room:
-            return None, []
-        room = dict(room)
-
-        cur = await db.execute(
-            "SELECT * FROM chatroom_messages WHERE room_id=? ORDER BY created_at DESC LIMIT ?",
-            (room_id, limit),
-        )
-        rows = await cur.fetchall()
-        msgs = [_chatroom_message_dict(r) for r in reversed(rows)]
-    return room, msgs
 
 
 def _is_manual_group_reply_mode() -> bool:
@@ -4684,82 +4353,9 @@ async def delete_memory(mem_id: str):
 
 
 
-class ChatroomUserReactionRequest(BaseModel):
-    emoji: str = ""
-
-
-class ChatroomUserReadStampRequest(BaseModel):
-    model: Optional[str] = None
-    connor_model: Optional[str] = None
-    whisper_mode: bool = False
-    tts_enabled: bool = False
-    tts_aion_voice: str = ""
-    tts_connor_voice: str = ""
-
-
-@router.post("/messages/{msg_id}/user-reaction")
-async def set_chatroom_user_reaction(msg_id: str, body: ChatroomUserReactionRequest):
-    """用户给聊天室 AI 消息贴/取消 emoji（静默记录，不唤醒回复）。"""
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute(
-            "SELECT id, room_id, sender FROM chatroom_messages WHERE id=?",
-            (msg_id,),
-        )
-        row = await cur.fetchone()
-    require_message(row, detail="message not found")
-    require_actor(row, field="sender", allowed=("aion", "connor"), detail="only AI messages can receive user reactions")
-
-    raw_emoji = (body.emoji or "").strip()
-    if not raw_emoji:
-        state = await remove_message_reaction("chatroom", msg_id, "user")
-    else:
-        clean_emoji = extract_single_emoji(raw_emoji)
-        if not clean_emoji:
-            raise HTTPException(status_code=400, detail="invalid emoji")
-        state = await upsert_message_reaction("chatroom", msg_id, "user", clean_emoji)
-    await broadcast_reaction_update("chatroom", row["room_id"], msg_id, state)
-    return {"ok": True, "msg_id": msg_id, **state}
-
-
-@router.delete("/messages/{msg_id}/user-read-stamp")
-async def clear_chatroom_user_read_stamp(msg_id: str):
-    """用户取消聊天室 AI 消息上的「已阅」章（不触发回复）。"""
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute(
-            "SELECT id, room_id, sender FROM chatroom_messages WHERE id=?",
-            (msg_id,),
-        )
-        row = await cur.fetchone()
-    require_message(row, detail="message not found")
-    require_actor(row, field="sender", allowed=("aion", "connor"), detail="only AI messages can be stamped")
-
-    state = await remove_message_read("chatroom", msg_id, "user")
-    await broadcast_reaction_update("chatroom", row["room_id"], msg_id, state)
-    return {"ok": True, "stamped": False, "msg_id": msg_id, **state}
-
-
-@router.post("/messages/{msg_id}/user-read-stamp")
-@cancellable("chatroom", _save_cancelled_reply)
-async def stamp_chatroom_message_read(msg_id: str, body: ChatroomUserReadStampRequest):
-    """用户给聊天室 AI 消息盖「已阅」章，并单人通知该消息对应的 AI 响应一次。"""
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute("SELECT * FROM chatroom_messages WHERE id=?", (msg_id,))
-        target = await cur.fetchone()
-    require_message(target, detail="message not found")
-    target_actor = require_actor(
-        target,
-        field="sender",
-        allowed=("aion", "connor"),
-        detail="only AI messages can be stamped",
-        normalize=lambda value: str(value or "").strip().lower(),
-    )
-
+async def stream_read_stamp_reply(*, target, target_actor, body, state) -> StreamingResponse:
+    """Stream the AI acknowledgement for a user read stamp (moved from the endpoint)."""
     room_id = target["room_id"]
-    state = await record_message_read("chatroom", msg_id, "user", silent_skip=True)
-    await broadcast_reaction_update("chatroom", room_id, msg_id, state)
 
     room, msgs = await _load_room_and_messages(room_id)
     if not room:
