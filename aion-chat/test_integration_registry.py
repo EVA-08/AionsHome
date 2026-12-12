@@ -141,7 +141,7 @@ def test_missing_python_module_reason(tmp_path):
         tmp_path, config, find_spec=lambda name: None if name == "akshare" else object()
     )["fund"]
 
-    assert status["reason"] == "未找到 Python 模块：akshare"
+    assert status["reason"] == "缺少依赖组：基金（akshare）"
 
 
 def test_missing_binary_then_missing_file_reasons(tmp_path):

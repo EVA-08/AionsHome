@@ -19,6 +19,7 @@ from typing import Any, AsyncIterator, Callable, Mapping
 
 import httpx
 
+import dependency_groups
 from .asr.types import AsrProvider, AsrRequest
 from .asr.dashscope import DashScopeAsrProvider
 from .asr.openai import OpenAIAsrProvider
@@ -1071,7 +1072,20 @@ class ProviderRegistry:
             reason="" if ready else "缺少 Gemini 密钥",
         )
 
+    def _dependency_gap(self, group_id: str) -> str:
+        """The shared dependency-group reason for an incomplete optional group."""
+        group = dependency_groups.GROUPS_BY_ID[group_id]
+        missing = dependency_groups.missing_modules(group, self._find_spec)
+        return dependency_groups.group_reason(group, missing)
+
     def _vertex_status(self) -> RegistryStatus:
+        # A missing google-auth group blocks Vertex before credential checks.
+        dependency_reason = self._dependency_gap("google")
+        if dependency_reason:
+            return self._status(
+                "vertex", "chat", enabled=True, ready=False,
+                reason=dependency_reason,
+            )
         path = str(self._section("models").get("vertex_credentials_path") or "")
         ready = bool(path) and self._path_is_file(path)
         if not path:
@@ -1478,13 +1492,10 @@ class ProviderRegistry:
         reason is Chinese, explainable and secret-free.
         """
         silicon_ready = bool(self._get_secret("siliconflow_key"))
-        edge_ready = True
-        edge_reason = ""
-        find_spec = self._probes.get("find_spec")
-        if callable(find_spec):
-            edge_ready = bool(self._find_spec("edge_tts"))
-            if not edge_ready:
-                edge_reason = "缺少 edge_tts 依赖"
+        # Edge TTS readiness follows the voice dependency group; other voice
+        # modules (sounddevice, webrtcvad, numpy) belong to the same group.
+        edge_reason = self._dependency_gap("voice")
+        edge_ready = not edge_reason
 
         elevenlabs_section = self._section("integrations", "elevenlabs")
         elevenlabs_enabled = bool(
