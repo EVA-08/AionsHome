@@ -8,8 +8,6 @@
 """
 
 from .availability import (
-    camera_group_ready,
-    camera_missing_modules,
     camera_unavailable_reason,
     unavailable_monitor_result,
     unavailable_prompt_context,
@@ -78,8 +76,6 @@ __all__ = [
     "build_monitor_layout_guidance",
     "build_sentinel_dispatch_policy",
     "cam",
-    "camera_group_ready",
-    "camera_missing_modules",
     "camera_unavailable_reason",
     "cleanup_monitor_screenshots",
     "cleanup_old_logs",

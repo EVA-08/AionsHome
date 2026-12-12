@@ -29,53 +29,16 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
-from vendor_wheels import build_manifest  # noqa: E402
-
-REPO_ROOT = _SCRIPT_DIR.parent
+from vendor_wheels import build_manifest, build_parser, manifest_path_for  # noqa: E402
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="生成 vendor 离线安装清单")
-    parser.add_argument(
-        "--vendor",
-        type=Path,
-        default=REPO_ROOT / "vendor",
-        help="包含 wheel 的目录（默认仓库 vendor/）",
-    )
-    parser.add_argument(
-        "--manifest",
-        type=Path,
-        default=None,
-        help="输出文件（默认 <vendor>/manifest.json）",
-    )
-    parser.add_argument(
-        "--requirements-full",
-        type=Path,
-        default=REPO_ROOT / "aion-chat" / "requirements-full.txt",
-    )
-    parser.add_argument(
-        "--requirements-dev",
-        type=Path,
-        default=REPO_ROOT / "aion-chat" / "requirements-dev.txt",
-    )
-    parser.add_argument(
-        "--requirements-core",
-        type=Path,
-        default=REPO_ROOT / "aion-chat" / "requirements.txt",
-        help="core 组清单，用于给条目分组",
-    )
-    parser.add_argument(
-        "--optional-dir",
-        type=Path,
-        default=REPO_ROOT / "aion-chat" / "requirements-optional",
-        help="可选组清单目录（*.txt，文件名即组名）",
-    )
-    return parser
+    return build_parser("生成 vendor 离线安装清单")
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
-    manifest_path = args.manifest or (args.vendor / "manifest.json")
+    manifest_path = manifest_path_for(args)
 
     try:
         manifest, resolution = build_manifest(

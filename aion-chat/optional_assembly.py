@@ -29,7 +29,10 @@ import asyncio
 import logging
 import weakref
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable
+
+from fastapi.responses import FileResponse
 
 import dependency_groups
 
@@ -59,6 +62,23 @@ class GroupAssembly:
     stop: StopHook | None = None
 
 
+_STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+def _register_page(app: Any, path: str, filename: str) -> None:
+    """Register one static page only when its group is assembled."""
+    file_path = _STATIC_DIR / filename
+
+    async def page():
+        return FileResponse(
+            file_path,
+            headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+        )
+
+    page.__name__ = "page_" + filename.replace("-", "_").replace(".", "_")
+    app.get(path)(page)
+
+
 # ── voice (#100) ─────────────────────────────────────────────────────────────
 # Core routes keep the upload/ASR endpoints; only the local wake/call controls
 # live in ``wake_router`` and are registered with the voice group.
@@ -75,6 +95,7 @@ def _register_finance(app: Any) -> None:
     from routes import fund as fund_routes
 
     app.include_router(fund_routes.router)
+    _register_page(app, "/fund", "fund.html")
 
 
 def _start_finance(loop: asyncio.AbstractEventLoop, app: Any) -> None:
@@ -95,6 +116,7 @@ def _register_reading(app: Any) -> None:
     from routes import book as book_routes
 
     app.include_router(book_routes.router)
+    _register_page(app, "/reading", "reading.html")
 
 
 # ── camera (#103) ───────────────────────────────────────────────────────────
@@ -106,6 +128,8 @@ def _register_camera(app: Any) -> None:
 
     app.include_router(cam_routes.router)
     app.include_router(phone_camera_routes.router)
+    _register_page(app, "/camera", "camera.html")
+    _register_page(app, "/monitor-logs", "monitor-logs.html")
 
 
 def _start_camera(loop: asyncio.AbstractEventLoop, app: Any) -> None:
@@ -143,6 +167,8 @@ def _register_music(app: Any) -> None:
 
     app.include_router(music_routes.router)
     app.include_router(music_station_routes.router)
+    _register_page(app, "/music-station", "music-station.html")
+    _register_page(app, "/music-box", "music-box.html")
 
 
 GROUP_ASSEMBLIES: dict[str, GroupAssembly] = {
@@ -251,7 +277,7 @@ class AssembledGroups:
     active: tuple[GroupAssembly, ...]
     missing: dict[str, tuple[str, ...]]
 
-    def is_ready(self, group_id: str) -> bool:
+    def is_assembled(self, group_id: str) -> bool:
         """Whether ``group_id`` was installed and therefore assembled."""
         return any(hooks.group_id == group_id for hooks in self.active)
 

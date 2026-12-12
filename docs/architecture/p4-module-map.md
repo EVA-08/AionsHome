@@ -29,9 +29,11 @@ services/                     (业务编排；不 import FastAPI/starlette)
 | 模块 | 职责 |
 | --- | --- |
 | `types.py` | `[CAM_CHECK]`、监控图片/提示上下文、唤醒目标常量。 |
+| `decisions.py` | 纯哨兵决策：布局提示、唤醒目标规范化/解析、分发策略；不依赖 `cv2` / `numpy`。 |
+| `availability.py` | 依赖组就绪判定与「摄像头未安装」的 `MonitorImageResult` / prompt 上下文；只用 `find_spec`，不 import `cv2`。 |
 | `capture.py` | 设备探测、帧采集、截图保存与清理、手机/ESP32 画面合成。 |
 | `monitor.py` | `CameraMonitor` 采集循环、自动间隔、安静时段，`cam` 单例。 |
-| `sentinel.py` | 布局提示、哨兵分发策略、告警数据构造。 |
+| `sentinel.py` | 哨兵分析（`SentinelMixin`）与告警数据构造；纯决策函数已移至 `decisions.py`。 |
 | `wake.py` | Core / peer 唤醒、`[CAM_CHECK]` 取图与受限检查。 |
 | `wake_core.py` | 唤醒核心：模型解析与共享唤醒流程。 |
 | `logs.py` | 监控日志读写、清理、时间线与最近消息时间。 |

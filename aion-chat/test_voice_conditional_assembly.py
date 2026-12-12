@@ -6,7 +6,8 @@ must never be imported by the core startup path.  When it is missing:
 * the application still imports and a core endpoint answers;
 * the wake/local-capture routes are absent (HTTP 404) because the whole group
   is skipped by ``optional_assembly``;
-* the ASR upload routes stay registered because they do not touch a soundcard;
+* the ASR upload and AI-speaking notification routes stay registered because
+  they do not touch a soundcard;
 * ``GET /api/settings`` reports the missing modules with the shared reason;
 * exactly one startup line names every missing module and the install command.
 
@@ -21,71 +22,16 @@ from __future__ import annotations
 
 import ast
 import importlib.util
-import json
-import os
 import subprocess
-import sys
-import textwrap
-from pathlib import Path
 
 import pytest
 
+from p5_test_support import ROOT, report as read_report, run_blocked
+
 pytestmark = pytest.mark.unit
-
-ROOT = Path(__file__).resolve().parent
-
-# Decode child output deterministically regardless of the Windows console code
-# page (harnesses may preset PYTHONIOENCODING to utf-8:surrogateescape).
-_SUBPROCESS_ENV = {**os.environ, "PYTHONIOENCODING": "utf-8"}
 
 VOICE_MODULES = ("sounddevice", "webrtcvad", "numpy", "edge_tts")
 VOICE_INSTALL = "python -m pip install -r aion-chat/requirements-optional/voice.txt"
-
-_PREAMBLE = """
-import importlib.abc
-import sys
-
-
-class _BlockOptionalDependencies(importlib.abc.MetaPathFinder):
-    def __init__(self, blocked):
-        self._blocked = set(blocked)
-
-    def find_spec(self, fullname, path=None, target=None):
-        top_level = fullname.split(".", 1)[0]
-        if top_level in self._blocked:
-            raise ModuleNotFoundError(
-                f"No module named {top_level!r}", name=top_level
-            )
-        return None
-
-
-sys.meta_path.insert(0, _BlockOptionalDependencies(__BLOCKED__))
-"""
-
-
-def _run_blocked(blocked: tuple[str, ...], body: str) -> subprocess.CompletedProcess:
-    preamble = _PREAMBLE.replace("__BLOCKED__", repr(list(blocked)))
-    script = preamble + textwrap.dedent(body)
-    return subprocess.run(
-        [sys.executable, "-c", script],
-        cwd=str(ROOT),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        env=_SUBPROCESS_ENV,
-        timeout=60,
-    )
-
-
-def _report(process: subprocess.CompletedProcess) -> dict:
-    for line in reversed(process.stdout.splitlines()):
-        line = line.strip()
-        if line.startswith("REPORT "):
-            return json.loads(line[len("REPORT "):])
-    raise AssertionError(
-        f"subprocess produced no report\nstdout:\n{process.stdout}\nstderr:\n{process.stderr}"
-    )
 
 
 def _voice_log_lines(process: subprocess.CompletedProcess) -> list[str]:
@@ -110,6 +56,9 @@ def _startup_body(blocked_module: str) -> str:
     settings = client.get("/api/settings")
     wake_toggle = client.post("/api/voice/toggle", json={{"enabled": False}})
     wake_status = client.get("/api/voice/status")
+    # The play-state notification only flips a flag and is needed by cloud TTS,
+    # so it stays in the core router even without the voice group.
+    ai_speaking = client.post("/api/voice/ai-speaking", json={{"speaking": True}})
     # An empty upload reaches the shared transcriber, which raises before any
     # network access; the point is that the route itself is still registered.
     asr = client.post(
@@ -126,6 +75,8 @@ def _startup_body(blocked_module: str) -> str:
         "settings_status": settings.status_code,
         "wake_toggle_status": wake_toggle.status_code,
         "wake_status_status": wake_status.status_code,
+        "ai_speaking_status": ai_speaking.status_code,
+        "ai_speaking_body": ai_speaking.json(),
         "asr_status": asr.status_code,
         "asr_body": asr.json(),
         "voice": voice,
@@ -140,14 +91,15 @@ class TestMissingVoiceGroup:
     """Core install with one voice module refused by the import machinery."""
 
     def test_sounddevice_blocked_starts_with_wake_routes_absent_and_asr_available(self):
-        process = _run_blocked(("sounddevice",), _startup_body("sounddevice"))
+        process = run_blocked(("sounddevice",), _startup_body("sounddevice"))
 
         assert process.returncode == 0, process.stderr
-        report = _report(process)
+        report = read_report(process)
 
         assert report["settings_status"] == 200
         assert report["wake_toggle_status"] == 404
         assert report["wake_status_status"] == 404
+        assert report["ai_speaking_status"] == 200, report["ai_speaking_body"]
         assert report["asr_status"] != 404, report["asr_body"]
         assert "text" in report["asr_body"]
 
@@ -166,14 +118,15 @@ class TestMissingVoiceGroup:
         assert VOICE_INSTALL in log_lines[0]
 
     def test_edge_tts_blocked_starts_with_wake_routes_absent_and_asr_available(self):
-        process = _run_blocked(("edge_tts",), _startup_body("edge_tts"))
+        process = run_blocked(("edge_tts",), _startup_body("edge_tts"))
 
         assert process.returncode == 0, process.stderr
-        report = _report(process)
+        report = read_report(process)
 
         assert report["settings_status"] == 200
         assert report["wake_toggle_status"] == 404
         assert report["wake_status_status"] == 404
+        assert report["ai_speaking_status"] == 200, report["ai_speaking_body"]
         assert report["asr_status"] != 404, report["asr_body"]
 
         voice = report["voice"]
@@ -281,6 +234,12 @@ class TestFullInstall:
         toggle = app_client.post("/api/voice/toggle", json={"enabled": False})
         assert toggle.status_code == 200
         assert toggle.json() == {"ok": True, "enabled": False}
+
+        ai_speaking = app_client.post(
+            "/api/voice/ai-speaking", json={"speaking": False}
+        )
+        assert ai_speaking.status_code == 200
+        assert ai_speaking.json() == {"ok": True}
 
         asr = app_client.post(
             "/api/voice/transcribe",

@@ -259,6 +259,13 @@ class CommandParsingTests(unittest.TestCase):
 
 
 class MusicCommandTests(unittest.IsolatedAsyncioTestCase):
+    def test_music_gateway_exposes_explicit_lazy_symbols(self):
+        """No ``__getattr__`` proxy: only the two used symbols are exposed."""
+
+        self.assertFalse(hasattr(type(chat.music), "__getattr__"))
+        self.assertTrue(hasattr(chat.music, "search_songs"))
+        self.assertTrue(hasattr(chat.music, "get_audio_url"))
+
     async def test_search_music_commands_resolves_first_result_and_hides_tags(self):
         songs = [
             {"id": 7, "name": "夜曲", "artist": "周杰伦"},

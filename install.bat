@@ -80,7 +80,26 @@ if "%NEED_VENV%"=="1" (
 echo.
 echo [4/5] Installing dependencies (may take a few minutes) ...
 if exist "vendor" (
-    echo    Local vendor packages found; trying offline install first ...
+    echo    Local vendor packages found; validating the offline manifest ...
+    if not exist "%~dp0vendor\packaging-*.whl" (
+        echo.
+        echo [ERROR] vendor is missing the packaging wheel; cannot validate the manifest.
+        echo    Replace the vendor folder with the complete bundle and retry.
+        pause
+        exit /b 1
+    )
+    for %%w in ("%~dp0vendor\packaging-*.whl") do set "PYTHONPATH=%%~fw"
+    .venv\Scripts\python "%~dp0scripts\validate_vendor.py"
+    if errorlevel 1 (
+        echo.
+        echo [ERROR] vendor manifest validation failed!
+        echo    The list above names missing, mismatched or unregistered packages.
+        echo    Complete the vendor folder and retry.
+        pause
+        exit /b 1
+    )
+    set "PYTHONPATH="
+    echo    Manifest OK; trying offline install first ...
     .venv\Scripts\python -m pip install --no-index --find-links "%~dp0vendor" -r "%~dp0aion-chat\requirements-full.txt" -q
     if errorlevel 1 (
         echo.

@@ -8,6 +8,7 @@ real ``vendor/`` directory unless a caller points it there.
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import sys
 import zipfile
@@ -26,6 +27,61 @@ from packaging.utils import canonicalize_name, parse_wheel_filename
 from packaging.version import Version
 
 SCHEMA_VERSION = 1
+
+#: The committed bundle carries Windows x64 wheels for every supported
+#: interpreter (the runtime floor is Python 3.12).
+TARGET_PYTHON = ">=3.12,<3.15"
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+# ---------------------------------------------------------------------------
+# Shared CLI setup
+# ---------------------------------------------------------------------------
+
+def build_parser(description: str) -> argparse.ArgumentParser:
+    """The argument parser shared by the generator and validator."""
+    parser = argparse.ArgumentParser(description=description)
+    parser.add_argument(
+        "--vendor",
+        type=Path,
+        default=REPO_ROOT / "vendor",
+        help="包含 wheel 的目录（默认仓库 vendor/）",
+    )
+    parser.add_argument(
+        "--manifest",
+        type=Path,
+        default=None,
+        help="清单文件（默认 <vendor>/manifest.json）",
+    )
+    parser.add_argument(
+        "--requirements-full",
+        type=Path,
+        default=REPO_ROOT / "aion-chat" / "requirements-full.txt",
+    )
+    parser.add_argument(
+        "--requirements-dev",
+        type=Path,
+        default=REPO_ROOT / "aion-chat" / "requirements-dev.txt",
+    )
+    parser.add_argument(
+        "--requirements-core",
+        type=Path,
+        default=REPO_ROOT / "aion-chat" / "requirements.txt",
+        help="core 组清单，用于给条目分组",
+    )
+    parser.add_argument(
+        "--optional-dir",
+        type=Path,
+        default=REPO_ROOT / "aion-chat" / "requirements-optional",
+        help="可选组清单目录（*.txt，文件名即组名）",
+    )
+    return parser
+
+
+def manifest_path_for(args: argparse.Namespace) -> Path:
+    """The explicit ``--manifest`` or ``<vendor>/manifest.json``."""
+    return args.manifest or (args.vendor / "manifest.json")
 
 
 # ---------------------------------------------------------------------------
@@ -472,7 +528,8 @@ def manifest_entry(wheel: WheelInfo, group: str) -> dict[str, object]:
 
 
 def target_python() -> str:
-    return f"{sys.version_info.major}.{sys.version_info.minor}"
+    """The supported interpreter range recorded in the manifest."""
+    return TARGET_PYTHON
 
 
 def build_manifest(

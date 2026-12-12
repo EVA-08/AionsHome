@@ -25,7 +25,7 @@ _NOT_INSTALLED_CONTEXT = (
 )
 
 
-def camera_missing_modules() -> tuple[str, ...]:
+def _camera_missing_modules() -> tuple[str, ...]:
     """The camera group's import names missing from this interpreter."""
     group = dependency_groups.GROUPS_BY_ID[CAMERA_GROUP_ID]
     missing = dependency_groups.missing_modules(group)
@@ -35,13 +35,8 @@ def camera_missing_modules() -> tuple[str, ...]:
 def camera_unavailable_reason() -> str:
     """The shared Chinese reason, or ``""`` when the camera group is complete."""
     group = dependency_groups.GROUPS_BY_ID[CAMERA_GROUP_ID]
-    missing = camera_missing_modules()
+    missing = _camera_missing_modules()
     return dependency_groups.group_reason(group, missing)
-
-
-def camera_group_ready() -> bool:
-    """Whether every camera module can be found (no optional import happens)."""
-    return not camera_missing_modules()
 
 
 def unavailable_monitor_result(*, source: str = "camera") -> MonitorImageResult:

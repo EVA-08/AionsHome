@@ -6,21 +6,25 @@ wheels under ``vendor/`` plus ``vendor/manifest.json`` must cover the current
 full + dev closure, so an offline ``pip install --no-index --find-links vendor``
 does not fail on a missing wheel.
 
-The bundle targets the Windows interpreter recorded in ``target_python`` and is
-structural only (no sha256 pass), so the default suite stays offline and fast.
+The bundle carries Windows x64 wheels for every interpreter in the
+``target_python`` range (currently ``>=3.12,<3.15``) and is structural only (no
+sha256 pass), so the default suite stays offline and fast.
 """
 
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 from packaging.requirements import Requirement
+from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.utils import canonicalize_name
+from packaging.version import Version
+
+from p5_test_support import SUBPROCESS_ENV
 
 pytestmark = pytest.mark.unit
 
@@ -28,11 +32,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 VENDOR = REPO_ROOT / "vendor"
 MANIFEST = VENDOR / "manifest.json"
 VALIDATOR = REPO_ROOT / "scripts" / "validate_vendor.py"
-TARGET_PYTHON = f"{sys.version_info.major}.{sys.version_info.minor}"
-
-# Decode child output deterministically regardless of the Windows console code
-# page (harnesses may preset PYTHONIOENCODING to utf-8:surrogateescape).
-_SUBPROCESS_ENV = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+RUNTIME_PYTHON = Version(f"{sys.version_info.major}.{sys.version_info.minor}.0")
 
 
 def _manifest_target() -> str | None:
@@ -50,7 +50,11 @@ def _requires_matching_bundle() -> str | None:
     if target is None:
         # Let the validation test report the missing manifest itself.
         return None
-    if target != TARGET_PYTHON:
+    try:
+        supported = SpecifierSet(target)
+    except InvalidSpecifier:
+        return f"vendor manifest has an invalid target_python range: {target}"
+    if not supported.contains(RUNTIME_PYTHON, prereleases=True):
         return f"vendor bundle targets Python {target}"
     return None
 
@@ -67,7 +71,7 @@ def test_committed_vendor_bundle_covers_full_and_dev_closure():
         text=True,
         encoding="utf-8",
         errors="replace",
-        env=_SUBPROCESS_ENV,
+        env=SUBPROCESS_ENV,
         timeout=60,
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr

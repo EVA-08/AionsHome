@@ -17,74 +17,18 @@ from __future__ import annotations
 
 import ast
 import importlib.util
-import json
-import os
-import subprocess
-import sys
-import textwrap
-from pathlib import Path
 
 import pytest
 
+from p5_test_support import ROOT, report as read_report, run_blocked
+
 pytestmark = pytest.mark.unit
-
-ROOT = Path(__file__).resolve().parent
-
-# Decode child output deterministically regardless of the Windows console code
-# page (harnesses may preset PYTHONIOENCODING to utf-8:surrogateescape).
-_SUBPROCESS_ENV = {**os.environ, "PYTHONIOENCODING": "utf-8"}
 
 READING_MODULES = ("ebooklib", "bs4", "docx")
 READING_REASON = "缺少依赖组：阅读（ebooklib、bs4、docx）"
 READING_INSTALL = (
     "python -m pip install -r aion-chat/requirements-optional/reading.txt"
 )
-
-_PREAMBLE = """
-import importlib.abc
-import sys
-
-
-class _BlockOptionalDependencies(importlib.abc.MetaPathFinder):
-    def __init__(self, blocked):
-        self._blocked = set(blocked)
-
-    def find_spec(self, fullname, path=None, target=None):
-        top_level = fullname.split(".", 1)[0]
-        if top_level in self._blocked:
-            raise ModuleNotFoundError(
-                f"No module named {top_level!r}", name=top_level
-            )
-        return None
-
-
-sys.meta_path.insert(0, _BlockOptionalDependencies(__BLOCKED__))
-"""
-
-
-def _run_blocked(blocked: tuple[str, ...], body: str) -> subprocess.CompletedProcess:
-    preamble = _PREAMBLE.replace("__BLOCKED__", repr(list(blocked)))
-    script = preamble + textwrap.dedent(body)
-    return subprocess.run(
-        [sys.executable, "-c", script],
-        cwd=str(ROOT),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        env=_SUBPROCESS_ENV,
-        timeout=60,
-    )
-
-
-def _report(process: subprocess.CompletedProcess) -> dict:
-    for line in reversed(process.stdout.splitlines()):
-        line = line.strip()
-        if line.startswith("{"):
-            return json.loads(line)
-    raise AssertionError(
-        f"subprocess produced no report\nstdout:\n{process.stdout}\nstderr:\n{process.stderr}"
-    )
 
 
 class TestCoreAppWithoutReading:
@@ -116,10 +60,10 @@ class TestCoreAppWithoutReading:
             "docx_loaded": "docx" in sys.modules,
         }, ensure_ascii=False))
         """
-        process = _run_blocked(READING_MODULES, body)
+        process = run_blocked(READING_MODULES, body)
 
         assert process.returncode == 0, process.stderr
-        report = _report(process)
+        report = read_report(process, marker="")
 
         # The core app imported and a core endpoint answered.
         assert report["settings_status"] == 200
@@ -173,10 +117,10 @@ class TestReadingModulesWithoutPackages:
             "docx_loaded": "docx" in sys.modules,
         }, ensure_ascii=False))
         """
-        process = _run_blocked(READING_MODULES, body)
+        process = run_blocked(READING_MODULES, body)
 
         assert process.returncode == 0, process.stderr
-        report = _report(process)
+        report = read_report(process, marker="")
 
         # ``book`` is importable and the loader returns "no context" without
         # querying the database when the group is missing.
@@ -208,10 +152,10 @@ class TestReadingModulesWithoutPackages:
             "docx_loaded": "docx" in sys.modules,
         }, ensure_ascii=False))
         """
-        process = _run_blocked(READING_MODULES, body)
+        process = run_blocked(READING_MODULES, body)
 
         assert process.returncode == 0, process.stderr
-        report = _report(process)
+        report = read_report(process, marker="")
 
         error = report["docx_error"]
         assert error is not None

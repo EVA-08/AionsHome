@@ -77,11 +77,13 @@ def _sdk(name: str) -> Any:
     return getattr(module, attribute)
 
 
-def __getattr__(name: str) -> Any:
-    # Compatibility for the documented test seam (patching a module symbol).
-    if name in _MCP_SDK_SYMBOLS:
-        return _sdk(name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+# Documented seam for tests and callers that replace an SDK symbol directly
+# (``monkeypatch.setattr(mcp_client, "ClientSession", Fake)``).  A real module
+# attribute keeps the override explicit; :func:`_sdk` falls through to the lazy
+# import whenever the attribute is still ``None``.
+for _symbol_name in _MCP_SDK_SYMBOLS:
+    globals().setdefault(_symbol_name, None)
+del _symbol_name
 
 
 _ANYIO_STREAM_ERRORS = (
