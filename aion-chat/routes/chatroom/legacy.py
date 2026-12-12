@@ -3,22 +3,20 @@ from toy_profiles import allow_legacy as allow_legacy_toy, state as toy_selectio
 聊天室 API 路由：房间 CRUD、发消息(SSE)、AI 互聊、记忆接口
 """
 
-import json, time, asyncio, random, re, mimetypes
+import json, time, asyncio, random, re
 from dataclasses import replace
 from functools import wraps
 from typing import Optional, List, Dict
 from pathlib import Path
-from datetime import date
 
 import aiosqlite, httpx
-import chatroom_image_retry as image_retry
-from chat_image_delivery import deliver_chat_image, image_result
+from chat_image_delivery import deliver_chat_image
 from ambient_timeline import format_timeline
-from fastapi import APIRouter, HTTPException, Query, UploadFile, File
+from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from config import default_model_key, DATA_DIR, CODEX_UPLOADS_DIR, ALBUM_IMAGES_DIR, model_catalog_entries, SETTINGS, get_sentinel_config, resolve_model_transport_mode
+from config import default_model_key, DATA_DIR, ALBUM_IMAGES_DIR, model_catalog_entries, SETTINGS, get_sentinel_config, resolve_model_transport_mode
 from capabilities import is_capability_enabled
 from message_reactions import (
     AUTONOMOUS_NO_REPLY_CAPABILITY_KEY,
@@ -57,7 +55,7 @@ from chatroom import (
     build_aion_group_context, build_connor_group_context,
     build_connor_1v1_context, get_main_chat_recent, format_cross_context,
     recall_chatroom_memories, recall_main_chat_memories, save_chatroom_memory,
-    digest_chatroom, connor_1v1_on_message, _CONNOR_TIMEOUT_SENTINEL,
+    connor_1v1_on_message, _CONNOR_TIMEOUT_SENTINEL,
     stream_connor_cli,
 )
 from services.connor import (
@@ -75,6 +73,7 @@ from services.chatroom_messages import (
     load_room_and_messages as _load_room_and_messages,
     save_message as _save_msg,
 )
+from services.chatroom_uploads import extract_and_save_images as _extract_and_save_images
 from context_builder import (
     MUSIC_CMD_PATTERN, MOMENT_CMD_PATTERN, MEMORY_CMD_PATTERN,
     ACTIVITY_CHECK_PATTERN, extract_image_command, SONG_CMD_PATTERN,
@@ -88,7 +87,7 @@ from context_builder import (
 from music_station import record_music_request
 from memory import (
     get_embedding, _pack_embedding, memory_kind_for_type, memory_kind_label,
-    _memory_time_payload, instant_digest,
+    instant_digest,
 )
 from schedule import (
     process_schedule_commands, ALARM_CMD, REMINDER_CMD, MONITOR_CMD,
@@ -1820,129 +1819,6 @@ async def _chatroom_image_gen(room_id: str, sender: str, prompt: str, is_selfie:
             connor_1v1_on_message()
 
 
-class ImageRetryClick(BaseModel):
-    attempt: int = Field(ge=0)
-
-
-class ImageRetryPrompt(ImageRetryClick):
-    prompt: str = Field(min_length=1)
-
-
-async def _editable_image_retry(db, room_id, msg_id):
-    row = await (await db.execute(
-        'SELECT * FROM chatroom_messages WHERE room_id=? AND id=?', (room_id, msg_id))).fetchone()
-    if not row or row['sender'] not in ('aion', 'connor'):
-        raise HTTPException(404, '未找到这条生图消息')
-    msg = _chatroom_message_dict(row)
-    mark = next((a for a in msg['attachments']
-                 if isinstance(a, dict) and a.get('type') == 'chatroom_image_retry'), None)
-    if not mark:
-        raise HTTPException(409, '这条消息已无法编辑生图提示词')
-    if mark['running']:
-        raise HTTPException(409, '图片正在生成，请结束后再编辑提示词')
-    saved = await (await db.execute(
-        'SELECT snapshot FROM chatroom_image_retries WHERE message_id=?', (msg_id,))).fetchone()
-    if not saved:
-        raise HTTPException(409, '这张图片没有保存可重试的原始请求')
-    return msg, mark, saved['snapshot']
-
-
-@router.get('/rooms/{room_id}/messages/{msg_id}/retry-image')
-async def get_room_image_prompt(room_id: str, msg_id: str):
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        _, mark, snapshot = await _editable_image_retry(db, room_id, msg_id)
-    return {'prompt': image_retry.read_prompt(snapshot), 'attempt': mark['attempt']}
-
-
-@router.put('/rooms/{room_id}/messages/{msg_id}/retry-image')
-async def update_room_image_prompt(room_id: str, msg_id: str, body: ImageRetryPrompt):
-    if not body.prompt.strip():
-        raise HTTPException(400, '提示词不能为空')
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        await db.execute('BEGIN IMMEDIATE')
-        msg, mark, snapshot = await _editable_image_retry(db, room_id, msg_id)
-        if mark['attempt'] != body.attempt:
-            raise HTTPException(409, '生图请求已更新，请重新打开编辑')
-        updated = image_retry.replace_prompt(snapshot, body.prompt)
-        if updated == snapshot:
-            return {'message': msg}
-        # Invalidate stale edit forms and retry clicks on other devices.
-        msg.update(content='提示词已更新', attachments=[image_retry.marker(mark['attempt'] + 1)])
-        await db.execute('UPDATE chatroom_image_retries SET snapshot=? WHERE message_id=?', (updated, msg_id))
-        await db.execute('UPDATE chatroom_messages SET content=?,attachments=? WHERE id=?',
-                         (msg['content'], json.dumps(msg['attachments']), msg_id))
-        await db.commit()
-    try:
-        await broadcast_synced(manager, {'type': 'chatroom_msg_updated', 'data': msg})
-    except Exception as exc:
-        print(f'[CHATROOM_IMG_GEN] 提示词更新广播失败：{exc}')
-    return {'message': msg}
-
-
-async def _run_image_retry(message, attempt, snapshot):
-    from image_gen import generated_image_attachment
-    try:
-        await broadcast_synced(manager, {'type': 'chatroom_msg_updated', 'data': message})
-    except Exception as exc:
-        print(f'[CHATROOM_IMG_GEN] 重试状态广播失败：{exc}')
-    async def remember_snapshot(updated):
-        async with get_db() as db:
-            await db.execute('UPDATE chatroom_image_retries SET snapshot=? WHERE message_id=?',
-                             (updated, message['id']))
-            await db.commit()
-    filename, error = await image_result(image_retry.generate(snapshot, on_snapshot=remember_snapshot))
-    attachments = [generated_image_attachment(filename)] if filename else [image_retry.marker(attempt)]
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute("""UPDATE chatroom_messages SET content=?,attachments=?
-            WHERE id=? AND room_id=? AND json_extract(attachments,'$[0].running')=1
-            AND json_extract(attachments,'$[0].attempt')=?""",
-            (error, json.dumps(attachments), message['id'], message['room_id'], attempt))
-        if not cur.rowcount:
-            return
-        if filename:
-            await db.execute('DELETE FROM chatroom_image_retries WHERE message_id=?', (message['id'],))
-        row = await (await db.execute('SELECT * FROM chatroom_messages WHERE id=?', (message['id'],))).fetchone()
-        await db.commit()
-    await broadcast_synced(manager, {'type': 'chatroom_msg_updated', 'data': _chatroom_message_dict(row)})
-
-
-_image_retry_tasks = set()
-
-
-@router.post('/rooms/{room_id}/messages/{msg_id}/retry-image', status_code=202)
-async def retry_room_image(room_id: str, msg_id: str, body: ImageRetryClick):
-    from capabilities import is_capability_enabled
-    if not is_capability_enabled('image_gen'):
-        raise HTTPException(409, '请先开启生图功能')
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        await db.execute('BEGIN IMMEDIATE')
-        row = await (await db.execute('SELECT * FROM chatroom_messages WHERE room_id=? AND id=?',
-                                      (room_id, msg_id))).fetchone()
-        if not row or row['sender'] not in ('aion', 'connor'):
-            raise HTTPException(404, '未找到这条生图消息')
-        msg = _chatroom_message_dict(row)
-        mark = next((a for a in msg['attachments'] if isinstance(a, dict) and a.get('type') == 'chatroom_image_retry'), None)
-        if not mark or mark['running'] or mark['attempt'] != body.attempt:
-            return {'accepted': False, 'message': msg}
-        saved = await (await db.execute('SELECT snapshot FROM chatroom_image_retries WHERE message_id=?', (msg_id,))).fetchone()
-        if not saved:
-            raise HTTPException(409, '这张图片没有保存可重试的原始请求')
-        attempt = body.attempt + 1
-        msg.update(content='正在重新生成图片', attachments=[image_retry.marker(attempt, True)])
-        await db.execute('UPDATE chatroom_messages SET content=?,attachments=? WHERE id=?',
-                         (msg['content'], json.dumps(msg['attachments']), msg_id))
-        await db.commit()
-    task = asyncio.create_task(_run_image_retry(msg, attempt, saved['snapshot']))
-    _image_retry_tasks.add(task)
-    task.add_done_callback(_image_retry_tasks.discard)
-    return {'accepted': True}
-
-
-# ── 图片 URL 检测 & 下载保存 ──
 async def _chatroom_song_gen(room_id: str, sender: str, prompt: str, trigger_msg_id: str | None = None):
     """Generate a song for chatroom messages."""
     from song_gen import generate_song
@@ -1981,51 +1857,6 @@ async def _chatroom_song_gen(room_id: str, sender: str, prompt: str, trigger_msg
     except Exception as e:
         await manager.broadcast({"type": "chatroom_song_gen_failed", "data": event_data})
         print(f"[CHATROOM_SONG_GEN] {sender} song generation error: {e}")
-
-
-_IMG_URL_RE = re.compile(r'(https?://\S+\.(?:jpg|jpeg|png|gif|webp)(?:\?\S*)?)', re.IGNORECASE)
-_MD_IMG_RE = re.compile(r'!\[.*?\]\((https?://\S+?)\)')
-
-ALLOWED_IMG_TYPES = {'image/jpeg', 'image/png', 'image/gif', 'image/webp'}
-ALLOWED_AUDIO_TYPES = {'audio/webm', 'audio/wav', 'audio/mp4', 'audio/mpeg', 'audio/ogg', 'audio/x-wav'}
-ALLOWED_VIDEO_TYPES = {'video/mp4', 'video/webm', 'video/quicktime'}
-ALLOWED_UPLOAD_TYPES = ALLOWED_IMG_TYPES | ALLOWED_AUDIO_TYPES | ALLOWED_VIDEO_TYPES
-
-
-def _cr_upload_dir() -> Path:
-    """返回当天的聊天室图片目录 Connor-Codex/uploads/YYYY-MM-DD/"""
-    day_dir = CODEX_UPLOADS_DIR / date.today().isoformat()
-    day_dir.mkdir(parents=True, exist_ok=True)
-    return day_dir
-
-
-async def _extract_and_save_images(text: str) -> list[str]:
-    """从文本中提取图片 URL，下载并保存到本地，返回本地 URL 列表"""
-    urls = set(_IMG_URL_RE.findall(text)) | set(_MD_IMG_RE.findall(text))
-    if not urls:
-        return []
-    saved = []
-    day_dir = _cr_upload_dir()
-    async with httpx.AsyncClient(timeout=15, follow_redirects=True) as client:
-        for url in urls:
-            try:
-                resp = await client.get(url)
-                if resp.status_code != 200:
-                    continue
-                ct = resp.headers.get("content-type", "")
-                if not ct.startswith("image/"):
-                    continue
-                ext = mimetypes.guess_extension(ct.split(";")[0].strip()) or ".jpg"
-                if ext == ".jpe":
-                    ext = ".jpg"
-                fname = f"{int(time.time()*1000)}{ext}"
-                fpath = day_dir / fname
-                fpath.write_bytes(resp.content)
-                local_url = f"/cr-uploads/{date.today().isoformat()}/{fname}"
-                saved.append(local_url)
-            except Exception:
-                continue
-    return saved
 
 
 def _chatroom_debug_payload(
@@ -2403,161 +2234,6 @@ class MsgRegenerate(BaseModel):
     whisper_mode: bool = False
 
 
-class DigestTrigger(BaseModel):
-    connor_model: Optional[str] = None
-
-
-class MemoryCreate(BaseModel):
-    content: str
-    keywords: str = ""
-    importance: float = 0.5
-    memory_kind: str = "long_term"
-    evidence_summary: str = ""
-
-
-class MemoryUpdate(BaseModel):
-    content: Optional[str] = None
-    keywords: Optional[str] = None
-    importance: Optional[float] = None
-    memory_kind: Optional[str] = None
-    unresolved: Optional[int] = None
-    evidence_summary: Optional[str] = None
-
-
-class MemorySourceSelection(BaseModel):
-    source_message_ids: List[str] = []
-
-
-async def _ensure_chatroom_memory_source_column():
-    async with get_db() as db:
-        try:
-            await db.execute("ALTER TABLE chatroom_memories ADD COLUMN source_msg_id TEXT")
-        except Exception:
-            pass
-        try:
-            await db.execute("ALTER TABLE chatroom_memories ADD COLUMN memory_kind TEXT DEFAULT 'long_term'")
-        except Exception:
-            pass
-        try:
-            await db.execute("ALTER TABLE chatroom_memories ADD COLUMN evidence_summary TEXT DEFAULT ''")
-        except Exception:
-            pass
-        try:
-            await db.execute("ALTER TABLE chatroom_memories ADD COLUMN evidence_detail_level TEXT DEFAULT 'summary'")
-        except Exception:
-            pass
-        await db.execute(
-            "UPDATE chatroom_memories SET memory_kind='daily' "
-            "WHERE (memory_kind IS NULL OR memory_kind='' OR memory_kind='long_term') "
-            "AND source_start_ts IS NOT NULL AND source_end_ts IS NOT NULL "
-            "AND (source_msg_id IS NULL OR TRIM(source_msg_id)='')"
-        )
-        await db.commit()
-
-
-def _json_list(value):
-    if value is None:
-        return []
-    if isinstance(value, list):
-        return value
-    if not isinstance(value, str):
-        return []
-    text = value.strip()
-    if not text:
-        return []
-    try:
-        parsed = json.loads(text)
-        return parsed if isinstance(parsed, list) else []
-    except Exception:
-        return [text]
-
-
-def _source_ids_for_chatroom_memory(mem) -> list[str]:
-    ids = []
-    for raw in _json_list(mem["source_msg_id"] if "source_msg_id" in mem.keys() else ""):
-        source_id = str(raw).strip()
-        if not source_id:
-            continue
-        if ":" not in source_id:
-            source_id = f"chatroom:{source_id}"
-        ids.append(source_id)
-    return ids
-
-
-def _chatroom_content_needles(content: str) -> list[str]:
-    text = "".join(ch.lower() for ch in content if not ch.isspace())
-    needles = set()
-    for size in (6, 4):
-        for start in range(0, max(0, len(text) - size + 1)):
-            part = text[start:start + size]
-            if len(part) == size and not part.isdigit():
-                needles.add(part)
-        if len(needles) >= 12:
-            break
-    return list(needles)[:24]
-
-
-def _chatroom_keyword_list(value: str) -> list[str]:
-    parts = []
-    for raw in _json_list(value):
-        text = str(raw).strip().lower()
-        if len(text) >= 2:
-            parts.append(text)
-    if isinstance(value, str) and not parts:
-        for raw in value.replace("，", ",").split(","):
-            text = raw.strip().lower()
-            if len(text) >= 2:
-                parts.append(text)
-    return parts
-
-
-def _chatroom_source_score(mem, row, keywords: list[str], needles: list[str]) -> float:
-    text = (row.get("content") or "").lower()
-    if not text:
-        return 0.0
-    score = 0.0
-    for kw in keywords:
-        if kw and kw in text:
-            score += 4.0
-    for needle in needles:
-        if needle and needle in text:
-            score += 1.0
-    mem_text = (mem["content"] if "content" in mem.keys() else "").lower()
-    if mem_text and text and (mem_text in text or text in mem_text):
-        score += 3.0
-    return score
-
-
-async def _fetch_chatroom_source_rows_by_ids(source_ids: list[str]) -> list[dict]:
-    rows = []
-    user_name, ai_name, connor_name = get_chatroom_names()
-    name_map = {"user": user_name, "aion": ai_name, "connor": connor_name}
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        for source_id in source_ids:
-            if ":" not in source_id:
-                continue
-            prefix, raw_id = source_id.split(":", 1)
-            if prefix != "chatroom":
-                continue
-            cur = await db.execute(
-                "SELECT m.id, m.sender, m.content, m.created_at, r.type AS source FROM chatroom_messages m "
-                "JOIN chatroom_rooms r ON r.id=m.room_id WHERE m.id=? AND m.sender != 'system'",
-                (raw_id,),
-            )
-            row = await cur.fetchone()
-            if row:
-                rows.append({
-                    "id": f"chatroom:{row['id']}",
-                    "role": "assistant" if row["sender"] in ("aion", "connor") else "user",
-                    "name": name_map.get(row["sender"], row["sender"]),
-                    "source": row["source"],
-                    "content": row["content"],
-                    "created_at": row["created_at"],
-                })
-    return rows
-
-
 @router.get("/ambient-voice/listener")
 async def ambient_voice_listener_state():
     return {"ok": True, "listener": _ambient_listener_state()}
@@ -2610,30 +2286,6 @@ async def ambient_voice_listener_release(body: AmbientVoiceListenerRelease):
         released = True
         await _ambient_listener_broadcast()
     return {"ok": True, "released": released, "listener": _ambient_listener_state()}
-
-
-# ══════════════════════════════════════════════════
-#  聊天室附件上传
-# ══════════════════════════════════════════════════
-
-@router.post("/upload")
-async def chatroom_upload(file: UploadFile = File(...)):
-    """聊天室专用附件上传，保存到 Connor-Codex/uploads/YYYY-MM-DD/"""
-    base_type = (file.content_type or "").split(";")[0].strip()
-    if base_type not in ALLOWED_UPLOAD_TYPES:
-        return {"error": f"不支持的文件类型: {file.content_type}"}
-    ext = mimetypes.guess_extension(base_type) or ".jpg"
-    if ext == ".jpe":
-        ext = ".jpg"
-    content = await file.read()
-    if len(content) > 100 * 1024 * 1024:
-        return {"error": "文件太大，最大 100MB"}
-    day_dir = _cr_upload_dir()
-    fname = f"{int(time.time()*1000)}{ext}"
-    fpath = day_dir / fname
-    fpath.write_bytes(content)
-    url = f"/cr-uploads/{date.today().isoformat()}/{fname}"
-    return {"url": url, "type": file.content_type, "name": file.filename}
 
 
 
@@ -4036,321 +3688,7 @@ async def trigger_ai_chat(room_id: str, body: AiChatTrigger):
 #  记忆
 # ══════════════════════════════════════════════════
 
-@router.get("/rooms/{room_id}/memories")
-async def list_room_memories(room_id: str):
-    await _ensure_chatroom_memory_source_column()
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute(
-            "SELECT id, room_id, scope, content, keywords, importance, created_at, unresolved, "
-            "source_start_ts, source_end_ts, source_msg_id, memory_kind, evidence_summary, evidence_detail_level "
-            "FROM chatroom_memories WHERE COALESCE(archive_state,'active')='active' "
-            "ORDER BY COALESCE(source_end_ts, source_start_ts, created_at) DESC",
-        )
-        rows = await cur.fetchall()
-        result = []
-        for row in rows:
-            item = dict(row)
-            if not item.get("memory_kind"):
-                item["memory_kind"] = "daily" if (
-                    item.get("source_start_ts") and item.get("source_end_ts")
-                    and not str(item.get("source_msg_id") or "").strip()
-                ) else "long_term"
-            item["memory_kind_label"] = {'daily':'日常','friend':'朋友记忆','long_term':'长期重要'}.get(item['memory_kind'],'长期重要')
-            explicit_source = bool(str(item.get("source_msg_id") or "").strip())
-            source_ids = _source_ids_for_chatroom_memory(item)
-            if explicit_source:
-                item["source_count"] = len(source_ids)
-            elif item.get("source_start_ts") and item.get("source_end_ts"):
-                cur = await db.execute(
-                    "SELECT COUNT(*) FROM chatroom_messages "
-                    "WHERE sender != 'system' AND created_at >= ? AND created_at <= ?",
-                    (item["source_start_ts"], item["source_end_ts"]),
-                )
-                item["source_count"] = (await cur.fetchone())[0]
-            else:
-                item["source_count"] = 0
-            item.update(_memory_time_payload(item))
-            result.append(item)
-        return result
-
-
-@router.post("/rooms/{room_id}/digest")
-async def trigger_digest(room_id: str, body: Optional[DigestTrigger] = None):
-    connor_model_key = _resolve_connor_model(body.connor_model if body else None)
-    result = await digest_chatroom(model_key=connor_model_key)
-    return result
-
-
-@router.post("/rooms/{room_id}/memories")
-async def create_memory(room_id: str, body: MemoryCreate):
-    await _ensure_chatroom_memory_source_column()
-    # 确定 scope
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute("SELECT type FROM chatroom_rooms WHERE id=?", (room_id,))
-        room = await cur.fetchone()
-    scope = "connor" if room and room["type"] == "connor_1v1" else "group"
-
-    mem_id = await save_chatroom_memory(
-        room_id=room_id,
-        scope=scope,
-        content=body.content,
-        keywords=body.keywords,
-        importance=body.importance,
-        memory_kind=body.memory_kind if body.memory_kind in ('daily','friend') else 'long_term',
-        evidence_summary=body.evidence_summary,
-    )
-    return {"ok": True, "id": mem_id}
-
-
-@router.put("/memories/{mem_id}")
-async def update_memory(mem_id: str, body: MemoryUpdate):
-    await _ensure_chatroom_memory_source_column()
-    async with get_db() as db:
-        sets, vals = [], []
-        if body.content is not None:
-            sets.append("content=?")
-            vals.append(body.content)
-        if body.keywords is not None:
-            sets.append("keywords=?")
-            vals.append(body.keywords)
-        if body.importance is not None:
-            sets.append("importance=?")
-            vals.append(body.importance)
-        if body.memory_kind is not None:
-            sets.append("memory_kind=?")
-            vals.append(body.memory_kind if body.memory_kind in ('daily','friend') else 'long_term')
-        if body.unresolved is not None:
-            sets.append("unresolved=?")
-            vals.append(1 if body.unresolved else 0)
-        if body.evidence_summary is not None:
-            sets.append("evidence_summary=?")
-            vals.append(str(body.evidence_summary or "").strip())
-        if sets:
-            vals.append(mem_id)
-            await db.execute(f"UPDATE chatroom_memories SET {', '.join(sets)} WHERE id=?", vals)
-            await db.commit()
-
-            # 如果内容修改了，重新生成 embedding
-            if body.content is not None:
-                emb = await get_embedding(body.content)
-                if emb:
-                    from memory import _pack_embedding
-                    await db.execute("UPDATE chatroom_memories SET embedding=? WHERE id=?",
-                                     (_pack_embedding(emb), mem_id))
-                    await db.commit()
-    return {"ok": True}
-
-
-@router.patch("/memories/{mem_id}/unresolved")
-async def toggle_memory_unresolved(mem_id: str):
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute(
-            "SELECT unresolved FROM chatroom_memories WHERE id=?",
-            (mem_id,),
-        )
-        row = await cur.fetchone()
-        if not row:
-            return {"ok": False, "message": "Memory not found"}
-        new_val = 0 if row["unresolved"] else 1
-        await db.execute(
-            "UPDATE chatroom_memories SET unresolved=? WHERE id=?",
-            (new_val, mem_id),
-        )
-        await db.commit()
-    return {"ok": True, "unresolved": new_val}
-
-
-@router.get("/memories/{mem_id}/source-legacy")
-async def get_memory_source_legacy(mem_id: str):
-    """追溯聊天室记忆对应的原始聊天记录（私聊+群聊）"""
-    import aiosqlite
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute("SELECT source_start_ts, source_end_ts FROM chatroom_memories WHERE id=?", (mem_id,))
-        mem = await cur.fetchone()
-    if not mem or not mem["source_start_ts"] or not mem["source_end_ts"]:
-        return {"ok": False, "message": "该记忆没有可追溯的原文"}
-
-    user_name, ai_name, connor_name = get_chatroom_names()
-    start_ts, end_ts = mem["source_start_ts"], mem["source_end_ts"]
-
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute(
-            "SELECT sender, content, created_at FROM chatroom_messages "
-            "WHERE sender != 'system' AND created_at >= ? AND created_at <= ? "
-            "ORDER BY created_at ASC",
-            (start_ts, end_ts),
-        )
-        rows = await cur.fetchall()
-
-    name_map = {"user": user_name, "aion": ai_name, "connor": connor_name}
-    messages = []
-    for r in rows:
-        messages.append({
-            "role": "assistant" if r["sender"] in ("aion", "connor") else "user",
-            "name": name_map.get(r["sender"], r["sender"]),
-            "content": r["content"],
-            "created_at": r["created_at"],
-        })
-    return {"ok": True, "messages": messages}
-
-
-@router.get("/memories/{mem_id}/source")
-async def get_memory_source(mem_id: str):
-    from memory_compression import resolve_source_message_ids
-
-    await _ensure_chatroom_memory_source_column()
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute(
-            "SELECT id, content, keywords, source_start_ts, source_end_ts, source_msg_id, "
-            "compression_batch_id "
-            "FROM chatroom_memories WHERE id=?",
-            (mem_id,),
-        )
-        mem = await cur.fetchone()
-    if not mem:
-        return {"ok": False, "message": "Memory not found"}
-    selected_ids = set(_source_ids_for_chatroom_memory(mem))
-    if not selected_ids and str(mem["compression_batch_id"] or "").strip():
-        selected_ids.update(await resolve_source_message_ids("chatroom", mem_id))
-    if not selected_ids and (not mem["source_start_ts"] or not mem["source_end_ts"]):
-        return {"ok": False, "message": "No source messages for this memory"}
-
-    user_name, ai_name, connor_name = get_chatroom_names()
-    name_map = {"user": user_name, "aion": ai_name, "connor": connor_name}
-    messages = []
-    if mem["source_start_ts"] and mem["source_end_ts"]:
-        async with get_db() as db:
-            db.row_factory = aiosqlite.Row
-            cur = await db.execute(
-                "SELECT m.id, m.sender, m.content, m.created_at, r.type AS source FROM chatroom_messages m "
-                "JOIN chatroom_rooms r ON r.id=m.room_id WHERE m.sender != 'system' AND m.created_at BETWEEN ? AND ? "
-                "ORDER BY m.created_at ASC",
-                (mem["source_start_ts"], mem["source_end_ts"]),
-            )
-            for row in await cur.fetchall():
-                messages.append({
-                    "id": f"chatroom:{row['id']}",
-                    "role": "assistant" if row["sender"] in ("aion", "connor") else "user",
-                    "name": name_map.get(row["sender"], row["sender"]),
-                    "source": row["source"],
-                    "content": row["content"],
-                    "created_at": row["created_at"],
-                })
-
-    if selected_ids:
-        existing = {m["id"] for m in messages}
-        extra = await _fetch_chatroom_source_rows_by_ids(list(selected_ids - existing))
-        messages.extend([m for m in extra if m["id"] not in existing])
-        messages = [m for m in messages if m["id"] in selected_ids]
-
-    exact_mode = bool(selected_ids)
-    keywords = _chatroom_keyword_list(mem["keywords"])
-    needles = _chatroom_content_needles(mem["content"])
-    scored = []
-    for msg in messages:
-        score = 1.0 if msg["id"] in selected_ids else _chatroom_source_score(mem, msg, keywords, needles)
-        scored.append((score, msg["id"]))
-    recommended_ids = selected_ids
-    if not exact_mode and scored:
-        positive = [(score, source_id) for score, source_id in scored if score > 0]
-        positive.sort(key=lambda item: item[0], reverse=True)
-        recommended_ids = {source_id for _, source_id in positive[:8]}
-
-    messages.sort(key=lambda x: x["created_at"])
-    for msg in messages:
-        msg["selected"] = msg["id"] in recommended_ids
-        msg["recommended"] = msg["selected"]
-    return {
-        "ok": True,
-        "messages": messages,
-        "selected_count": sum(1 for msg in messages if msg["selected"]),
-        "selection_mode": "saved" if exact_mode else "suggested",
-    }
-
-
-@router.post("/memories/{mem_id}/source-selection")
-async def save_memory_source_selection(mem_id: str, body: MemorySourceSelection):
-    await _ensure_chatroom_memory_source_column()
-    source_ids = []
-    seen = set()
-    for source_id in body.source_message_ids:
-        text = str(source_id).strip()
-        if not text or ":" not in text or text in seen:
-            continue
-        prefix, raw_id = text.split(":", 1)
-        if prefix != "chatroom" or not raw_id:
-            continue
-        source_ids.append(text)
-        seen.add(text)
-
-    source_rows = await _fetch_chatroom_source_rows_by_ids(source_ids)
-    found_ids = {row["id"] for row in source_rows}
-    source_ids = [source_id for source_id in source_ids if source_id in found_ids]
-    source_rows.sort(key=lambda row: row["created_at"])
-    source_start = source_rows[0]["created_at"] if source_rows else None
-    source_end = source_rows[-1]["created_at"] if source_rows else None
-    source_text = json.dumps(source_ids, ensure_ascii=False)
-
-    now = time.time()
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute(
-            "SELECT id, source_msg_id, source_start_ts, source_end_ts FROM chatroom_memories WHERE id=?",
-            (mem_id,),
-        )
-        before = await cur.fetchone()
-        if not before:
-            return {"ok": False, "message": "Memory not found"}
-        await db.execute(
-            "CREATE TABLE IF NOT EXISTS chatroom_memory_source_edit_log ("
-            "id TEXT PRIMARY KEY, mem_id TEXT NOT NULL, before_json TEXT, after_json TEXT, created_at REAL NOT NULL)"
-        )
-        before_dict = dict(before)
-        after_dict = {
-            "id": mem_id,
-            "source_msg_id": source_text,
-            "source_start_ts": source_start,
-            "source_end_ts": source_end,
-        }
-        await db.execute(
-            "INSERT INTO chatroom_memory_source_edit_log (id, mem_id, before_json, after_json, created_at) VALUES (?,?,?,?,?)",
-            (
-                f"chatroom_mem_source_edit_{time.time_ns()}",
-                mem_id,
-                json.dumps(before_dict, ensure_ascii=False),
-                json.dumps(after_dict, ensure_ascii=False),
-                now,
-            ),
-        )
-        await db.execute(
-            "UPDATE chatroom_memories SET source_msg_id=?, source_start_ts=?, source_end_ts=? WHERE id=?",
-            (source_text, source_start, source_end, mem_id),
-        )
-        await db.commit()
-    return {
-        "ok": True,
-        "id": mem_id,
-        "source_msg_id": source_text,
-        "source_start_ts": source_start,
-        "source_end_ts": source_end,
-        "selected_count": len(source_ids),
-        **_memory_time_payload({"source_start_ts": source_start, "source_end_ts": source_end}),
-    }
-
-
-@router.delete("/memories/{mem_id}")
-async def delete_memory(mem_id: str):
-    async with get_db() as db:
-        await db.execute("DELETE FROM chatroom_memories WHERE id=?", (mem_id,))
-        await db.commit()
-    return {"ok": True}
-
+# 记忆列表/创建/更新/来源与 digest 端点已迁至 routes.chatroom.memory。
 
 
 async def stream_read_stamp_reply(*, target, target_actor, body, state) -> StreamingResponse:
