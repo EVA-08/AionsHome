@@ -56,7 +56,7 @@ class AutonomyJourneyTests(unittest.IsolatedAsyncioTestCase):
             events.append((args, kwargs))
             return {"id": f"event-{len(events)}"}
 
-        with patch.object(autonomy, "_select_action", new=AsyncMock(return_value={
+        with patch.object(autonomy.planner, "_select_action", new=AsyncMock(return_value={
             "action": "rest", "reason": "今晚想安静一下", "message": "",
         })), patch.object(autonomy, "append_idle_event", new=append):
             result = await autonomy._run_actor_once("aion", idle_minutes=90)
@@ -76,9 +76,9 @@ class AutonomyJourneyTests(unittest.IsolatedAsyncioTestCase):
         recent = [
             {"date": "2026-08-20", "title": "奇怪的钟", "tags": ["博物馆"]}
         ]
-        with patch.object(autonomy, "get_actor_config", new=AsyncMock(return_value={
+        with patch.object(autonomy.planner, "get_actor_config", new=AsyncMock(return_value={
             "actions": {key: False for key in autonomy.ACTION_DEFS if key != "rest"},
-        })), patch.object(autonomy, "recent_niche_index", new=AsyncMock(return_value=recent)), \
+        })), patch.object(autonomy.planner, "recent_niche_index", new=AsyncMock(return_value=recent)), \
              patch.object(autonomy, "_ask_actor_json", new=ask):
             await autonomy._select_action("aion", idle_minutes=80)
 

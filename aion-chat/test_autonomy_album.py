@@ -19,9 +19,9 @@ class AutonomyAlbumTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_selected_photos_are_attached_and_only_successful_reads_are_remembered(self):
         self.assertTrue(hasattr(autonomy, "_run_album_browse"))
-        with patch.object(autonomy, "get_album_store", return_value=self.store), \
+        with patch.object(autonomy.actions, "get_album_store", return_value=self.store), \
              patch.object(autonomy, "_actor_context", new=AsyncMock(return_value=[])), \
-             patch.object(autonomy, "_select_action", new=AsyncMock(return_value={"action": "album_browse", "reason": "想看看照片"})), \
+             patch.object(autonomy.planner, "_select_action", new=AsyncMock(return_value={"action": "album_browse", "reason": "想看看照片"})), \
              patch.object(autonomy, "append_idle_event", new=AsyncMock(return_value={"id": "event-1"})) as event, \
              patch.object(autonomy, "_call_actor", new=AsyncMock(return_value='{"reflection":"这些照片让我想起温柔的日常。"}')) as call:
             payload = await autonomy._run_actor_once("aion")
@@ -42,13 +42,13 @@ class AutonomyAlbumTests(unittest.IsolatedAsyncioTestCase):
     async def test_optional_album_message_uses_existing_actor_delivery_without_photos(self):
         for actor in ("aion", "connor"):
             with self.subTest(actor=actor), \
-                 patch.object(autonomy, "get_album_store", return_value=self.store), \
+                 patch.object(autonomy.actions, "get_album_store", return_value=self.store), \
                  patch.object(autonomy, "_actor_context", new=AsyncMock(return_value=[])), \
-                 patch.object(autonomy, "_select_action", new=AsyncMock(return_value={"action": "album_browse"})), \
+                 patch.object(autonomy.planner, "_select_action", new=AsyncMock(return_value={"action": "album_browse"})), \
                  patch.object(autonomy, "append_idle_event", new=AsyncMock(return_value={"id": "event-1"})) as event, \
                  patch.object(autonomy, "_call_actor", new=AsyncMock(return_value=json.dumps({
                      "reflection": "安静的日常。", "share": True, "share_message": "  想和你再一起散散步。  "}))) as call, \
-                 patch.object(autonomy, "_save_private_message", new=AsyncMock(return_value={"id": "message-1"})) as send:
+                 patch.object(autonomy.actions, "_save_private_message", new=AsyncMock(return_value={"id": "message-1"})) as send:
                 payload = await autonomy._run_actor_once(actor)
                 self.assertTrue(payload["ok"])
                 send.assert_awaited_once_with(actor, "想和你再一起散散步。", attachments=[])
@@ -62,23 +62,23 @@ class AutonomyAlbumTests(unittest.IsolatedAsyncioTestCase):
                        {"share": "false", "share_message": "不要发送"},
                        {"share": True, "share_message": "  "}):
             with self.subTest(fields=fields), \
-                 patch.object(autonomy, "get_album_store", return_value=self.store), \
+                 patch.object(autonomy.actions, "get_album_store", return_value=self.store), \
                  patch.object(autonomy, "_actor_context", new=AsyncMock(return_value=[])), \
                  patch.object(autonomy, "_call_actor", new=AsyncMock(return_value=json.dumps({"reflection": "静静看看。", **fields}))), \
-                 patch.object(autonomy, "_save_private_message", new=AsyncMock()) as send:
+                 patch.object(autonomy.actions, "_save_private_message", new=AsyncMock()) as send:
                 self.store.save_photo(sample_image(), source="upload")
                 result = await autonomy._run_album_browse("aion")
                 self.assertEqual(result["reflection"], "静静看看。")
                 send.assert_not_awaited()
 
     async def test_album_delivery_failure_preserves_reflection_and_successful_read(self):
-        with patch.object(autonomy, "get_album_store", return_value=self.store), \
+        with patch.object(autonomy.actions, "get_album_store", return_value=self.store), \
              patch.object(autonomy, "_actor_context", new=AsyncMock(return_value=[])), \
-             patch.object(autonomy, "_select_action", new=AsyncMock(return_value={"action": "album_browse"})), \
+             patch.object(autonomy.planner, "_select_action", new=AsyncMock(return_value={"action": "album_browse"})), \
              patch.object(autonomy, "append_idle_event", new=AsyncMock(return_value={"id": "event-1"})) as event, \
              patch.object(autonomy, "_call_actor", new=AsyncMock(return_value=json.dumps({
                  "reflection": "这些瞬间值得留下。", "share": True, "share_message": "想你了。"}))), \
-             patch.object(autonomy, "_save_private_message", new=AsyncMock(side_effect=RuntimeError("offline"))):
+             patch.object(autonomy.actions, "_save_private_message", new=AsyncMock(side_effect=RuntimeError("offline"))):
             payload = await autonomy._run_actor_once("aion")
             self.assertTrue(payload["ok"])
             self.assertEqual(payload["result"]["reflection"], "这些瞬间值得留下。")
@@ -89,7 +89,7 @@ class AutonomyAlbumTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_failed_model_call_leaves_photos_unseen(self):
         self.assertTrue(hasattr(autonomy, "_run_album_browse"))
-        with patch.object(autonomy, "get_album_store", return_value=self.store), \
+        with patch.object(autonomy.actions, "get_album_store", return_value=self.store), \
              patch.object(autonomy, "_actor_context", new=AsyncMock(return_value=[])), \
              patch.object(autonomy, "_call_actor", new=AsyncMock(side_effect=RuntimeError("offline"))):
             with self.assertRaises(RuntimeError):
@@ -99,9 +99,9 @@ class AutonomyAlbumTests(unittest.IsolatedAsyncioTestCase):
     async def test_album_option_disappears_when_read_and_returns_for_new_photo(self):
         self.assertIn("album_browse", autonomy.ACTION_DEFS)
         config = {"actions": {"album_browse": True}}
-        with patch.object(autonomy, "get_album_store", return_value=self.store), \
-             patch.object(autonomy, "get_actor_config", new=AsyncMock(return_value=config)), \
-             patch.object(autonomy, "recent_niche_index", new=AsyncMock(return_value=[])), \
+        with patch.object(autonomy.planner, "get_album_store", return_value=self.store), \
+             patch.object(autonomy.planner, "get_actor_config", new=AsyncMock(return_value=config)), \
+             patch.object(autonomy.planner, "recent_niche_index", new=AsyncMock(return_value=[])), \
              patch.object(autonomy, "_ask_actor_json", new=AsyncMock(return_value={"action": "album_browse"})) as ask:
             self.assertEqual((await autonomy._select_action("aion"))["action"], "album_browse")
             self.store.mark_viewed("aion", [p["id"] for p in self.photos])
@@ -116,10 +116,10 @@ class AutonomyAlbumTests(unittest.IsolatedAsyncioTestCase):
         self.store.mark_viewed("aion", [self.photos[0]["id"]])
         self.assertEqual(1, self.store.count_unseen_photos("aion"))
         config = {"actions": {"album_browse": True}}
-        with patch.object(autonomy, "get_album_store", return_value=self.store), \
-             patch.object(autonomy, "get_actor_config", new=AsyncMock(return_value=config)), \
-             patch.object(autonomy, "recent_niche_index", new=AsyncMock(return_value=[])), \
-             patch.object(autonomy, "_recent_actor_actions", new=AsyncMock(return_value=[])), \
+        with patch.object(autonomy.planner, "get_album_store", return_value=self.store), \
+             patch.object(autonomy.planner, "get_actor_config", new=AsyncMock(return_value=config)), \
+             patch.object(autonomy.planner, "recent_niche_index", new=AsyncMock(return_value=[])), \
+             patch.object(autonomy.planner, "_recent_actor_actions", new=AsyncMock(return_value=[])), \
              patch.object(autonomy, "_ask_actor_json", new=AsyncMock(return_value={"action": "album_browse"})) as ask:
             selected = await autonomy._select_action("aion")
         self.assertEqual("album_browse", selected["action"])

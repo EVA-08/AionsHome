@@ -143,14 +143,14 @@ class GenerationControlTests(unittest.IsolatedAsyncioTestCase):
             return []
 
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url='http://test') as client:
-            with patch.object(chatroom, '_save_msg', AsyncMock(return_value={'id': 'user'})), \
-                 patch.object(chatroom, '_load_room_and_messages', AsyncMock(return_value=({'type': 'connor_1v1'}, [{'content': 'hello'}]))), \
-                 patch.object(chatroom, 'record_chatroom_active', AsyncMock()), \
-                 patch.object(chatroom, 'build_connor_1v1_context', AsyncMock(return_value=([{'role': 'user', 'content': 'hello'}], {}))), \
-                 patch.object(chatroom, '_stream_connor_model', source), \
-                 patch.object(chatroom, 'resolve_model_transport_mode', return_value='legacy'), \
-                 patch.object(chatroom, 'save_cancelled_replies', side_effect=save), \
-                 patch.object(chatroom, '_process_chatroom_commands', AsyncMock()) as commands:
+            with patch.object(chatroom.legacy, '_save_msg', AsyncMock(return_value={'id': 'user'})), \
+                 patch.object(chatroom.legacy, '_load_room_and_messages', AsyncMock(return_value=({'type': 'connor_1v1'}, [{'content': 'hello'}]))), \
+                 patch.object(chatroom.legacy, 'record_chatroom_active', AsyncMock()), \
+                 patch.object(chatroom.legacy, 'build_connor_1v1_context', AsyncMock(return_value=([{'role': 'user', 'content': 'hello'}], {}))), \
+                 patch.object(chatroom.legacy, '_stream_connor_model', source), \
+                 patch.object(chatroom.legacy, 'resolve_model_transport_mode', return_value='legacy'), \
+                 patch.object(chatroom.legacy, 'save_cancelled_replies', side_effect=save), \
+                 patch.object(chatroom.legacy, '_process_chatroom_commands', AsyncMock()) as commands:
                 pending = asyncio.create_task(client.post('/api/chatroom/rooms/test-room/send', json={'content': 'hello'}, headers={'X-Generation-Id': 'http-stop'}))
                 await asyncio.wait_for(ready.wait(), 3)
                 response = await client.post('/api/chatroom/rooms/test-room/abort?generation_id=http-stop')

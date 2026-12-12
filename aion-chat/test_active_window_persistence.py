@@ -191,7 +191,7 @@ class ActiveWindowPersistenceTests(unittest.IsolatedAsyncioTestCase):
 class ActiveWindowWiringTests(unittest.TestCase):
     def test_routes_use_persistent_recorders_and_no_longer_set_routes_directly(self):
         from routes.chat import legacy as chat
-        from routes import chatroom
+        from routes.chatroom import legacy as chatroom
 
         chat_source = inspect.getsource(chat)
         chatroom_source = inspect.getsource(chatroom)

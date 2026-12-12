@@ -3,18 +3,26 @@ from toy_profiles import allow_legacy as allow_legacy_toy
 聊天核心路由：对话 CRUD、消息 CRUD、send_message、regenerate
 """
 
-import json, time, asyncio, re, shutil
+import json, time, asyncio, re
 from datetime import datetime
 from dataclasses import replace
-from pathlib import Path
-from urllib.parse import unquote, urlparse
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from typing import Optional, List, Any
 
-from config import default_model_key, load_worldbook, SETTINGS, UPLOADS_DIR, ALBUM_IMAGES_DIR, CODEX_UPLOADS_DIR, PUBLIC_DIR, resolve_model_transport_mode
+from config import default_model_key, load_worldbook, SETTINGS, resolve_model_transport_mode
+from services.chat_attachments import (
+    clean_image_ref as _clean_image_ref,
+    decode_message_attachments as _decode_message_attachments,
+    dedupe_attachments as _dedupe_attachments,
+    extract_reply_image_attachments as _extract_reply_image_attachments,
+    path_url_for_local_image as _path_url_for_local_image,
+    process_voice_attachments_in_history as _process_voice_attachments_in_history,
+    with_link_previews as _with_link_previews,
+)
+from routes.chat import attachments as attachment_routes
 from capabilities import is_capability_enabled
 from message_reactions import (
     AUTONOMOUS_NO_REPLY_CAPABILITY_KEY,
@@ -65,7 +73,7 @@ from active_window_state import record_aion_private_active
 from ai_providers import stream_ai, CLI_STATUS_PREFIX, with_current_device_context, model_chat_idle_timeout
 from chat_web_cards import chat_stream as kitchen_stream, finish_reply as finish_kitchen_reply
 from memory import recall_memories, instant_digest, fetch_source_details, build_surfacing_memories, get_embedding, _pack_embedding, format_recalled_memories_for_prompt
-from camera import cam, CAM_CHECK_CMD, build_monitor_alert_data
+from camera import cam
 from message_dedup import build_message_dedupe_key, reserve_message_ingress
 from routes.files import export_conversation
 from book import ReadingContextRef, load_reading_selection_context
@@ -105,7 +113,7 @@ MEMORY_CMD_PATTERN = re.compile(
     r'\[\s*M[\u200b\u200c\u200d\ufeff]*E[\u200b\u200c\u200d\ufeff]*M[\u200b\u200c\u200d\ufeff]*O[\u200b\u200c\u200d\ufeff]*R[\u200b\u200c\u200d\ufeff]*Y\s*[：:]\s*([^\]]+)\]',
     re.IGNORECASE,
 )
-ACTIVITY_CHECK_PATTERN = re.compile(r'\[查看动态:(\d+)\]')
+ACTIVITY_CHECK_PATTERN = chat_context.ACTIVITY_CHECK_PATTERN
 SELFIE_CMD_PATTERN = re.compile(r'\[SELFIE:\s*([^\]]+)\]')
 DRAW_CMD_PATTERN = re.compile(r'\[DRAW:\s*([^\]]+)\]')
 # ── 活跃生成任务（用于 abort 取消） ──
@@ -127,13 +135,8 @@ from luckin import (
     luckin_payment_attachments,
     query_luckin_order_detail,
 )
-from link_preview import build_link_preview_attachments, strip_urls_for_message
-from web_search import (
-    WEB_EXTRACT_CMD_PATTERN,
-    WEB_SEARCH_CMD_PATTERN,
-    WebCommandStreamFilter,
-    clean_web_command_text,
-)
+from link_preview import strip_urls_for_message
+from web_search import WebCommandStreamFilter
 from lounge_visit_commands import LoungeVisitCommandStreamFilter
 
 from .commands import (
@@ -152,48 +155,6 @@ from .commands import (
     strip_toy_commands,
     strip_video_call_command,
 )
-
-
-def _process_voice_attachments_in_history(history: list, keep_idx: int = -1):
-    """处理历史消息中的语音/视频附件：
-    - 所有语音/视频消息的转写文本注入 content
-    - keep_idx 位置的消息保留媒体 URL（-1 表示最新一条用户消息）
-    - 其他消息移除所有附件
-    """
-    if keep_idx < 0:
-        for i in range(len(history) - 1, -1, -1):
-            if history[i].get("role") == "user":
-                keep_idx = i
-                break
-    for i, msg in enumerate(history):
-        atts = msg.get("attachments", [])
-        if not atts:
-            if i != keep_idx:
-                msg["attachments"] = []
-            continue
-        is_kept = (i == keep_idx)
-        media_transcripts = []
-        non_media_atts = []
-        for att in atts:
-            if isinstance(att, dict) and att.get("type") == "voice":
-                transcript = att.get("transcript", "")
-                if transcript:
-                    media_transcripts.append(f"[语音消息] {transcript}")
-                if is_kept:
-                    non_media_atts.append(att)  # Preserve voice type for WebM/MP4 audio containers.
-            elif isinstance(att, dict) and att.get("type") == "video_clip":
-                transcript = att.get("transcript", "")
-                if transcript:
-                    media_transcripts.append(f"[视频通话] {transcript}")
-                if is_kept:
-                    non_media_atts.append(att.get("url", ""))
-            else:
-                non_media_atts.append(att)
-        if media_transcripts:
-            vt = "\n".join(media_transcripts)
-            orig = msg["content"].strip() if msg["content"] else ""
-            msg["content"] = vt + (f"\n{orig}" if orig else "")
-        msg["attachments"] = non_media_atts
 
 
 async def _insert_private_ability_block(
@@ -283,12 +244,7 @@ async def _finalize_private_reactions(
 
 router = APIRouter()
 
-POI_SEARCH_PATTERN = re.compile(r'\[POI_SEARCH:([^\]]+)\]')
-_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
-_MD_IMAGE_PATTERN = re.compile(r'!\[[^\]]*\]\(([^)]+)\)')
-_MD_LINK_PATTERN = re.compile(r'(?<!!)\[[^\]]+\]\(([^)]+)\)')
-_BARE_HTTP_IMAGE_PATTERN = re.compile(r'(?<!["\'(])https?://[^\s<>"\']+\.(?:png|jpe?g|gif|webp)(?:\?[^\s<>"\']*)?', re.I)
-_BARE_LOCAL_IMAGE_PATTERN = re.compile(r'(?<![\w/])(?:[A-Za-z]:[\\/][^\s<>"\']+\.(?:png|jpe?g|gif|webp))', re.I)
+POI_SEARCH_PATTERN = chat_context.POI_SEARCH_PATTERN
 
 
 def _extract_mi_band_commands(text: str) -> tuple[str, list[str]]:
@@ -493,13 +449,6 @@ def _is_ai_error_text(text: str) -> bool:
 
 
 
-def _decode_message_attachments(raw: Any) -> list:
-    try:
-        return json.loads(raw or "[]") if raw else []
-    except Exception:
-        return []
-
-
 def _message_dict_from_row(row) -> dict:
     data = dict(row)
     data["attachments"] = _decode_message_attachments(data.get("attachments"))
@@ -512,129 +461,6 @@ def _done_streaming_response() -> StreamingResponse:
             yield ""
 
     return StreamingResponse(generate(), media_type="text/event-stream")
-
-
-def _dedupe_attachments(items: list) -> list:
-    seen = set()
-    out = []
-    for item in items:
-        key = json.dumps(item, ensure_ascii=False, sort_keys=True) if isinstance(item, dict) else str(item)
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(item)
-    return out
-
-
-async def _with_link_previews(content: str, attachments: list | None, *, resolve_xhs: bool = False) -> list:
-    att_list = _dedupe_attachments(list(attachments or []))
-    if resolve_xhs:
-        try:
-            import xhs_lite
-            xhs_cards = await xhs_lite.build_xhs_share_attachments(content, att_list, shared_by="user")
-            if xhs_cards:
-                att_list = _dedupe_attachments(att_list + xhs_cards)
-        except Exception as exc:
-            print(f"[xhs_lite] private share resolve failed: {exc}")
-    previews = await build_link_preview_attachments(content, att_list)
-    return _dedupe_attachments(att_list + previews)
-
-def _clean_image_ref(ref: str) -> str:
-    ref = (ref or "").strip().strip("<>").strip()
-    if (ref.startswith('"') and ref.endswith('"')) or (ref.startswith("'") and ref.endswith("'")):
-        ref = ref[1:-1].strip()
-    if " " in ref and not ref.lower().startswith(("http://", "https://", "file://")):
-        first, rest = ref.split(" ", 1)
-        if rest.lstrip().startswith(('"', "'")):
-            ref = first
-    return ref
-
-def _path_url_for_local_image(ref: str) -> str | None:
-    raw = _clean_image_ref(ref).replace("\\", "/")
-    lower = raw.lower()
-    if lower.startswith(("http://", "https://")):
-        path = urlparse(raw).path
-        return raw if Path(path).suffix.lower() in _IMAGE_EXTS else None
-    if raw.startswith("/uploads/") or raw.startswith("/cr-uploads/") or raw.startswith("/public/"):
-        return raw
-    if lower.startswith("file://"):
-        parsed = urlparse(raw)
-        local = unquote(parsed.path)
-        if re.match(r"^/[A-Za-z]:/", local):
-            local = local[1:]
-        src = Path(local)
-    else:
-        src = Path(raw)
-    if not src.exists() or src.suffix.lower() not in _IMAGE_EXTS:
-        return None
-    try:
-        resolved = src.resolve()
-    except Exception:
-        resolved = src
-    try:
-        rel = resolved.relative_to(ALBUM_IMAGES_DIR.resolve())
-        return "/uploads/album/" + rel.as_posix()
-    except Exception:
-        pass
-    try:
-        rel = resolved.relative_to(UPLOADS_DIR.resolve())
-        return "/uploads/" + rel.as_posix()
-    except Exception:
-        pass
-    try:
-        rel = resolved.relative_to(CODEX_UPLOADS_DIR.resolve())
-        return "/cr-uploads/" + rel.as_posix()
-    except Exception:
-        pass
-    try:
-        rel = resolved.relative_to(PUBLIC_DIR.resolve())
-        return "/public/" + rel.as_posix()
-    except Exception:
-        pass
-    dest_name = f"inline_{int(time.time()*1000)}_{src.name}"
-    dest = UPLOADS_DIR / dest_name
-    counter = 1
-    while dest.exists():
-        dest = UPLOADS_DIR / f"inline_{int(time.time()*1000)}_{counter}_{src.name}"
-        counter += 1
-    shutil.copy2(resolved, dest)
-    return f"/uploads/{dest.name}"
-
-def _extract_reply_image_attachments(text: str) -> tuple[str, list]:
-    """Turn image refs in AI text into message attachments so mobile clients render them."""
-    attachments = []
-    ref_cache = {}
-
-    def collect(ref: str):
-        key = _clean_image_ref(ref).replace("\\", "/")
-        if key in ref_cache:
-            url = ref_cache[key]
-        else:
-            url = _path_url_for_local_image(ref)
-            ref_cache[key] = url
-        if url:
-            attachments.append(url)
-
-    def strip_md_image(match):
-        collect(match.group(1))
-        return ""
-
-    def strip_md_link(match):
-        ref = match.group(1)
-        before = len(attachments)
-        collect(ref)
-        return "" if len(attachments) > before else match.group(0)
-
-    cleaned = _MD_IMAGE_PATTERN.sub(strip_md_image, text or "")
-    cleaned = _MD_LINK_PATTERN.sub(strip_md_link, cleaned)
-    for match in _BARE_HTTP_IMAGE_PATTERN.finditer(cleaned):
-        collect(match.group(0))
-    for match in _BARE_LOCAL_IMAGE_PATTERN.finditer(cleaned):
-        collect(match.group(0))
-    cleaned = _BARE_HTTP_IMAGE_PATTERN.sub("", cleaned)
-    cleaned = _BARE_LOCAL_IMAGE_PATTERN.sub("", cleaned)
-    cleaned = re.sub(r'\n{3,}', '\n\n', cleaned).strip()
-    return cleaned, _dedupe_attachments(attachments)
 
 
 def _extract_song_gen_prompt(text: str) -> tuple[str, str | None]:
@@ -1059,28 +885,7 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
             full_text, toy_matches = strip_toy_commands(full_text)
             full_text, pet_matches = strip_pet_commands(full_text)
 
-            cam_triggered = CAM_CHECK_CMD in full_text
-            if cam_triggered:
-                full_text = full_text.replace(CAM_CHECK_CMD, "").strip()
-
-            activity_match = ACTIVITY_CHECK_PATTERN.search(full_text)
-            activity_n = 0
-            if activity_match:
-                try:
-                    activity_n = int(activity_match.group(1))
-                except (ValueError, IndexError):
-                    activity_n = 6
-                activity_n = max(1, min(12, activity_n)) if activity_n > 0 else 6
-                full_text = ACTIVITY_CHECK_PATTERN.sub("", full_text).strip()
-
-            web_search_matches = WEB_SEARCH_CMD_PATTERN.findall(full_text)
-            web_extract_matches = WEB_EXTRACT_CMD_PATTERN.findall(full_text)
-            if web_search_matches or web_extract_matches:
-                full_text = clean_web_command_text(full_text)
-
-            poi_matches = POI_SEARCH_PATTERN.findall(full_text)
-            if poi_matches:
-                full_text = POI_SEARCH_PATTERN.sub("", full_text).strip()
+            full_text, _followups = chat_context.extract_followup_triggers(full_text)
 
             full_text, video_call_triggered = strip_video_call_command(full_text)
 
@@ -1236,36 +1041,10 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
 
             await publish_pet_command(pet_matches)
 
-            if cam_triggered:
-                cam_data = build_monitor_alert_data('监控查看', type='cam_check', conv_id=conv_id, model_key=model_key, msg_id=ai_msg_id)
-                await _q.put(cam_data)
-                await manager.broadcast({"type": "cam_check", "data": cam_data})
-                spawn_generation_task(chat_context._delayed_cam_check(conv_id, model_key), background=True)
-
-            if poi_matches:
-                poi_data = {'type': 'poi_search', 'conv_id': conv_id, 'categories': poi_matches, 'msg_id': ai_msg_id}
-                await _q.put(poi_data)
-                await manager.broadcast({"type": "poi_search", "data": poi_data})
-                spawn_generation_task(chat_context.perform_poi_check(conv_id, model_key, poi_matches), background=True)
-
-            if web_search_matches or web_extract_matches:
-                web_data = {
-                    'type': 'web_search',
-                    'conv_id': conv_id,
-                    'searches': web_search_matches,
-                    'extracts': web_extract_matches,
-                    'msg_id': ai_msg_id,
-                }
-                await _q.put(web_data)
-                await manager.broadcast({"type": "web_search", "data": web_data})
-                await chat_context._web_search_sys_msg(conv_id, web_search_matches, web_extract_matches, after_msg_id=ai_msg_id)
-                spawn_generation_task(chat_context.perform_web_search_check(conv_id, model_key, web_search_matches, web_extract_matches), background=True)
-
-            if activity_n > 0:
-                activity_data = {'type': 'activity_check', 'conv_id': conv_id, 'n': activity_n, 'msg_id': ai_msg_id}
-                await _q.put(activity_data)
-                await manager.broadcast({"type": "activity_check", "data": activity_data})
-                spawn_generation_task(chat_context.perform_activity_check(conv_id, model_key, activity_n), background=True)
+            await chat_context.dispatch_followup_triggers(
+                _followups, conv_id=conv_id, model_key=model_key,
+                ai_msg_id=ai_msg_id, queue=_q,
+            )
 
             if video_call_triggered:
                 await publish_video_call(_q, conv_id, ai_msg_id)
@@ -1339,7 +1118,8 @@ async def send_message(conv_id: str, body: MsgCreate):
         body.content = user_msg["content"]
         duplicate_msg = None
     else:
-        user_atts = await _with_link_previews(body.content, body.attachments, resolve_xhs=True)
+        request_atts = attachment_routes.parse_request_attachments(body.attachments)
+        user_atts = await _with_link_previews(body.content, request_atts, resolve_xhs=True)
         import xhs_lite
         saved_user_content = xhs_lite.strip_xhs_share_text(body.content, user_atts)
         if body.theater_session_id:
@@ -1350,7 +1130,7 @@ async def send_message(conv_id: str, body: MsgCreate):
             target_id=conv_id,
             sender="user",
             content=body.content,
-            attachments=body.attachments + ([{'type': 'rps_dedupe', 'round_id': body.rps_round_id}] if body.rps_round_id else []),
+            attachments=request_atts + ([{'type': 'rps_dedupe', 'round_id': body.rps_round_id}] if body.rps_round_id else []),
         )
         duplicate_msg = None
         async with get_db() as db:
@@ -1780,31 +1560,7 @@ async def send_message(conv_id: str, body: MsgCreate):
             full_text, toy_matches = strip_toy_commands(full_text)
             full_text, pet_matches = strip_pet_commands(full_text)
 
-            # 检测 [CAM_CHECK] 指令
-            cam_triggered = CAM_CHECK_CMD in full_text
-            if cam_triggered:
-                full_text = full_text.replace(CAM_CHECK_CMD, "").strip()
-
-            # 检测 [查看动态:n] 指令
-            activity_match = ACTIVITY_CHECK_PATTERN.search(full_text)
-            activity_n = 0
-            if activity_match:
-                try:
-                    activity_n = int(activity_match.group(1))
-                except (ValueError, IndexError):
-                    activity_n = 6
-                activity_n = max(1, min(12, activity_n)) if activity_n > 0 else 6
-                full_text = ACTIVITY_CHECK_PATTERN.sub("", full_text).strip()
-
-            web_search_matches = WEB_SEARCH_CMD_PATTERN.findall(full_text)
-            web_extract_matches = WEB_EXTRACT_CMD_PATTERN.findall(full_text)
-            if web_search_matches or web_extract_matches:
-                full_text = clean_web_command_text(full_text)
-
-            # 检测 [POI_SEARCH:xxx] 指令 → 标记，后续触发自动搜索+追加回复
-            poi_matches = POI_SEARCH_PATTERN.findall(full_text)
-            if poi_matches:
-                full_text = POI_SEARCH_PATTERN.sub("", full_text).strip()
+            full_text, _followups = chat_context.extract_followup_triggers(full_text)
 
             # 检测 [视频电话] 指令
             full_text, video_call_triggered = strip_video_call_command(full_text)
@@ -2008,39 +1764,10 @@ async def send_message(conv_id: str, body: MsgCreate):
             # 推送 [PET:xxx] 桌宠指令到前端
             await publish_pet_command(pet_matches)
 
-            # [CAM_CHECK] 服务端直接触发，前端只显示 UI 指示器
-            if cam_triggered:
-                cam_data = build_monitor_alert_data('监控查看', type='cam_check', conv_id=conv_id, model_key=model_key, msg_id=ai_msg_id)
-                await _q.put(cam_data)
-                await manager.broadcast({"type": "cam_check", "data": cam_data})
-                spawn_generation_task(chat_context._delayed_cam_check(conv_id, model_key), background=True)
-
-            # [POI_SEARCH] 搜索周边 → 携带结果自动追加一轮 Core 回复
-            if poi_matches:
-                poi_data = {'type': 'poi_search', 'conv_id': conv_id, 'categories': poi_matches, 'msg_id': ai_msg_id}
-                await _q.put(poi_data)
-                await manager.broadcast({"type": "poi_search", "data": poi_data})
-                spawn_generation_task(chat_context.perform_poi_check(conv_id, model_key, poi_matches), background=True)
-
-            if web_search_matches or web_extract_matches:
-                web_data = {
-                    'type': 'web_search',
-                    'conv_id': conv_id,
-                    'searches': web_search_matches,
-                    'extracts': web_extract_matches,
-                    'msg_id': ai_msg_id,
-                }
-                await _q.put(web_data)
-                await manager.broadcast({"type": "web_search", "data": web_data})
-                await chat_context._web_search_sys_msg(conv_id, web_search_matches, web_extract_matches, after_msg_id=ai_msg_id)
-                spawn_generation_task(chat_context.perform_web_search_check(conv_id, model_key, web_search_matches, web_extract_matches), background=True)
-
-            # [查看动态:n] 查看设备活动摘要 → 携带摘要自动追加一轮 Core 回复
-            if activity_n > 0:
-                activity_data = {'type': 'activity_check', 'conv_id': conv_id, 'n': activity_n, 'msg_id': ai_msg_id}
-                await _q.put(activity_data)
-                await manager.broadcast({"type": "activity_check", "data": activity_data})
-                spawn_generation_task(chat_context.perform_activity_check(conv_id, model_key, activity_n), background=True)
+            await chat_context.dispatch_followup_triggers(
+                _followups, conv_id=conv_id, model_key=model_key,
+                ai_msg_id=ai_msg_id, queue=_q,
+            )
 
             # [视频电话] 延迟 10 秒后定向推送到最后发消息的客户端
             if video_call_triggered:
@@ -2459,31 +2186,7 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
             full_text, toy_matches = strip_toy_commands(full_text)
             full_text, pet_matches = strip_pet_commands(full_text)
 
-            # 检测 [CAM_CHECK] 指令
-            cam_triggered = CAM_CHECK_CMD in full_text
-            if cam_triggered:
-                full_text = full_text.replace(CAM_CHECK_CMD, "").strip()
-
-            # 检测 [查看动态:n] 指令
-            activity_match = ACTIVITY_CHECK_PATTERN.search(full_text)
-            activity_n = 0
-            if activity_match:
-                try:
-                    activity_n = int(activity_match.group(1))
-                except (ValueError, IndexError):
-                    activity_n = 6
-                activity_n = max(1, min(12, activity_n)) if activity_n > 0 else 6
-                full_text = ACTIVITY_CHECK_PATTERN.sub("", full_text).strip()
-
-            web_search_matches = WEB_SEARCH_CMD_PATTERN.findall(full_text)
-            web_extract_matches = WEB_EXTRACT_CMD_PATTERN.findall(full_text)
-            if web_search_matches or web_extract_matches:
-                full_text = clean_web_command_text(full_text)
-
-            # 检测 [POI_SEARCH:xxx] 指令
-            poi_matches = POI_SEARCH_PATTERN.findall(full_text)
-            if poi_matches:
-                full_text = POI_SEARCH_PATTERN.sub("", full_text).strip()
+            full_text, _followups = chat_context.extract_followup_triggers(full_text)
 
             # 检测 [视频电话] 指令
             full_text, video_call_triggered = strip_video_call_command(full_text)
@@ -2639,39 +2342,10 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
             # 推送 [PET:xxx] 桌宠指令到前端
             await publish_pet_command(pet_matches)
 
-            # [CAM_CHECK] 服务端直接触发，前端只显示 UI 指示器
-            if cam_triggered:
-                cam_data = build_monitor_alert_data('监控查看', type='cam_check', conv_id=conv_id, model_key=model_key, msg_id=ai_msg_id)
-                await _q.put(cam_data)
-                await manager.broadcast({"type": "cam_check", "data": cam_data})
-                spawn_generation_task(chat_context._delayed_cam_check(conv_id, model_key), background=True)
-
-            # [POI_SEARCH] 搜索周边 → 携带结果自动追加一轮 Core 回复
-            if poi_matches:
-                poi_data = {'type': 'poi_search', 'conv_id': conv_id, 'categories': poi_matches, 'msg_id': ai_msg_id}
-                await _q.put(poi_data)
-                await manager.broadcast({"type": "poi_search", "data": poi_data})
-                spawn_generation_task(chat_context.perform_poi_check(conv_id, model_key, poi_matches), background=True)
-
-            if web_search_matches or web_extract_matches:
-                web_data = {
-                    'type': 'web_search',
-                    'conv_id': conv_id,
-                    'searches': web_search_matches,
-                    'extracts': web_extract_matches,
-                    'msg_id': ai_msg_id,
-                }
-                await _q.put(web_data)
-                await manager.broadcast({"type": "web_search", "data": web_data})
-                await chat_context._web_search_sys_msg(conv_id, web_search_matches, web_extract_matches, after_msg_id=ai_msg_id)
-                spawn_generation_task(chat_context.perform_web_search_check(conv_id, model_key, web_search_matches, web_extract_matches), background=True)
-
-            # [查看动态:n] 查看设备活动摘要 → 携带摘要自动追加一轮 Core 回复
-            if activity_n > 0:
-                activity_data = {'type': 'activity_check', 'conv_id': conv_id, 'n': activity_n, 'msg_id': ai_msg_id}
-                await _q.put(activity_data)
-                await manager.broadcast({"type": "activity_check", "data": activity_data})
-                spawn_generation_task(chat_context.perform_activity_check(conv_id, model_key, activity_n), background=True)
+            await chat_context.dispatch_followup_triggers(
+                _followups, conv_id=conv_id, model_key=model_key,
+                ai_msg_id=ai_msg_id, queue=_q,
+            )
 
             # [视频电话] 延迟 10 秒后定向推送到最后发消息的客户端
             if video_call_triggered:

@@ -215,7 +215,7 @@ class LatestUserVoiceRetentionTests(unittest.TestCase):
         self.assertEqual(history[1]["attachments"], [voice_attachment()])
 
     def test_ambient_context_is_appended_before_final_voice_pruning(self):
-        source = (ROOT / "routes" / "chatroom.py").read_text(encoding="utf-8")
+        source = (ROOT / "routes" / "chatroom" / "legacy.py").read_text(encoding="utf-8")
         aion_block = source[source.index("async def _reply_aion"):source.index("async def _reply_connor")]
         connor_block = source[source.index("async def _reply_connor"):source.index("@router.post(\"/rooms/{room_id}/ai-chat\")")]
 

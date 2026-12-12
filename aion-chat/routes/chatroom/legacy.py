@@ -14,7 +14,7 @@ import aiosqlite, httpx
 import chatroom_image_retry as image_retry
 from chat_image_delivery import deliver_chat_image, image_result
 from ambient_timeline import format_timeline
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile, File
+from fastapi import APIRouter, HTTPException, Query, UploadFile, File
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -53,10 +53,10 @@ from ai_providers import stream_ai, CLI_STATUS_PREFIX, model_chat_idle_timeout
 from chat_web_cards import chat_stream as kitchen_stream, finish_reply as finish_kitchen_reply
 from tts import TTSStreamer, synthesize_message_tts_later
 from message_dedup import build_message_dedupe_key, reserve_message_ingress
-from sync_events import append_sync_event, attach_sync_seq, broadcast_synced
+from sync_events import broadcast_synced
 from chatroom import (
-    send_to_connor, check_connor_online, load_chatroom_config, save_chatroom_config,
-    normalize_random_model_pool, pick_random_model_from_pool,
+    send_to_connor, check_connor_online, load_chatroom_config,
+    pick_random_model_from_pool,
     get_chatroom_names,
     build_aion_group_context, build_connor_group_context,
     build_connor_1v1_context, get_main_chat_recent, format_cross_context,
@@ -71,6 +71,7 @@ from services.connor import (
     _resolve_connor_chat_model,
     _stream_connor_model,
 )
+from services.chatroom_settings import _clamp_int
 from context_builder import (
     MUSIC_CMD_PATTERN, MOMENT_CMD_PATTERN, MEMORY_CMD_PATTERN,
     ACTIVITY_CHECK_PATTERN, extract_image_command, SONG_CMD_PATTERN,
@@ -155,15 +156,7 @@ from peer_dm import ROOM_ID as PEER_ROOM_ID
 from peer_dm_wake import WakePeerReply
 
 
-async def _protect_peer_history(request: Request):
-    params = request.path_params
-    if request.method not in {"GET", "HEAD"} and (
-        params.get("room_id") == PEER_ROOM_ID or params.get("msg_id", "").startswith("peer_")
-    ):
-        raise HTTPException(status_code=403, detail="这个私聊窗口仅供查看")
-
-
-router = APIRouter(prefix="/api/chatroom", tags=["chatroom"], dependencies=[Depends(_protect_peer_history)])
+router = APIRouter()
 
 
 def _chatroom_memory_search_requests(text: str) -> list[MemorySearchRequest]:
@@ -2330,14 +2323,6 @@ async def _ambient_listener_broadcast():
     await manager.broadcast({"type": "ambient_voice_listener", "data": _ambient_listener_state()})
 
 
-def _clamp_int(value, default: int, min_value: int, max_value: int) -> int:
-    try:
-        n = int(value)
-    except (TypeError, ValueError):
-        n = default
-    return max(min_value, min(max_value, n))
-
-
 def _extract_json_object(raw: str | None) -> dict:
     text = (raw or "").strip()
     if not text:
@@ -2509,20 +2494,6 @@ async def _run_ambient_voice_reply(
 
 
 # ── Pydantic 模型 ──
-
-class RoomCreate(BaseModel):
-    title: str = "新聊天室"
-    type: str = "group"  # "group" | "connor_1v1"
-
-
-class RoomUpdate(BaseModel):
-    title: Optional[str] = None
-    context_limit: Optional[int] = None
-    # Backward compatibility: the DB column and older clients still use this name,
-    # but the value is a message count, not minutes.
-    context_minutes: Optional[int] = None
-    ai_chat_rounds: Optional[int] = None
-
 
 class IntimacyToggle(BaseModel):
     enabled: bool
@@ -2773,112 +2744,6 @@ async def _fetch_chatroom_source_rows_by_ids(source_ids: list[str]) -> list[dict
     return rows
 
 
-class ConfigUpdate(BaseModel):
-    connor_url: Optional[str] = None
-    connor_poll_interval: Optional[float] = None
-    connor_poll_timeout: Optional[int] = None
-    connor_name: Optional[str] = None
-    connor_persona: Optional[str] = None
-    connor_persona_sections: Optional[Dict[str, str]] = None
-    connor_persona_evolution_enabled: Optional[bool] = None
-    connor_persona_extra: Optional[str] = None
-    connor_persona_extra_enabled: Optional[bool] = None
-    tts_enabled: Optional[bool] = None
-    tts_aion_voice: Optional[str] = None
-    tts_connor_voice: Optional[str] = None
-    reply_order: Optional[str] = None
-    connor_model: Optional[str] = None
-    aion_model: Optional[str] = None
-    aion_random_model_enabled: Optional[bool] = None
-    aion_random_models: Optional[List[str]] = None
-    connor_random_model_enabled: Optional[bool] = None
-    connor_random_models: Optional[List[str]] = None
-    ambient_voice_enabled: Optional[bool] = None
-    ambient_voice_wake_word: Optional[str] = None
-    ambient_voice_stop_word: Optional[str] = None
-    ambient_voice_min_chars: Optional[int] = None
-    ambient_voice_interval_seconds: Optional[int] = None
-    ambient_voice_cooldown_seconds: Optional[int] = None
-
-
-class ChatroomSettingsUpdate(ConfigUpdate):
-    title: Optional[str] = None
-    context_limit: Optional[int] = None
-    ai_chat_rounds: Optional[int] = None
-
-
-def _apply_config_update(cfg: dict, body: ConfigUpdate) -> dict:
-    values = body.model_dump(exclude_none=True)
-    allowed = {
-        "connor_url", "connor_poll_interval", "connor_poll_timeout", "connor_name",
-        "connor_persona", "connor_persona_sections", "connor_persona_evolution_enabled",
-        "connor_persona_extra", "connor_persona_extra_enabled", "tts_enabled",
-        "tts_aion_voice", "tts_connor_voice", "connor_model", "aion_model",
-        "aion_random_model_enabled", "connor_random_model_enabled",
-        "ambient_voice_enabled", "ambient_voice_wake_word", "ambient_voice_stop_word",
-        "ambient_voice_min_chars", "ambient_voice_interval_seconds", "ambient_voice_cooldown_seconds",
-    }
-    for key in allowed:
-        if key in values:
-            cfg[key] = values[key]
-    if body.connor_persona is not None and body.connor_persona_sections is None:
-        cfg["connor_persona_sections"] = {}
-    if body.reply_order in ("aion", "connor", "random", "manual"):
-        cfg["reply_order"] = body.reply_order
-    if body.connor_model is not None:
-        cfg["connor_model"] = body.connor_model or "Codex"
-    if body.aion_random_models is not None:
-        cfg["aion_random_models"] = normalize_random_model_pool(body.aion_random_models)
-    if body.connor_random_models is not None:
-        cfg["connor_random_models"] = normalize_random_model_pool(body.connor_random_models)
-    if body.ambient_voice_wake_word is not None:
-        cfg["ambient_voice_wake_word"] = (body.ambient_voice_wake_word or "").strip() or "现在立刻唤醒"
-    if body.ambient_voice_stop_word is not None:
-        cfg["ambient_voice_stop_word"] = (body.ambient_voice_stop_word or "").strip() or "结束立刻唤醒"
-    if body.ambient_voice_min_chars is not None:
-        cfg["ambient_voice_min_chars"] = _clamp_int(body.ambient_voice_min_chars, 500, 80, 2000)
-    if body.ambient_voice_interval_seconds is not None:
-        cfg["ambient_voice_interval_seconds"] = _clamp_int(body.ambient_voice_interval_seconds, 120, 20, 600)
-    if body.ambient_voice_cooldown_seconds is not None:
-        cfg["ambient_voice_cooldown_seconds"] = _clamp_int(body.ambient_voice_cooldown_seconds, 180, 30, 1800)
-    return cfg
-
-
-# ══════════════════════════════════════════════════
-#  配置
-# ══════════════════════════════════════════════════
-
-def _public_chatroom_config(cfg: dict) -> dict:
-    from config import load_worldbook
-    wb = load_worldbook()
-    return {
-        **cfg,
-        "connor_online": None,
-        "ai_name": wb.get("ai_name", "AI"),
-        "user_name": wb.get("user_name", "你"),
-    }
-
-@router.get("/config")
-async def get_config():
-    return _public_chatroom_config(load_chatroom_config())
-
-
-@router.put("/config")
-async def update_config(body: ConfigUpdate):
-    cfg = _apply_config_update(load_chatroom_config(), body)
-    save_chatroom_config(cfg)
-    if body.ambient_voice_enabled is False:
-        global _AMBIENT_ACTIVE_LISTENER
-        if _AMBIENT_ACTIVE_LISTENER:
-            _AMBIENT_ACTIVE_LISTENER = {}
-            await _ambient_listener_broadcast()
-    await broadcast_synced(manager, {
-        "type": "chatroom_settings_updated",
-        "data": {"room_id": None, "config": cfg},
-    })
-    return {"ok": True, "config": cfg}
-
-
 @router.get("/ambient-voice/listener")
 async def ambient_voice_listener_state():
     return {"ok": True, "listener": _ambient_listener_state()}
@@ -2961,170 +2826,6 @@ async def chatroom_upload(file: UploadFile = File(...)):
     fpath.write_bytes(content)
     url = f"/cr-uploads/{date.today().isoformat()}/{fname}"
     return {"url": url, "type": file.content_type, "name": file.filename}
-
-
-# ══════════════════════════════════════════════════
-#  房间 CRUD
-# ══════════════════════════════════════════════════
-
-@router.get("/rooms")
-async def list_rooms():
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute(
-            "SELECT r.*, "
-            "(SELECT COUNT(*) FROM chatroom_messages m WHERE m.room_id = r.id) AS message_count, "
-            "(SELECT MAX(created_at) FROM chatroom_messages m WHERE m.room_id = r.id) AS last_message_at "
-            "FROM chatroom_rooms r ORDER BY r.type='peer_dm', last_message_at DESC, r.updated_at DESC"
-        )
-        rows = await cur.fetchall()
-        result = []
-        for r in rows:
-            item = dict(r)
-            item["context_limit"] = item.get("context_minutes", 30)
-            result.append(item)
-        return result
-
-
-@router.get("/rooms/{room_id}/settings")
-async def get_room_settings(room_id: str):
-    """One RTT for the setting panel's authoritative room and global values."""
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute("SELECT * FROM chatroom_rooms WHERE id=?", (room_id,))
-        row = await cur.fetchone()
-    if not row:
-        raise HTTPException(status_code=404, detail="房间不存在")
-    room = dict(row)
-    room["context_limit"] = room.get("context_minutes", 30)
-    return {"room": room, "config": _public_chatroom_config(load_chatroom_config())}
-
-
-@router.patch("/rooms/{room_id}/settings")
-async def patch_room_settings(room_id: str, body: ChatroomSettingsUpdate):
-    """Save all visible setting fields in one idempotent request."""
-    cfg = _apply_config_update(load_chatroom_config(), body)
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute("SELECT * FROM chatroom_rooms WHERE id=?", (room_id,))
-        if not await cur.fetchone():
-            raise HTTPException(status_code=404, detail="房间不存在")
-
-        sets, values = [], []
-        if body.title is not None:
-            sets.append("title=?")
-            values.append(body.title)
-        if body.context_limit is not None:
-            sets.append("context_minutes=?")
-            values.append(_clamp_int(body.context_limit, 30, 1, 500))
-        if body.ai_chat_rounds is not None:
-            sets.append("ai_chat_rounds=?")
-            values.append(_clamp_int(body.ai_chat_rounds, 1, 1, 20))
-        if sets:
-            sets.append("updated_at=?")
-            values.extend([time.time(), room_id])
-            await db.execute(f"UPDATE chatroom_rooms SET {', '.join(sets)} WHERE id=?", values)
-
-        # Atomic file replacement happens before the DB commit.  A failed file
-        # write therefore rolls back the room update instead of reporting a
-        # misleading partial success.
-        cur = await db.execute("SELECT * FROM chatroom_rooms WHERE id=?", (room_id,))
-        room = dict(await cur.fetchone())
-        room["context_limit"] = room.get("context_minutes", 30)
-        public_cfg = _public_chatroom_config(cfg)
-        payload = {"room_id": room_id, "room": room, "config": public_cfg}
-        sync_event = {"type": "chatroom_settings_updated", "data": payload}
-        seq = await append_sync_event(db, sync_event)
-        save_chatroom_config(cfg)
-        await db.commit()
-
-    # The HTTP save result no longer waits for every WebSocket client.
-    spawn_generation_task(manager.broadcast(attach_sync_seq(sync_event, seq)), background=True)
-    spawn_generation_task(manager.broadcast({"type": "chatroom_room_updated", "data": {
-        "id": room_id,
-        "title": room.get("title"),
-        "context_limit": room.get("context_limit"),
-        "context_minutes": room.get("context_minutes"),
-        "ai_chat_rounds": room.get("ai_chat_rounds"),
-    }}), background=True)
-    return {"ok": True, **payload}
-
-
-@router.post("/rooms")
-async def create_room(body: RoomCreate):
-    if body.type not in ("group", "connor_1v1"):
-        raise HTTPException(status_code=422, detail="不支持的房间类型")
-    now = time.time()
-    room_id = f"cr_{int(now * 1000)}"
-
-    async with get_db() as db:
-        await db.execute(
-            "INSERT INTO chatroom_rooms (id, title, type, aion_persona, connor_persona, created_at, updated_at) "
-            "VALUES (?,?,?,?,?,?,?)",
-            (room_id, body.title, body.type, "", "", now, now),
-        )
-        await db.commit()
-
-    room = {
-        "id": room_id, "title": body.title, "type": body.type,
-        "aion_persona": "", "connor_persona": "",
-        "context_limit": 30, "context_minutes": 30, "ai_chat_rounds": 1,
-        "created_at": now, "updated_at": now, "message_count": 0,
-    }
-    await manager.broadcast({"type": "chatroom_room_created", "data": room})
-    return room
-
-
-@router.put("/rooms/{room_id}")
-async def update_room(room_id: str, body: RoomUpdate):
-    async with get_db() as db:
-        sets, vals = [], []
-        for field in ["title", "ai_chat_rounds"]:
-            v = getattr(body, field, None)
-            if v is not None:
-                sets.append(f"{field}=?")
-                vals.append(v)
-        context_limit = body.context_limit if body.context_limit is not None else body.context_minutes
-        if context_limit is not None:
-            sets.append("context_minutes=?")
-            vals.append(context_limit)
-        if sets:
-            sets.append("updated_at=?")
-            vals.append(time.time())
-            vals.append(room_id)
-            await db.execute(f"UPDATE chatroom_rooms SET {', '.join(sets)} WHERE id=?", vals)
-            await db.commit()
-    payload = {"id": room_id, **body.dict(exclude_none=True)}
-    if context_limit is not None:
-        payload["context_limit"] = context_limit
-        payload["context_minutes"] = context_limit
-    await manager.broadcast({"type": "chatroom_room_updated", "data": payload})
-    return {"ok": True}
-
-
-@router.delete("/rooms/{room_id}")
-async def delete_room(room_id: str):
-    async with get_db() as db:
-        await db.execute("PRAGMA foreign_keys = ON")
-        await db.execute("DELETE FROM chatroom_rooms WHERE id=?", (room_id,))
-        # 清理锚点（记忆跨房间共享，不随房间删除）
-        await db.execute("DELETE FROM chatroom_digest_anchors WHERE room_id=?", (room_id,))
-        await db.commit()
-    await manager.broadcast({"type": "chatroom_room_deleted", "data": {"id": room_id}})
-    return {"ok": True}
-
-
-@router.get("/rooms/{room_id}")
-async def get_room(room_id: str):
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute("SELECT * FROM chatroom_rooms WHERE id=?", (room_id,))
-        row = await cur.fetchone()
-        if not row:
-            return {"error": "房间不存在"}
-        room = dict(row)
-        room["context_limit"] = room.get("context_minutes", 30)
-        return room
 
 
 # ══════════════════════════════════════════════════

@@ -11,7 +11,7 @@ import aiosqlite
 import book
 import database
 from routes.chat import legacy as chat_routes
-from routes import chatroom as chatroom_routes
+from routes.chatroom import legacy as chatroom_routes
 
 
 def _create_books_db(db_path: Path):

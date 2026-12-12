@@ -53,10 +53,10 @@ class MessageValidationHttpTests(unittest.IsolatedAsyncioTestCase):
         self.broadcast_synced = AsyncMock()
         for p in (
             patch.object(chat_history_service, "get_db", lambda: aiosqlite.connect(self.path)),
-            patch.object(chatroom, "get_db", lambda: aiosqlite.connect(self.path)),
+            patch.object(chatroom.legacy, "get_db", lambda: aiosqlite.connect(self.path)),
             patch.object(chat_history_service.manager, "broadcast", self.broadcast),
             patch.object(chat_history_routes, "export_conversation", self.export),
-            patch.object(chatroom, "broadcast_synced", self.broadcast_synced),
+            patch.object(chatroom.legacy, "broadcast_synced", self.broadcast_synced),
         ):
             p.start()
             self.addCleanup(p.stop)

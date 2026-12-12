@@ -10,7 +10,8 @@ import aiosqlite
 from fastapi import HTTPException
 
 import context_builder
-from routes import chat as chat_package, chatroom
+from routes import chat as chat_package
+from routes.chatroom import legacy as chatroom
 from routes.chat import history as chat_history_routes
 from services import chat_history as chat_history_service
 

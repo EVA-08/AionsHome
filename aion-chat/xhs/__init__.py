@@ -2,12 +2,13 @@
 
 The P4 refactor is moving ``xhs_lite`` into focused submodules. This package
 root re-exports the public names from ``xhs.config`` / ``xhs.auth`` /
-``xhs.types`` and exposes the worker client at ``xhs.client``. Names that have
-not moved yet are served lazily from the ``xhs_lite`` compatibility module until
-the later P4 tickets finish splitting roam / mentions / publish.
+``xhs.types``, the worker client (``xhs.client``), and the roam / publish /
+logging / media helpers. Names that have not moved yet are served lazily from
+the ``xhs_lite`` compatibility module until the later P4 tickets finish
+splitting mentions and share resolution.
 """
 
-from . import auth, client, config, types
+from . import auth, cache, client, config, logs, media, publish, roam, types
 from .auth import (
     _infer_target_user_id_from_logs,
     _resolve_allowed_sender_ids,
@@ -68,15 +69,47 @@ from .types import (
     is_xhs_url,
     strip_xhs_share_text,
 )
+from .cache import (
+    NOTE_CACHE_PATH,
+    _get_cached_card,
+    _load_note_cache,
+    _save_note_cache,
+    _store_cached_card,
+)
+from .logs import LOG_PATH, _safe_log_payload, append_log, read_logs
+from .media import (
+    XHS_CARD_IMAGES_DIR,
+    XHS_IMAGES_DIR,
+    _compress_image_bytes_to_jpeg,
+    _download_xhs_images_as_attachments,
+    _fetch_single_image_bytes,
+    _prune_xhs_image_cache,
+)
+from .publish import post_comment, record_comment_write, reply_comment
+from .roam import (
+    _ask_actor_browse_reflection,
+    _ask_actor_decision,
+    _ask_actor_pick_search_note,
+    _ask_actor_roam_plan,
+    _roam_error_payload,
+    _run_free_search_roam,
+    _run_target_profile_roam,
+    run_actor_roam,
+)
 
-# Names owned by the package root today. Everything else falls through to the
-# ``xhs_lite`` compatibility module (client / share / roam / mentions).
+# Names owned by the package root today. Everything else (share resolution and
+# mentions) falls through to the ``xhs_lite`` compatibility module.
 __all__ = [
     "DEFAULT_CONFIG",
+    "LOG_PATH",
+    "NOTE_CACHE_PATH",
     "ROAM_STATE_PATH",
     "RUNTIME_STATE_PATH",
+    "XHS_CARD_IMAGES_DIR",
+    "XHS_IMAGES_DIR",
     "XhsApiError",
     "actor_label",
+    "append_log",
     "build_xhs_note_card",
     "check_login",
     "clear_circuit_breaker",
@@ -91,7 +124,12 @@ __all__ = [
     "load_config",
     "load_roam_state",
     "mask_cookie",
+    "post_comment",
     "public_config",
+    "read_logs",
+    "record_comment_write",
+    "reply_comment",
+    "run_actor_roam",
     "save_config",
     "save_roam_state",
     "strip_xhs_share_text",
