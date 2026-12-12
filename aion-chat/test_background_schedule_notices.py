@@ -199,7 +199,7 @@ class BackgroundScheduleNoticesTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(schedule, "get_db", lambda: aiosqlite.connect(db_path)), \
              patch.object(schedule, "get_schedule_origin_name", return_value="Connor"), \
              patch.object(schedule.manager, "broadcast", broadcast), \
-             patch("routes.chat.legacy._process_home_commands", passthrough), \
+             patch("services.chat_commands.process_home_commands", passthrough), \
              patch.object(schedule, "_process_background_wechat_commands", passthrough), \
              patch.object(schedule, "process_band_vibration", passthrough), \
              patch.object(schedule, "process_hug_pillow_commands", passthrough), \

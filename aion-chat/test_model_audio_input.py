@@ -13,8 +13,8 @@ from ai_providers import (
     build_multimodal_messages,
     filter_audio_attachments_for_model,
 )
-from routes.chat import _process_voice_attachments_in_history
-from routes.chatroom import _process_voice_attachments
+from services.chat_attachments import process_voice_attachments_in_history as _process_voice_attachments_in_history
+from services.chatroom_turn_stream import _process_voice_attachments
 
 
 def voice_attachment(url="/uploads/voice.wav", transcript="暗号内容"):

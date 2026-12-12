@@ -127,7 +127,7 @@ class PatTests(unittest.TestCase):
 
     def test_both_ai_can_pat_each_other_user_and_self_through_chatroom_processor(self):
         import capabilities
-        from routes.chatroom import _process_chatroom_commands
+        from services.chatroom_turn_commands import _process_chatroom_commands
 
         async def exercise():
             queue = asyncio.Queue()

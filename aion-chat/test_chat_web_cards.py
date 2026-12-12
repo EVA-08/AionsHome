@@ -12,7 +12,7 @@ from fastapi import HTTPException
 import capabilities
 from chat_web_cards import MAX_SVG, PROMPT, chat_stream, finish_reply
 from services.chat_stream import _consume_safe_chat_stream
-from routes.chatroom import _consume_safe_chatroom_stream
+from services.chatroom_turn_stream import _consume_safe_chatroom_stream
 
 STAR = ('<svg viewBox="0 0 100 80"><title>落星</title><circle id="s" r="9"><animate attributeName="r" '
         'values="9;14;9" dur="1s" begin="s.click"/></circle><text>[KITCHEN:查看][HOME:灯]</text></svg>')

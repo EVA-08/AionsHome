@@ -10,8 +10,10 @@ import aiosqlite
 
 import book
 import database
-from routes import chat as chat_routes
+from camera import cam as camera_cam
+from routes.chat import send as chat_send_routes
 from routes.chatroom import ai_turns as chatroom_turn_routes
+from ws import manager as ws_manager
 from services import chatroom_ai_turns as chatroom_turn_service
 from services import chatroom_replies as chatroom_reply_service
 from services import chatroom_messages as chatroom_message_service
@@ -386,18 +388,18 @@ class ReadingSelectionContextTests(unittest.IsolatedAsyncioTestCase):
                     patch("services.chat_send.luckin_payment_attachments", return_value=[]),
                     patch("services.chat_send.with_band_vibration_attachment", new=AsyncMock(side_effect=lambda message_id, attachments: attachments)),
                     patch("services.chat_send.export_conversation", new=AsyncMock()),
-                    patch.object(chat_routes.manager, "broadcast", new=AsyncMock()),
-                    patch.object(chat_routes.manager, "set_tts_fallback", new=Mock()),
-                    patch.object(chat_routes.cam, "reset_patrol_timer"),
+                    patch.object(ws_manager, "broadcast", new=AsyncMock()),
+                    patch.object(ws_manager, "set_tts_fallback", new=Mock()),
+                    patch.object(camera_cam, "reset_patrol_timer"),
                 ]
 
                 with ExitStack() as stack:
                     for p in patches:
                         stack.enter_context(p)
                     for fast_mode in (False, True):
-                        resp = await chat_routes.send_message(
+                        resp = await chat_send_routes.send_message(
                             "conv_1",
-                            chat_routes.MsgCreate(
+                            chat_send_routes.MsgCreate(
                                 content=user_text if not fast_mode else user_text + "（追问）",
                                 fast_mode=fast_mode,
                                 reading_ref=ref,

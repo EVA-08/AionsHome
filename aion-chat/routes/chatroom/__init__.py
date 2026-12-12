@@ -19,13 +19,6 @@ from . import messages
 from . import rooms
 from . import settings
 from . import uploads
-from services import (
-    chatroom_ai_turns,
-    chatroom_replies,
-    chatroom_turn_commands,
-    chatroom_turn_followups,
-    chatroom_turn_stream,
-)
 
 
 async def _protect_peer_history(request: Request):
@@ -46,29 +39,3 @@ router.include_router(legacy.router)
 router.include_router(rooms.router)
 router.include_router(connor.router)
 
-
-def __getattr__(name):
-    """Keep the pre-split import names available while callers migrate.
-
-    This shim is for imports only.  Patch targets must point at the defining
-    submodule (``routes.chatroom.legacy``, ``routes.chatroom.ai_turns``,
-    ``routes.chatroom.memory``, ``routes.chatroom.messages``,
-    ``routes.chatroom.rooms``, ``routes.chatroom.settings``,
-    ``routes.chatroom.uploads``, ``routes.chatroom.connor``, or the owning
-    service module).  ``legacy`` is searched first so lazy importers keep
-    seeing the same attribute a test replaces there; moved definitions live in
-    the service modules below.
-    """
-    for module in (legacy, ai_turns, memory, messages, rooms, settings, uploads, connor):
-        if hasattr(module, name):
-            return getattr(module, name)
-    for module in (
-        chatroom_ai_turns,
-        chatroom_replies,
-        chatroom_turn_commands,
-        chatroom_turn_followups,
-        chatroom_turn_stream,
-    ):
-        if hasattr(module, name):
-            return getattr(module, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

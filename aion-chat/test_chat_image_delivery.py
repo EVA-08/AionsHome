@@ -28,7 +28,8 @@ async def setup_drawing_history(test):
 
 class DrawingHistoryTests(unittest.IsolatedAsyncioTestCase):
     async def test_two_drawings_finish_independently_and_remain_in_history(self):
-        from routes import chat
+        from services.chat_history import list_messages
+        from services.chat_stream import _do_image_gen
         events = await setup_drawing_history(self)
         started, release = asyncio.Event(), asyncio.Event()
 
@@ -40,17 +41,17 @@ class DrawingHistoryTests(unittest.IsolatedAsyncioTestCase):
             return None
 
         with patch('image_gen.generate_chat_image', generate):
-            first = asyncio.create_task(chat._do_image_gen('private', 'one', 'first', False))
+            first = asyncio.create_task(_do_image_gen('private', 'one', 'first', False))
             await asyncio.wait_for(started.wait(), 2)
             try:
-                await chat._do_image_gen('private', 'two', 'second', False)
-                pending, failed = await chat.list_messages('private', limit=10, before=None)
+                await _do_image_gen('private', 'two', 'second', False)
+                pending, failed = await list_messages('private', limit=10, before=None)
                 self.assertEqual(pending['attachments'], [{'type': 'image_generation_pending'}])
                 self.assertIn('没有返回图片', failed['content'])
             finally:
                 release.set()
                 await first
-        finished, still_failed = await chat.list_messages('private', limit=10, before=None)
+        finished, still_failed = await list_messages('private', limit=10, before=None)
         self.assertEqual(still_failed, failed)
         self.assertEqual(finished['id'], pending['id'])
         self.assertEqual(finished['attachments'][0]['url'], '/uploads/album/first.png')
@@ -58,14 +59,15 @@ class DrawingHistoryTests(unittest.IsolatedAsyncioTestCase):
                          ['msg_updated', 'msg_updated', 'msg_created', 'msg_created'])
 
     async def test_unresponsive_provider_ends_with_visible_timeout(self):
-        from routes import chat
+        from services.chat_history import list_messages
+        from services.chat_stream import _do_image_gen
         await setup_drawing_history(self)
         wait_forever = asyncio.Event()
         async def generate(*args, **kwargs):
             await wait_forever.wait()
         with patch('image_gen.generate_chat_image', generate), patch('image_gen.IMAGE_GEN_TIMEOUT', 0.02):
-            await asyncio.wait_for(chat._do_image_gen('private', 'one', 'a drawing', False), 2)
-        message, = await chat.list_messages('private', limit=10, before=None)
+            await asyncio.wait_for(_do_image_gen('private', 'one', 'a drawing', False), 2)
+        message, = await list_messages('private', limit=10, before=None)
         self.assertIn('超时', message['content'])
         self.assertEqual(message['attachments'], [])
 

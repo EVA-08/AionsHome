@@ -7,7 +7,7 @@ from unittest.mock import patch
 from fastapi import UploadFile
 from starlette.datastructures import Headers
 
-from routes.chatroom import chatroom_upload
+from routes.chatroom.uploads import chatroom_upload
 
 
 class ChatroomVideoUploadTests(unittest.IsolatedAsyncioTestCase):
