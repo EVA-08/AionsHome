@@ -905,7 +905,7 @@ async def _run_aion_annotation(messages: list, model_key: str) -> tuple[str, str
 async def _run_connor_annotation(messages: list) -> tuple[str, str]:
     """执行 Connor 批注，根据 connor_model 配置或随机池选择模型，返回 (full_text, error_msg)"""
     try:
-        from routes.chatroom import _resolve_connor_chat_model
+        from services.connor import _resolve_connor_chat_model
 
         cfg = load_chatroom_config()
         _connor_key, _ = _resolve_connor_chat_model(cfg.get("connor_model"), allow_random=True)

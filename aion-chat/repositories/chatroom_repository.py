@@ -213,6 +213,38 @@ async def update_message_content(db, msg_id: str, content: str) -> None:
     await db.execute("UPDATE chatroom_messages SET content=? WHERE id=?", (content, msg_id))
 
 
+# ── Edit-resend / regeneration ──────────────────────────────────────────────
+
+async def message_ids_after(
+    db, room_id: str, created_at: float, *, inclusive: bool = False
+) -> list[str]:
+    operator = ">=" if inclusive else ">"
+    cursor = await db.execute(
+        f"SELECT id FROM chatroom_messages WHERE room_id=? AND created_at{operator}?",
+        (room_id, created_at),
+    )
+    return [row[0] for row in await cursor.fetchall()]
+
+
+async def delete_messages_after(
+    db, room_id: str, created_at: float, *, inclusive: bool = False
+) -> None:
+    operator = ">=" if inclusive else ">"
+    await db.execute(
+        f"DELETE FROM chatroom_messages WHERE room_id=? AND created_at{operator}?",
+        (room_id, created_at),
+    )
+
+
+async def update_message_content_and_created_at(
+    db, msg_id: str, *, content: str, created_at: float
+) -> None:
+    await db.execute(
+        "UPDATE chatroom_messages SET content=?, created_at=? WHERE id=?",
+        (content, created_at, msg_id),
+    )
+
+
 async def set_message_feedback(
     db,
     msg_id: str,

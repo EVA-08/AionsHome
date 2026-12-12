@@ -383,7 +383,7 @@ async def generate_plan(*, actor='aion', meal='', proposal_id=''):
     messages.append({'role':'user', 'content':query})
     async def generate(prompts):
         if actor == 'connor':
-            from routes.chatroom import _resolve_connor_chat_model, _stream_connor_model
+            from services.connor import _resolve_connor_chat_model, _stream_connor_model
             connor_key, _ = _resolve_connor_chat_model(cfg.get('connor_model'), allow_random=True)
             source = _stream_connor_model(prompts, connor_key)
         else:

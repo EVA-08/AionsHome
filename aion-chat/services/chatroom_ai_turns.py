@@ -1,8 +1,8 @@
-"""Chatroom turn orchestration: send, single reply, AI-to-AI rounds, state and
-ambient voice.
+"""Chatroom turn orchestration: send, single reply, AI-to-AI rounds, state,
+ambient voice, regenerate, edit-resend and abort.
 
-Moved from ``routes.chatroom.legacy`` (tickets #87 and #89).  This module owns
-queues and background turn startup but imports no FastAPI types;
+Moved from ``routes.chatroom.legacy`` (tickets #87 / #88 / #89).  This module
+owns queues and background turn startup but imports no FastAPI types;
 ``routes.chatroom.ai_turns`` wraps the returned queue in an SSE response and
 maps domain errors to HTTP.
 """

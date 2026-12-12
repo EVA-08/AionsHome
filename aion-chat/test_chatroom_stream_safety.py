@@ -6,8 +6,9 @@ from unittest.mock import AsyncMock, patch
 from contextlib import ExitStack, asynccontextmanager
 from unittest.mock import MagicMock
 import aiosqlite
-import routes.chatroom.legacy as chatroom_legacy
+import routes.chatroom.ai_turns as chatroom_ai_turn_routes
 import routes.chatroom.messages as chatroom_message_routes
+import services.chatroom_regeneration as chatroom_regeneration_service
 import services.chatroom_connor as chatroom_connor_service
 import services.chatroom_messages as chatroom_message_service
 import services.chatroom_replies as chatroom_routes
@@ -271,15 +272,15 @@ class ChatroomStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
                 yield db
 
             with (
-                patch.object(chatroom_legacy, "get_db", get_db),
+                patch.object(chatroom_regeneration_service, "get_db", get_db),
                 patch.object(chatroom_message_service, "get_db", get_db),
                 patch.object(chatroom_message_service, "broadcast_synced", new=AsyncMock()),
                 patch.object(chatroom_message_service, "connor_1v1_on_message"),
                 patch.object(chatroom_message_service, "_with_link_previews", new=AsyncMock(side_effect=lambda text, atts, **_kwargs: atts)),
                 patch.object(chatroom_message_service, "with_band_vibration_attachment", new=AsyncMock(side_effect=lambda msg_id, atts: atts)),
                 patch.object(chatroom_message_service, "synthesize_message_tts_later") as synthesize,
-                patch.object(chatroom_legacy, "_reply_aion", new=AsyncMock()) as aion,
-                patch.object(chatroom_legacy, "_reply_connor", new=AsyncMock()) as connor,
+                patch.object(chatroom_regeneration_service, "_reply_aion", new=AsyncMock()) as aion,
+                patch.object(chatroom_regeneration_service, "_reply_connor", new=AsyncMock()) as connor,
             ):
                 await _save_chatroom_reply_failure(
                     "room", "aion", asyncio.Queue(), "idle_timeout",
@@ -290,8 +291,8 @@ class ChatroomStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("已收到的回复", messages[-1]["content"])
                 self.assertEqual(messages[-1]["attachments"][0]["type"], "chatroom_reply_failure")
                 synthesize.assert_not_called()
-                response = await chatroom_legacy.regenerate_chatroom_message.__wrapped__(
-                    "failed", chatroom_legacy.MsgRegenerate(),
+                response = await chatroom_ai_turn_routes.regenerate_chatroom_message.__wrapped__(
+                    "failed", chatroom_ai_turn_routes.MsgRegenerate(),
                 )
                 async for _ in response.body_iterator:
                     pass

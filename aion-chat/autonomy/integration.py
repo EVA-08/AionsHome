@@ -341,7 +341,7 @@ async def _run_seeky_interaction(actor: str) -> dict:
 
 
 async def _run_home_group_tease(actor: str, result: dict, items: list[dict], text: str) -> dict | None:
-    from routes.chatroom import _load_room_and_messages, _reply_aion, _reply_connor, _save_msg
+    from services.chatroom_ai_turns import _load_room_and_messages, _reply_aion, _reply_connor, _save_msg
 
     room_id = await autonomy._latest_group_room_id()
     if not room_id:

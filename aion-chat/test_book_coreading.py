@@ -66,8 +66,8 @@ class CoreadingTests(unittest.IsolatedAsyncioTestCase):
              patch.object(autonomy, '_ask_actor_json', decision), \
              patch.object(autonomy, '_latest_group_room_id', AsyncMock(return_value='group')), \
              patch.object(autonomy.actions, '_save_autonomy_chatroom_message', AsyncMock()) as group, \
-             patch('routes.chatroom.legacy._load_room_and_messages', AsyncMock(return_value=({}, []))), \
-             patch('routes.chatroom.legacy._reply_connor', AsyncMock()) as reply, \
+             patch('services.chatroom_ai_turns._load_room_and_messages', AsyncMock(return_value=({}, []))), \
+             patch('services.chatroom_ai_turns._reply_connor', AsyncMock()) as reply, \
              patch.object(autonomy, 'append_idle_event', AsyncMock()):
             result = await autonomy._run_actor_once('aion', manual=True)
             self.assertEqual(result['action'], 'book_read')
@@ -160,6 +160,7 @@ class CoreadingTests(unittest.IsolatedAsyncioTestCase):
         import autonomy
         import context_builder
         from routes import chatroom
+        from services import chatroom_ai_turns as chatroom_ai_turns_service
         from services import chatroom_messages as chatroom_message_service
         db_factory = fixtures.studio.get_db
         async with db_factory() as db:
@@ -173,7 +174,7 @@ class CoreadingTests(unittest.IsolatedAsyncioTestCase):
                 INSERT INTO chatroom_rooms VALUES('group1','group',3),('solo','connor_1v1',1);
             """)
         with patch.object(autonomy, 'get_db', db_factory), patch.object(autonomy.actions, 'get_db', db_factory), \
-             patch.object(chatroom.legacy, 'get_db', db_factory), \
+             patch.object(chatroom_ai_turns_service, 'get_db', db_factory), \
              patch.object(chatroom_message_service, 'get_db', db_factory), \
              patch.object(context_builder, 'get_db', db_factory), patch('routes.files.export_conversation', AsyncMock()), \
              patch.object(chatroom_message_service, 'with_band_vibration_attachment', AsyncMock(return_value=[])), \

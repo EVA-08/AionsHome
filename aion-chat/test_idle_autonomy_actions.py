@@ -527,10 +527,10 @@ class IdleAutonomyRoleChatTests(unittest.IsolatedAsyncioTestCase):
              patch.object(autonomy, "_ask_actor_json", new=AsyncMock()) as ask_actor, \
              patch.object(autonomy.actions, "append_idle_event", new=fake_append), \
              patch.object(autonomy, "append_idle_event", new=fake_append), \
-             patch("routes.chatroom.legacy._save_msg", new=AsyncMock()) as save_msg, \
-             patch("routes.chatroom.legacy._load_room_and_messages", new=AsyncMock(return_value=({"context_minutes": 30}, []))), \
-             patch("routes.chatroom.legacy._reply_connor", new=AsyncMock()) as reply_connor, \
-             patch("routes.chatroom.legacy._reply_aion", new=AsyncMock()) as reply_aion:
+             patch("services.chatroom_ai_turns._save_msg", new=AsyncMock()) as save_msg, \
+             patch("services.chatroom_ai_turns._load_room_and_messages", new=AsyncMock(return_value=({"context_minutes": 30}, []))), \
+             patch("services.chatroom_ai_turns._reply_connor", new=AsyncMock()) as reply_connor, \
+             patch("services.chatroom_ai_turns._reply_aion", new=AsyncMock()) as reply_aion:
             result = await autonomy._run_actor_once("aion", manual=True)
 
         self.assertEqual(result["action"], "role_chat")
@@ -776,7 +776,7 @@ class AutonomyIntegrationActionCharacterizationTests(unittest.IsolatedAsyncioTes
         self.assertEqual("http://audio/song-1.mp3", attachments[1]["audio_url"])
 
     async def test_home_dynamics_group_tease_keeps_chatroom_cross_action_link(self):
-        from routes.chatroom import legacy as chatroom_legacy
+        from services import chatroom_ai_turns as chatroom_legacy
 
         events = []
 

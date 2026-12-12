@@ -242,7 +242,7 @@ async def _save_autonomy_chatroom_message(room_id, sender, content, **kwargs):
     """Parse chat cards in autonomous messages that bypass the normal reply pipeline."""
     from capabilities import PAT_COMMAND_PATTERN, process_pat_commands
     from compositions import COMPOSE_CMD_PATTERN, process_compositions
-    from routes.chatroom import _save_msg
+    from services.chatroom_ai_turns import _save_msg
 
     from chat_web_cards import split_reply
     from capabilities import is_capability_enabled
@@ -320,12 +320,12 @@ async def _save_private_message(
             **notice_args,
         )
     if force_private:
-        from routes.chatroom import _get_or_create_connor_private_room
+        from services.chatroom_connor import _get_or_create_connor_private_room
         room_id = await _get_or_create_connor_private_room()
     else:
         room_id = manager.get_connor_last_active() or await autonomy._latest_connor_room_id()
         if not room_id and reading_notice:
-            from routes.chatroom import _get_or_create_connor_private_room
+            from services.chatroom_connor import _get_or_create_connor_private_room
             room_id = await _get_or_create_connor_private_room()
     if not room_id:
         return None
@@ -340,7 +340,7 @@ async def _save_private_message(
 
 
 async def _run_role_chat(actor: str, selected: dict | None = None) -> dict:
-    from routes.chatroom import _load_room_and_messages, _reply_aion, _reply_connor, _save_msg
+    from services.chatroom_ai_turns import _load_room_and_messages, _reply_aion, _reply_connor, _save_msg
 
     selected = selected or {}
     room_id = selected.get("room_id") or await autonomy._latest_group_room_id()
