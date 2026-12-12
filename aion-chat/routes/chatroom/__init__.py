@@ -3,8 +3,8 @@
 ``router`` is the single assembly point consumed by ``main`` and therefore keeps
 the public HTTP surface unchanged after the module became a package.  Rooms,
 settings, messages, uploads, memory, Connor and AI-turn route submodules do HTTP
-only; ambient voice and edit/regenerate/abort still live in ``legacy`` until
-later tickets move them.
+only; ambient voice and intimacy still live in ``legacy`` until later tickets
+move them.  Regenerate, edit-resend and abort live in ``ai_turns``.
 """
 
 from fastapi import APIRouter, Depends, HTTPException, Request

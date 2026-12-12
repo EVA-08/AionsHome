@@ -1,4 +1,5 @@
-"""Chatroom AI turn HTTP endpoints: send, single reply, AI chat and state.
+"""Chatroom AI turn HTTP endpoints: send, reply-once, AI chat, state and abort,
+plus regenerate and edit-resend.
 
 Parsing, validation and SSE wrapping live here; orchestration lives in
 ``services.chatroom_ai_turns`` and reply generation in
@@ -54,6 +55,25 @@ class ReplyOnceTrigger(BaseModel):
     whisper_mode: bool = False
 
 
+class MsgEditResend(BaseModel):
+    content: str
+    model: str = Field(default_factory=default_model_key)
+    connor_model: str = "Codex"
+    tts_enabled: bool = False
+    tts_aion_voice: str = ""
+    tts_connor_voice: str = ""
+    whisper_mode: bool = False
+
+
+class MsgRegenerate(BaseModel):
+    model: str = Field(default_factory=default_model_key)
+    connor_model: str = "Codex"
+    tts_enabled: bool = False
+    tts_aion_voice: str = ""
+    tts_connor_voice: str = ""
+    whisper_mode: bool = False
+
+
 def _done_streaming_response() -> StreamingResponse:
     async def generate():
         if False:
@@ -83,6 +103,11 @@ async def get_generation_status(room_id: str, generation_id: str = Query(..., ma
     return chatroom_ai_turns.get_generation_status(room_id, generation_id)
 
 
+@router.post("/rooms/{room_id}/abort")
+async def abort_generation(room_id: str, generation_id: str | None = Query(None, max_length=128)):
+    return await chatroom_ai_turns.abort_generation(room_id, generation_id)
+
+
 @router.post("/rooms/{room_id}/send")
 @cancellable("chatroom", chatroom_ai_turns._save_cancelled_reply)
 async def send_message(room_id: str, body: MsgSend):
@@ -102,3 +127,17 @@ async def reply_once(room_id: str, body: ReplyOnceTrigger):
 async def trigger_ai_chat(room_id: str, body: AiChatTrigger):
     """触发 AI 互聊（Aion 和 Connor 轮流对话）"""
     return _turn_response(await chatroom_ai_turns.trigger_ai_chat(room_id, body))
+
+
+@router.post("/messages/{msg_id}/edit-resend")
+@cancellable("chatroom", chatroom_ai_turns._save_cancelled_reply)
+async def edit_resend_chatroom_message(msg_id: str, body: MsgEditResend):
+    """编辑用户消息后重发：更新内容，删除后续消息，再按房间类型重新生成回复。"""
+    return _turn_response(await chatroom_ai_turns.edit_resend_message(msg_id, body))
+
+
+@router.post("/messages/{msg_id}/regenerate")
+@cancellable("chatroom", chatroom_ai_turns._save_cancelled_reply)
+async def regenerate_chatroom_message(msg_id: str, body: MsgRegenerate):
+    """重新生成一条 AI 消息：删除该消息及其后的消息，再让同一位 AI 重答。"""
+    return _turn_response(await chatroom_ai_turns.regenerate_message(msg_id, body))
