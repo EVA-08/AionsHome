@@ -124,7 +124,10 @@ class RegistryRoutingTests(unittest.TestCase):
         )
         statuses = {item.provider: item for item in registry.statuses()}
         self.assertFalse(statuses["edge"].ready)
-        self.assertEqual(statuses["edge"].reason, "缺少 edge_tts 依赖")
+        self.assertEqual(
+            statuses["edge"].reason,
+            "缺少依赖组：语音（sounddevice、webrtcvad、numpy、edge_tts）",
+        )
 
 
 class SiliconFlowContractTests(unittest.IsolatedAsyncioTestCase):

@@ -59,6 +59,12 @@ NOTHING_PROBES = {
     "acp_permissions": lambda: False,
 }
 
+# Isolate Vertex's own credential checks from the google-auth dependency group.
+GOOGLE_INSTALLED_PROBES = {
+    **NOTHING_PROBES,
+    "find_spec": lambda name: object() if name == "google.auth" else None,
+}
+
 
 def _statuses(registry, capability):
     return {
@@ -69,7 +75,9 @@ def _statuses(registry, capability):
 
 
 def _catalog_app_registry(**overrides):
-    return build_registry({}, lambda _name: "", probes=NOTHING_PROBES, **overrides)
+    return build_registry(
+        {}, lambda _name: "", probes=GOOGLE_INSTALLED_PROBES, **overrides
+    )
 
 
 def test_statuses_cover_every_provider_of_every_capability():
@@ -108,7 +116,7 @@ def test_status_reasons_are_explainable_and_secret_free():
     vertex = build_registry(
         {"models": {"vertex_credentials_path": "C:/missing/vertex.json"}},
         lambda _name: "",
-        probes=NOTHING_PROBES,
+        probes=GOOGLE_INSTALLED_PROBES,
     )
     assert _statuses(vertex, "chat")["vertex"].reason == "缺少 Vertex 凭证文件"
 
