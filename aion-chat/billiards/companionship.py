@@ -226,7 +226,7 @@ async def publish_result_safely(service, sid):
 async def available_for_autonomy(actor):
     from .engine import available
     from .service import get_service
-    from autonomy_state import get_actor_config
+    from autonomy.state import get_actor_config
     other = 'connor' if actor == 'aion' else 'aion'
     cfg = await get_actor_config(other)
     if not available() or not cfg.get('enabled') or not cfg.get('actions', {}).get('billiards_play'):

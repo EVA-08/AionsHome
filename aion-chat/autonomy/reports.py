@@ -10,7 +10,7 @@ from typing import Any
 import aiosqlite
 
 from autonomy.state import wake_summary_timeline_title
-from autonomy_niches import archive_album_event
+from autonomy.niches import archive_album_event
 from config import load_worldbook
 from database import get_db
 from ws import manager

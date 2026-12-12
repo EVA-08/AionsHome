@@ -18,7 +18,7 @@ import autonomy
 from album import get_album_store
 from autonomy.reports import _actor_label, _home_dynamics_snapshot
 from autonomy.state import ACTION_DEFS, get_actor_config
-from autonomy_niches import recent_niche_index
+from autonomy.niches import recent_niche_index
 from database import get_db
 from lounge_friends import LoungeFriend
 from web_search import is_web_search_available
@@ -264,7 +264,7 @@ async def _select_action(actor: str, *, manual: bool = False, idle_minutes: int 
             enabled.remove("album_browse")
     reading_choices = []
     if "book_read" in enabled:
-        from autonomy_reading import shelf
+        from autonomy.reading import shelf
         reading_choices = await shelf(actor)
         if not reading_choices:
             enabled.remove("book_read")

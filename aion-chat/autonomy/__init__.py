@@ -53,7 +53,7 @@ from autonomy.reports import (
     _write_home_dynamics_diary,
     append_idle_event,
 )
-from autonomy_niches import create_niche_card, recent_niche_index
+from autonomy.niches import create_niche_card, recent_niche_index
 
 from . import planner
 from . import actions
@@ -417,7 +417,7 @@ async def _save_autonomy_monitor_card(actor: str, monitor_context) -> dict | Non
 
 
 async def _run_web_journey(actor: str, session_id: str):
-    from autonomy_journey import run_web_journey
+    from autonomy.journey import run_web_journey
     from image_anchors import family_image_prompt, resolve_chat_references
     from image_gen import generate_image
 
@@ -552,7 +552,7 @@ async def _run_actor_once(actor: str, *, manual: bool = False, idle_minutes: int
         elif action == "album_browse":
             result = await actions._run_album_browse(actor)
         elif action == "book_read":
-            from autonomy_reading import choose_book, read_one, shelf
+            from autonomy.reading import choose_book, read_one, shelf
             if (await get_actor_config(actor)).get("actions", {}).get("book_read"):
                 reading = selected.get("reading")
                 if not reading:

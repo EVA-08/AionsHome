@@ -524,7 +524,7 @@ async def perform_cam_check(conv_id: str, model_key: str):
     messages = prefix + recent + passive_band_messages + [cam_message]
     from proactive_companionship import inject_proactive_ability
     inject_proactive_ability(messages, "aion")
-    from autonomy_state import inject_autonomy_ability
+    from autonomy.state import inject_autonomy_ability
     await inject_autonomy_ability(messages, "aion")
     from app_supervision_ai import inject_app_supervision_context
     inject_app_supervision_context(messages)
