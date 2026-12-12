@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, patch
 
 import aiosqlite
-import routes.chat.legacy as chat_routes
+from chat_web_cards import chat_stream as kitchen_stream_impl
 import services.chat_stream as chat_stream
 from message_reactions import intercept_reaction_stream
 from stream_safety import StreamSafetyResult
@@ -56,8 +56,7 @@ class ChatStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
 
         checked = 0
         for path in (
-            Path(__file__).parent / 'routes' / 'chat' / 'legacy.py',
-            Path(__file__).parent / 'routes' / 'chat' / 'history.py',
+            Path(__file__).parent / 'services' / 'chat_history.py',
             Path(__file__).parent / 'services' / 'chat_send.py',
             Path(__file__).parent / 'services' / 'chat_generation.py',
             Path(__file__).parent / 'services' / 'chat_edit_resend.py',
@@ -69,7 +68,7 @@ class ChatStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
                 if not isinstance(fn, ast.AsyncFunctionDef) or fn.name != 'content_stream':
                     continue
                 queue = asyncio.Queue()
-                env = {'stream_ai': source, '_stream_connor_model': source, 'kitchen_stream': chat_routes.kitchen_stream,
+                env = {'stream_ai': source, '_stream_connor_model': source, 'kitchen_stream': kitchen_stream_impl,
                        'model_started': lambda: lambda c: None, 'kitchen_state': {}, 'conv_id': 'conv', 'room_id': 'room',
                        'query_text': '', 'lounge_request_text': '',
                        'CLI_STATUS_PREFIX': CLI_STATUS_PREFIX, 'StreamActivity': StreamActivity,

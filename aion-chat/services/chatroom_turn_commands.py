@@ -1,13 +1,14 @@
-"""Command processing and shared message helpers for chatroom AI turns.
+"""Command processing for chatroom AI turns.
 
-Moved verbatim from ``routes.chatroom.legacy`` (ticket #87).  SQL used here now
-lives in ``repositories.chatroom_repository``.  No FastAPI imports.
+Moved verbatim from ``routes.chatroom.legacy`` (ticket #87).  System-message
+and attachment helpers live in ``services.chatroom_turn_helpers`` and are
+re-exported here for the command processor's existing import sites.  SQL used
+here now lives in ``repositories.chatroom_repository``.  No FastAPI imports.
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
 import time
 
 from active_memory_search import (
@@ -22,7 +23,7 @@ from band_commands import process_band_vibration
 from camera import CAM_CHECK_CMD
 from capabilities import is_capability_enabled, process_pat_commands
 from chat_ambience import process_ambience_commands
-from chatroom import get_chatroom_names, save_chatroom_memory
+from chatroom import save_chatroom_memory
 from compositions import process_compositions
 from config import SETTINGS
 from context_builder import (
@@ -38,9 +39,7 @@ from context_builder import (
     TOY_CMD_PATTERN,
     VIDEO_CALL_CMD,
     WISH_CMD_PATTERN,
-    append_message_meta,
     extract_image_command,
-    strip_tool_commands,
 )
 from database import get_db
 from game_invites import process_game_invites
@@ -51,12 +50,6 @@ from lounge_visit_commands import (
     handle_lounge_visit_commands,
     is_chat_visit_friend_allowed,
 )
-from memory import (
-    _pack_embedding,
-    get_embedding,
-    memory_kind_for_type,
-    memory_kind_label,
-)
 from music import get_audio_url, search_songs
 from music_station import record_music_request
 from repositories import chatroom_repository as repository
@@ -65,6 +58,16 @@ from schedule import process_schedule_commands
 from services import chatroom_connor
 from services.chat_commands import process_home_commands as _process_home_commands
 from services.chatroom_messages import save_message
+from services.chatroom_turn_helpers import (
+    _append_system_message_attachment,
+    _chatroom_sys_msg,
+    _complete_chatroom_memory_search_status,
+    _luckin_attachments_from_triggered,
+    _music_attachments_from_triggered,
+    _render_recent_room_messages_for_ai,
+    _save_main_memory_from_chatroom,
+    _toy_attachments_from_triggered,
+)
 from services.chatroom_turn_stream import (
     TRANSFER_CMD_PATTERN,
     _name_for_identity,
@@ -83,21 +86,16 @@ from web_search import (
     WEB_SEARCH_CMD_PATTERN,
     clean_web_command_text,
     format_web_system_message,
-    run_web_commands,
 )
 from widget_control import process_widget_control_commands
 from ws import manager
 
 
-async def _send_connor_private_whisper(content: str):
-    return await chatroom_connor._send_connor_private_whisper(
-        content, save_message=save_message
-    )
-
-
 async def _send_private_whisper(who_identity: str, content: str):
     if who_identity == "connor":
-        return await _send_connor_private_whisper(content)
+        return await chatroom_connor._send_connor_private_whisper(
+            content, save_message=save_message
+        )
     return await chatroom_connor._send_aion_private_whisper(content)
 
 def _chatroom_memory_search_requests(text: str) -> list[MemorySearchRequest]:
@@ -127,99 +125,10 @@ def _chatroom_memory_completed_text(speaker: str) -> str:
     return f"{_name_for_identity(_memory_actor_for_speaker(speaker))}翻找了记忆"
 
 
-async def _chatroom_sys_msg(room_id: str, text: str, _q: asyncio.Queue, after_msg_id: str = None):
-    """在聊天室中插入系统消息气泡"""
-    now = time.time()
-    msg_id = f"cm_{time.time_ns()}_sys"
-    order_atts = [{"type": "system_model_context"}]
-    if after_msg_id:
-        order_atts.append({"type": "system_notice_order", "after_msg_id": after_msg_id})
-    att_json = json.dumps(order_atts, ensure_ascii=False) if order_atts else "[]"
-    async with get_db() as db:
-        await repository.insert_system_message(
-            db,
-            msg_id=msg_id,
-            room_id=room_id,
-            content=text,
-            now=now,
-            attachments_json=att_json,
-        )
-        await db.commit()
-    msg = {"id": msg_id, "room_id": room_id, "sender": "system", "content": text, "created_at": now, "attachments": order_atts}
-    await _q.put({"type": "system_msg", "message": msg})
-    await broadcast_synced(manager, {"type": "chatroom_msg_created", "data": msg})
-    return msg
 
 
-async def _append_system_message_attachment(
-    room_id: str,
-    msg_id: str,
-    attachment: dict | None,
-) -> dict | None:
-    if not room_id or not msg_id or not attachment:
-        return None
-    async with get_db() as db:
-        row = await repository.get_system_message(db, room_id, msg_id)
-        if not row:
-            return None
-        try:
-            attachments = json.loads(row[2] or "[]")
-        except (TypeError, json.JSONDecodeError):
-            attachments = []
-        if not isinstance(attachments, list):
-            attachments = []
-        if attachment not in attachments:
-            attachments.append(attachment)
-            await repository.update_system_message_attachments(
-                db,
-                msg_id,
-                room_id,
-                json.dumps(attachments, ensure_ascii=False),
-            )
-            await db.commit()
-    msg = {
-        "id": msg_id,
-        "room_id": room_id,
-        "sender": "system",
-        "content": row[0],
-        "created_at": row[1],
-        "attachments": attachments,
-    }
-    await broadcast_synced(
-        manager,
-        {"type": "chatroom_msg_updated", "data": msg},
-    )
-    return msg
 
 
-async def _complete_chatroom_memory_search_status(
-    room_id: str, msg_id: str, speaker: str
-) -> None:
-    if not room_id or not msg_id:
-        return
-    content = _chatroom_memory_completed_text(speaker)
-    async with get_db() as db:
-        await repository.update_system_message_content(db, msg_id, room_id, content)
-        row = await repository.get_system_message_status(db, msg_id, room_id)
-        await db.commit()
-    if not row:
-        return
-    try:
-        attachments = json.loads(row[1] or "[]")
-    except (TypeError, json.JSONDecodeError):
-        attachments = []
-    msg = {
-        "id": msg_id,
-        "room_id": room_id,
-        "sender": "system",
-        "content": content,
-        "created_at": row[0],
-        "attachments": attachments,
-    }
-    await broadcast_synced(
-        manager,
-        {"type": "chatroom_msg_updated", "data": msg},
-    )
 
 
 def _prefix_for_sender(sender: str) -> str:
@@ -228,53 +137,8 @@ def _prefix_for_sender(sender: str) -> str:
     return ""
 
 
-async def _save_main_memory_from_chatroom(room_id: str, msg_id: str, content: str) -> dict:
-    """Save an Aion-authored chatroom MEMORY command into the main Aion memory table."""
-    mem_now = time.time()
-    mem_id = f"mem_{int(mem_now * 1000)}"
-    vec = await get_embedding(content)
-    async with get_db() as mem_db:
-        await repository.insert_main_memory(
-            mem_db,
-            mem_id=mem_id,
-            content=content,
-            now=mem_now,
-            source_conv=f"chatroom:{room_id}",
-            embedding_blob=_pack_embedding(vec) if vec else None,
-            source_msg_id=msg_id,
-        )
-        await mem_db.commit()
-    return {
-        "id": mem_id,
-        "content": content,
-        "type": "重要事件",
-        "created_at": mem_now,
-        "keywords": "",
-        "importance": 0.5,
-        "source_start_ts": None,
-        "source_end_ts": None,
-        "source_msg_id": msg_id,
-        "memory_kind": memory_kind_for_type("重要事件"),
-        "memory_kind_label": memory_kind_label("重要事件"),
-    }
 
 
-def _render_recent_room_messages_for_ai(msgs: list[dict]) -> list[dict]:
-    """把聊天室临时上下文渲染为带说话人名字和精确时间 meta 的历史记录。
-
-    这里不要把 Aion/Connor 的历史发言渲染成 assistant 消息，否则模型在监控/动态等
-    二次回复里容易把输入误当成多人剧本，继续输出 [Aion]/[Connor] 前缀。
-    """
-    recent = []
-    for m in msgs:
-        sender = m.get("sender", "")
-        if sender == "system":
-            continue
-        name = "系统事件" if sender == "system" else _name_for_identity(sender)
-        text = f"历史消息 - {name}：{m.get('content') or ''}"
-        content = append_message_meta(text, m.get("created_at"), "聊天室")
-        recent.append({"role": "user", "content": content})
-    return recent
 
 
 async def _get_room_type(room_id: str) -> str:
@@ -802,50 +666,3 @@ async def _start_chatroom_lounge_visit(
 
     spawn_generation_task(run())
     return friend.id
-
-
-def _toy_attachments_from_triggered(triggered: dict) -> list[dict]:
-    commands = triggered.get("toy_commands") or []
-    if not commands:
-        return []
-    return [{"type": "toy", "commands": commands}]
-
-
-def _music_attachments_from_triggered(triggered: dict) -> list[dict]:
-    cards = triggered.get("music_cards") or []
-    if not cards:
-        return []
-    attachments = []
-    for song in cards:
-        if not isinstance(song, dict):
-            continue
-        item = {
-            "type": "music",
-            "id": song.get("id"),
-            "name": song.get("name", ""),
-            "artist": song.get("artist", ""),
-            "album": song.get("album", ""),
-            "cover": song.get("cover", ""),
-        }
-        if song.get("audio_url"):
-            item["audio_url"] = song.get("audio_url")
-        candidates = []
-        for candidate in song.get("candidates") or []:
-            if not isinstance(candidate, dict):
-                continue
-            candidates.append({
-                "id": candidate.get("id"),
-                "name": candidate.get("name", ""),
-                "artist": candidate.get("artist", ""),
-                "album": candidate.get("album", ""),
-                "cover": candidate.get("cover", ""),
-            })
-        if candidates:
-            item["candidates"] = candidates
-        attachments.append(item)
-    return attachments
-
-
-def _luckin_attachments_from_triggered(triggered: dict) -> list[dict]:
-    attachments = triggered.get("luckin_payment") or []
-    return [item for item in attachments if isinstance(item, dict)]

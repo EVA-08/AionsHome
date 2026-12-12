@@ -290,18 +290,18 @@ def smoke_fake_providers(
     """Replace every external provider with a deterministic fake.
 
     Centralised patch points (P3 changes only these):
-      * ``routes.chat.legacy.stream_ai``        - chat model stream
+      * ``services.chat_history.stream_ai``     - read-stamp chat model stream
       * ``routes.settings._request_tts_audio`` - TTS synthesis
       * ``image_gen.generate_chat_image``      - image generation
       * ``routes.memory_library.get_embedding`` - memory embeddings (the only
         write contract; the legacy /api/memories write routes are gone)
     """
     import image_gen
-    from routes import chat as chat_routes
     from routes import memory_library as memory_library_routes
     from routes import settings as settings_routes
     from services import chat_edit_resend as chat_edit_resend_service
     from services import chat_generation as chat_generation_service
+    from services import chat_history as chat_history_service
     from services import chat_send as chat_send_service
 
     fakes = SmokeFakeProviders()
@@ -338,13 +338,12 @@ def smoke_fake_providers(
         fakes.embedding_calls += 1
         return None
 
-    # Centralised provider patch points: P3 only retargets these four lines.
-    # ``send``, regenerate and edit-resend generation run in their services;
-    # the read-stamp path still lives in legacy.
+    # Centralised provider patch points. ``send``, regenerate, edit-resend and
+    # the read-stamp acknowledgement all generate in their services.
     monkeypatch.setattr(chat_send_service, "stream_ai", fake_stream_ai)
     monkeypatch.setattr(chat_generation_service, "stream_ai", fake_stream_ai)
     monkeypatch.setattr(chat_edit_resend_service, "stream_ai", fake_stream_ai)
-    monkeypatch.setattr(chat_routes.legacy, "stream_ai", fake_stream_ai)
+    monkeypatch.setattr(chat_history_service, "stream_ai", fake_stream_ai)
     monkeypatch.setattr(settings_routes, "_request_tts_audio", fake_tts)
     monkeypatch.setattr(image_gen, "generate_chat_image", fake_generate_chat_image)
     monkeypatch.setattr(memory_library_routes, "get_embedding", fake_get_embedding)

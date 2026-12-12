@@ -1,43 +1,14 @@
-"""Chatroom Connor endpoints and the pre-split Connor import surface.
+"""Chatroom Connor HTTP endpoint.
 
-Connor model resolution and stream routing live in ``services.connor`` (T01),
-while private-whisper delivery, Connor state and Connor reply helpers live in
-``services.chatroom_connor``.  This submodule only wires HTTP and keeps the
-names that used to live in ``routes.chatroom.legacy`` importable from the
-package root.
-
-Patch targets must point at the defining module: ``services.connor`` for model
-resolution / streaming and ``services.chatroom_connor`` for whisper and state.
+Connor model resolution and stream routing live in ``services.connor``, while
+private-whisper delivery, Connor state and Connor reply helpers live in
+``services.chatroom_connor``.  This submodule only wires the HTTP route; patch
+targets must point at those defining services rather than this route module.
 """
 
 from fastapi import APIRouter
 
-from chatroom import (
-    _CONNOR_TIMEOUT_SENTINEL,
-    check_connor_online,
-    pick_random_model_from_pool,
-    send_to_connor,
-    stream_connor_cli,
-)
 from services import chatroom_connor
-from services.chatroom_connor import (
-    _attachments_to_connor_images,
-    _collect_last_user_images,
-    _get_or_create_aion_private_conv,
-    _get_or_create_connor_private_room,
-    _private_whisper_attachments,
-    _resolve_aion_chat_model,
-    _resolve_aion_model,
-    _resolve_connor_chat_model,
-    _resolve_connor_model,
-    _rewrite_connor_paths,
-    _send_aion_private_whisper,
-    _stream_connor_model,
-)
-from services.chatroom_turn_commands import (
-    _send_connor_private_whisper,
-    _send_private_whisper,
-)
 
 router = APIRouter()
 

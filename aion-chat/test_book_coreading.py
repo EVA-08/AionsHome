@@ -59,8 +59,8 @@ class CoreadingTests(unittest.IsolatedAsyncioTestCase):
             {'annotations': [{'p': 0, 'text': '这句有意思'}], 'summary': '留在书页里',
              'share': 'group', 'message': '开场就埋伏笔？', 'quotes': ['x' * 55]},
         ])
-        with patch.object(autonomy.planner, 'get_actor_config', AsyncMock(return_value={'actions': {'book_read': True}})), \
-             patch.object(autonomy, 'get_actor_config', AsyncMock(return_value={'actions': {'book_read': True}})), \
+        with patch.object(autonomy.state, 'get_actor_config', AsyncMock(return_value={'actions': {'book_read': True}})), \
+             patch.object(autonomy.state, 'get_actor_config', AsyncMock(return_value={'actions': {'book_read': True}})), \
              patch.object(autonomy.planner, 'recent_niche_index', AsyncMock(return_value=[])), \
              patch.object(autonomy.planner, '_recent_actor_actions', AsyncMock(return_value=[])), \
              patch.object(autonomy, '_ask_actor_json', decision), \
@@ -68,7 +68,7 @@ class CoreadingTests(unittest.IsolatedAsyncioTestCase):
              patch.object(autonomy.actions, '_save_autonomy_chatroom_message', AsyncMock()) as group, \
              patch('services.chatroom_ai_turns._load_room_and_messages', AsyncMock(return_value=({}, []))), \
              patch('services.chatroom_ai_turns._reply_connor', AsyncMock()) as reply, \
-             patch.object(autonomy, 'append_idle_event', AsyncMock()):
+             patch.object(autonomy.reports, 'append_idle_event', AsyncMock()):
             result = await autonomy._run_actor_once('aion', manual=True)
             self.assertEqual(result['action'], 'book_read')
             self.assertTrue(result['ok'], result)
@@ -113,13 +113,13 @@ class CoreadingTests(unittest.IsolatedAsyncioTestCase):
             {'book': 2, 'reason': '挑第二本'},
             {'annotations': [], 'summary': '读完了第二本', 'share': 'none'},
         ])
-        with patch.object(autonomy.planner, 'get_actor_config', AsyncMock(return_value={'actions': {'book_read': True}})), \
-             patch.object(autonomy, 'get_actor_config', AsyncMock(return_value={'actions': {'book_read': True}})), \
+        with patch.object(autonomy.state, 'get_actor_config', AsyncMock(return_value={'actions': {'book_read': True}})), \
+             patch.object(autonomy.state, 'get_actor_config', AsyncMock(return_value={'actions': {'book_read': True}})), \
              patch.object(autonomy.planner, 'recent_niche_index', AsyncMock(return_value=[])), \
              patch.object(autonomy.planner, '_recent_actor_actions', AsyncMock(return_value=[])), \
              patch.object(autonomy, '_ask_actor_json', decision), \
              patch.object(autonomy, '_latest_group_room_id', AsyncMock(return_value=None)), \
-             patch.object(autonomy, 'append_idle_event', AsyncMock()):
+             patch.object(autonomy.reports, 'append_idle_event', AsyncMock()):
             result = await autonomy._run_actor_once('aion', manual=True)
         self.assertTrue(result['ok'])
         self.assertEqual(3, decision.await_count)

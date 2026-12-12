@@ -14,7 +14,7 @@ from contextlib import ExitStack
 from unittest.mock import AsyncMock, Mock, patch
 
 import database
-from routes.chat import legacy
+import services.chat_send as chat_send
 
 
 def _run(coro):
@@ -82,15 +82,15 @@ def _send_patches(*, history=None, stream_text="好的", captured=None):
         patch("services.chat_send.process_home_commands", new=AsyncMock(side_effect=lambda text: text)),
         patch("services.chat_send.handle_luckin_commands", new=AsyncMock(side_effect=lambda text: (text, []))),
         patch("services.chat_send.process_wish_commands", new=AsyncMock(side_effect=lambda text, **k: text)),
-        patch("services.chat_send.luckin_payment_attachments", return_value=[]),
+        patch("services.chat_send_persistence.luckin_payment_attachments", return_value=[]),
         patch(
-            "services.chat_send.with_band_vibration_attachment",
+            "services.chat_send_persistence.with_band_vibration_attachment",
             new=AsyncMock(side_effect=lambda _id, attachments: attachments),
         ),
-        patch("services.chat_send.export_conversation", new=AsyncMock()),
+        patch("services.chat_send_persistence.chat_context.export_conversation", new=AsyncMock()),
         patch("services.chat_send.manager.broadcast", new=AsyncMock()),
         patch("services.chat_send.manager.set_tts_fallback", new=Mock()),
-        patch.object(legacy.cam, "reset_patrol_timer", new=Mock()),
+        patch.object(chat_send.cam, "reset_patrol_timer", new=Mock()),
     ]
 
 
@@ -104,6 +104,18 @@ def _messages(client, conv_id):
     response = client.get(f"/api/conversations/{conv_id}/messages?limit=50")
     assert response.status_code == 200
     return response.json()
+
+
+def test_request_attachments_are_normalized_at_the_route_boundary():
+    from routes.chat import send as send_route
+    from routes.chat.attachments import parse_request_attachments
+    import services.chat_attachments as attachment_service
+
+    assert parse_request_attachments is send_route.parse_request_attachments
+    assert not hasattr(attachment_service, "parse_request_attachments")
+    assert parse_request_attachments(None) == []
+    assert parse_request_attachments({"not": "a list"}) == []
+    assert parse_request_attachments(["/uploads/a.png"]) == ["/uploads/a.png"]
 
 
 def test_send_dedupes_user_attachments_and_keeps_order(app_client):

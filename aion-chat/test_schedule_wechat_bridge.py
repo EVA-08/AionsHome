@@ -183,7 +183,7 @@ class ScheduleWeChatWiringTests(unittest.TestCase):
         camera_source = (ROOT / "camera" / "wake.py").read_text(encoding="utf-8")
         camera_core_source = (ROOT / "camera" / "wake_core.py").read_text(encoding="utf-8")
         location_source = (ROOT / "location.py").read_text(encoding="utf-8")
-        chat_source = (ROOT / "services" / "chat_context.py").read_text(encoding="utf-8")
+        chat_source = (ROOT / "services" / "chat_followup_checks.py").read_text(encoding="utf-8")
         chatroom_source = (ROOT / "services" / "chatroom_turn_followups.py").read_text(encoding="utf-8")
 
         self.assertIn("async def _process_background_reply_commands", schedule_source)

@@ -16,7 +16,7 @@ from chatroom import connor_1v1_on_message, load_chatroom_config
 from context_builder import extract_image_command
 from database import get_db
 from generation_control import current_generation
-from link_preview import build_link_preview_attachments, strip_urls_for_message
+from link_preview import strip_urls_for_message
 from message_dedup import reserve_message_ingress
 from message_reactions import (
     attach_reactions_to_messages,
@@ -29,36 +29,11 @@ from message_reactions import (
 )
 from peer_dm import ROOM_ID as PEER_ROOM_ID
 from repositories import chatroom_repository as repository
+from services import chat_attachments
 from sync_events import broadcast_synced
 from tts import synthesize_message_tts_later
 from band_commands import with_band_vibration_attachment
 from ws import manager
-
-
-def _dedupe_chatroom_attachments(items: list) -> list:
-    seen = set()
-    out = []
-    for item in items or []:
-        key = json.dumps(item, ensure_ascii=False, sort_keys=True) if isinstance(item, dict) else str(item)
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(item)
-    return out
-
-
-async def _with_link_previews(content: str, attachments: list | None, *, resolve_xhs: bool = False) -> list:
-    att_list = _dedupe_chatroom_attachments(list(attachments or []))
-    if resolve_xhs:
-        try:
-            from xhs.share import build_xhs_share_attachments
-            xhs_cards = await build_xhs_share_attachments(content, att_list, shared_by="user")
-            if xhs_cards:
-                att_list = _dedupe_chatroom_attachments(att_list + xhs_cards)
-        except Exception as exc:
-            print(f"[xhs_lite] chatroom share resolve failed: {exc}")
-    previews = await build_link_preview_attachments(content, att_list)
-    return _dedupe_chatroom_attachments(att_list + previews)
 
 
 def _chatroom_auto_tts_voice(sender: str) -> str:
@@ -73,10 +48,7 @@ def _chatroom_auto_tts_voice(sender: str) -> str:
 
 def _chatroom_msg_from_row(row) -> dict:
     msg = dict(row)
-    try:
-        msg["attachments"] = json.loads(msg.get("attachments") or "[]") if msg.get("attachments") else []
-    except Exception:
-        msg["attachments"] = []
+    msg["attachments"] = chat_attachments.decode_message_attachments(msg.get("attachments"))
     return msg
 
 
@@ -265,14 +237,19 @@ async def save_message(
         msg_id = f"cm_{int(now * 1000)}_{sender[:1]}"
     att_list = attachments or []
     if sender != "system":
-        att_list = await _with_link_previews(content, att_list, resolve_xhs=(sender == "user"))
+        att_list = await chat_attachments.with_link_previews(
+            content,
+            att_list,
+            resolve_xhs=(sender == "user"),
+            log_label="chatroom",
+        )
         if sender == "user":
             from xhs.types import strip_xhs_share_text
             content = strip_xhs_share_text(content, att_list)
         elif sender in ("aion", "connor"):
             content = strip_urls_for_message(content)
     else:
-        att_list = _dedupe_chatroom_attachments(list(att_list))
+        att_list = chat_attachments.dedupe_attachments(list(att_list))
     att_list = await with_band_vibration_attachment(msg_id, att_list)
     att_json = json.dumps(att_list, ensure_ascii=False) if att_list else "[]"
     duplicate_msg = None

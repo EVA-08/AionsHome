@@ -6,7 +6,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel
 
 from chatroom import load_chatroom_config
-from services import chatroom_ai_turns, chatroom_settings
+from services import chatroom_ambient_voice, chatroom_settings
 from services.chatroom_settings import (
     apply_config_update as _apply_config_update,
     public_config as _public_chatroom_config,
@@ -60,7 +60,7 @@ async def get_config():
 async def update_config(body: ConfigUpdate):
     cfg = chatroom_settings.update_config(body.model_dump())
     if body.ambient_voice_enabled is False:
-        await chatroom_ai_turns.clear_ambient_listener()
+        await chatroom_ambient_voice.clear_ambient_listener()
     await broadcast_synced(manager, {
         "type": "chatroom_settings_updated",
         "data": {"room_id": None, "config": cfg},

@@ -1,7 +1,8 @@
 """Read-only structural guard for the P4 module split (ticket #91, parent #62).
 
 This is the one test allowed to look at source layout: it fixes the size limits
-and the dependency direction that the camera / xhs / autonomy / routes.chat /
+(normal modules <=1000, route submodules <=400, services <=800) and the
+dependency direction that the camera / xhs / autonomy / routes.chat /
 routes.chatroom split established. It parses files with :mod:`ast` and never
 imports the application, opens a database, or touches the network, so it is
 fast and deterministic.
@@ -24,6 +25,9 @@ ROOT = Path(__file__).resolve().parent
 NORMAL_LIMIT = 1000
 #: Route submodules only parse/serialize HTTP, so they stay small.
 ROUTE_LIMIT = 400
+#: Services are business orchestration; the spec asks for 300-800 lines.  Only
+#: the upper bound is enforceable because several cohesive services are smaller.
+SERVICE_LIMIT = 800
 
 NORMAL_PACKAGES = ("camera", "xhs", "autonomy", "services", "repositories")
 ROUTE_PACKAGES = ("routes/chat", "routes/chatroom")
@@ -180,6 +184,15 @@ def test_route_submodules_stay_within_line_limit():
             if lines > ROUTE_LIMIT:
                 oversized.append(f"{_relative(path)}: {lines} > {ROUTE_LIMIT}")
     assert not oversized, "Route submodules exceed the 400-line limit:\n" + "\n".join(oversized)
+
+
+def test_services_stay_within_line_limit():
+    oversized = []
+    for path in _python_files("services"):
+        lines = len(path.read_text(encoding="utf-8").splitlines())
+        if lines > SERVICE_LIMIT:
+            oversized.append(f"{_relative(path)}: {lines} > {SERVICE_LIMIT}")
+    assert not oversized, "Services exceed the 800-line limit:\n" + "\n".join(oversized)
 
 
 # ---------------------------------------------------------------------------

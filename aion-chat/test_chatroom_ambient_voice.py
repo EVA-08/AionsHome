@@ -7,7 +7,7 @@ submodules: listener lifecycle, trigger gates (listener, room type, cooldown),
 forced wake, duplicate suppression and the reply notice/context text.
 
 ``state_module`` is the module that owns the ambient-voice state
-(``services.chatroom_ai_turns`` after T27); the HTTP endpoints delegate to it.
+(``services.chatroom_ambient_voice``); the HTTP endpoints delegate to it.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ import time
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from services import chatroom_ai_turns as state_module
+from services import chatroom_ambient_voice as state_module
 
 
 def _speech_events():

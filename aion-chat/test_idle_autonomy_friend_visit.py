@@ -313,7 +313,7 @@ def test_run_actor_once_dispatches_friend_visit(monkeypatch):
         "_select_action",
         AsyncMock(return_value={"action": "friend_visit", "reason": "想去问候", "message": ""}),
     )
-    monkeypatch.setattr(autonomy, "append_idle_event", AsyncMock(return_value={"id": "select"}))
+    monkeypatch.setattr(autonomy.reports, "append_idle_event", AsyncMock(return_value={"id": "select"}))
     run_friend_visit = AsyncMock(return_value={"cancelled": False})
     monkeypatch.setattr(autonomy.integration, "_run_friend_visit", run_friend_visit)
 

@@ -224,9 +224,9 @@ class IdleAutonomyWebRoamTests(unittest.IsolatedAsyncioTestCase):
             prompts.append(instruction)
             return {"action": "web_roam", "reason": "想搜点新鲜内容"}
 
-        with patch.object(autonomy, "get_idle_config", return_value={
+        with patch.object(autonomy.state, "get_actor_config", new=AsyncMock(return_value={
             "actions": {"web_roam": True},
-        }), \
+        })), \
              patch.object(autonomy.planner, "_is_idle_web_roam_available", return_value=False), \
              patch.object(autonomy, "_ask_actor_json", new=fake_ask):
             selected = await autonomy._select_action("aion")
@@ -243,7 +243,7 @@ class IdleAutonomyWebRoamTests(unittest.IsolatedAsyncioTestCase):
         }
         for response in ({}, {"action": "private_chat_but_truncated"}):
             with self.subTest(response=response), \
-                 patch.object(autonomy.planner, "get_actor_config", new=AsyncMock(return_value=config)), \
+                 patch.object(autonomy.state, "get_actor_config", new=AsyncMock(return_value=config)), \
                  patch.object(autonomy, "_ask_actor_json", new=AsyncMock(return_value=response)):
                 selected = await autonomy._select_action("aion")
 
@@ -256,9 +256,9 @@ class IdleAutonomyWebRoamTests(unittest.IsolatedAsyncioTestCase):
             prompts.append(instruction)
             return {"action": "web_roam", "reason": "按用户要求测试上网冲浪"}
 
-        with patch.object(autonomy, "get_idle_config", return_value={
+        with patch.object(autonomy.state, "get_actor_config", new=AsyncMock(return_value={
             "actions": {"web_roam": True, "home_dynamics": True},
-        }), \
+        })), \
              patch.object(autonomy.planner, "_is_idle_web_roam_available", return_value=False), \
              patch.object(autonomy, "_ask_actor_json", new=fake_ask):
             selected = await autonomy._select_action("aion", manual=True)
@@ -374,7 +374,7 @@ class IdleAutonomyPrivateChatTests(unittest.IsolatedAsyncioTestCase):
             prompts.append(instruction)
             return {"action": "private_chat", "reason": "想她了", "message": long_message}
 
-        with patch.object(autonomy.planner, "get_actor_config", new=AsyncMock(return_value={
+        with patch.object(autonomy.state, "get_actor_config", new=AsyncMock(return_value={
             "actions": {"private_chat": True},
         })), patch.object(autonomy, "_ask_actor_json", new=fake_ask):
             selected = await autonomy._select_action("connor")
@@ -443,7 +443,7 @@ class IdleAutonomyFriendVisitSelectionTests(unittest.IsolatedAsyncioTestCase):
             prompts.append(instruction)
             return {"action": "friend_visit", "reason": "想去看看朋友"}
 
-        with patch.object(autonomy.planner, "get_actor_config", new=AsyncMock(return_value={
+        with patch.object(autonomy.state, "get_actor_config", new=AsyncMock(return_value={
             "actions": {"friend_visit": True, "home_dynamics": True},
         })), \
              patch.object(autonomy.planner, "eligible_lounge_friends", return_value=[], create=True), \
@@ -461,7 +461,7 @@ class IdleAutonomyFriendVisitSelectionTests(unittest.IsolatedAsyncioTestCase):
             prompts.append(instruction)
             return {"action": "friend_visit", "reason": "想去看看朋友"}
 
-        with patch.object(autonomy.planner, "get_actor_config", new=AsyncMock(return_value={
+        with patch.object(autonomy.state, "get_actor_config", new=AsyncMock(return_value={
             "actions": {"friend_visit": True, "home_dynamics": True},
         })), \
              patch.dict(sys.modules, {"visitor_lounge.home_board": SimpleNamespace(live_chat_enabled=lambda: True)}), \
@@ -480,7 +480,7 @@ class IdleAutonomyFriendVisitSelectionTests(unittest.IsolatedAsyncioTestCase):
             prompts.append(instruction)
             return {"action": "friend_visit", "reason": "用户正在测试"}
 
-        with patch.object(autonomy.planner, "get_actor_config", new=AsyncMock(return_value={
+        with patch.object(autonomy.state, "get_actor_config", new=AsyncMock(return_value={
             "actions": {"friend_visit": True, "home_dynamics": True},
         })), \
              patch.object(autonomy.planner, "eligible_lounge_friends", return_value=[], create=True), \
@@ -494,11 +494,11 @@ class IdleAutonomyFriendVisitSelectionTests(unittest.IsolatedAsyncioTestCase):
 class IdleAutonomyRoleChatTests(unittest.IsolatedAsyncioTestCase):
     async def test_sleeping_user_can_be_left_out_of_a_peer_chat(self):
         choice = {"action": "peer_dm", "reason": "私下商量的原因", "message": "她睡着了，我们聊会儿？"}
-        with patch.object(autonomy.planner, "get_actor_config", new=AsyncMock(return_value={"actions": {"peer_dm": True}})), \
+        with patch.object(autonomy.state, "get_actor_config", new=AsyncMock(return_value={"actions": {"peer_dm": True}})), \
              patch.object(autonomy.planner, "recent_niche_index", new=AsyncMock(return_value=[])), \
              patch.object(autonomy, "_ask_actor_json", new=AsyncMock(return_value=choice)) as ask, \
              patch.object(autonomy, "start_peer_dm", new=AsyncMock()) as deliver, \
-             patch.object(autonomy, "append_idle_event", new=AsyncMock()) as event, \
+             patch.object(autonomy.reports, "append_idle_event", new=AsyncMock()) as event, \
              patch.object(autonomy.actions, "_save_private_message", new=AsyncMock()) as public:
             result = await autonomy._run_actor_once("aion", idle_minutes=180, wake_id="123")
         self.assertTrue(result["ok"])
@@ -526,7 +526,7 @@ class IdleAutonomyRoleChatTests(unittest.IsolatedAsyncioTestCase):
              patch.object(autonomy, "_latest_group_room_id", new=AsyncMock(return_value="room_role")), \
              patch.object(autonomy, "_ask_actor_json", new=AsyncMock()) as ask_actor, \
              patch.object(autonomy.actions, "append_idle_event", new=fake_append), \
-             patch.object(autonomy, "append_idle_event", new=fake_append), \
+             patch.object(autonomy.reports, "append_idle_event", new=fake_append), \
              patch("services.chatroom_ai_turns._save_msg", new=AsyncMock()) as save_msg, \
              patch("services.chatroom_ai_turns._load_room_and_messages", new=AsyncMock(return_value=({"context_minutes": 30}, []))), \
              patch("services.chatroom_ai_turns._reply_connor", new=AsyncMock()) as reply_connor, \

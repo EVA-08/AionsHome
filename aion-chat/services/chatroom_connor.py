@@ -1,12 +1,13 @@
 """Business logic for chatroom Connor state, private whispers and helpers.
 
 Model resolution and Connor stream routing are delegated to the stable
-``services.connor`` module from T01; this module re-exports that surface so
-``routes.chatroom.connor`` can keep the pre-split import names working.
+``services.connor`` module from T01.  ``routes.chatroom.connor`` only wires the
+Connor status HTTP endpoint and imports this module directly; it does not
+re-export the pre-split helper names.
 
-HTTP parsing, Pydantic models and ``HTTPException`` mapping stay in
-``routes.chatroom.connor``.  This module imports no FastAPI types, and it never
-imports a route module.
+HTTP parsing, Pydantic models and ``HTTPException`` mapping stay in the route
+layer.  This module imports no FastAPI types, and it never imports a route
+module.
 """
 
 from __future__ import annotations

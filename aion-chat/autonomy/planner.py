@@ -16,8 +16,9 @@ import aiosqlite
 
 import autonomy
 from album import get_album_store
+import autonomy.state as autonomy_state
 from autonomy.reports import _actor_label, _home_dynamics_snapshot
-from autonomy.state import ACTION_DEFS, get_actor_config
+from autonomy.state import ACTION_DEFS
 from autonomy.niches import recent_niche_index
 from database import get_db
 from lounge_friends import LoungeFriend
@@ -248,7 +249,7 @@ async def _build_action_descriptions(
 
 
 async def _select_action(actor: str, *, manual: bool = False, idle_minutes: int = 0) -> dict:
-    cfg = await get_actor_config(actor)
+    cfg = await autonomy_state.get_actor_config(actor)
     enabled = [
         key for key in ACTION_DEFS
         if bool(cfg.get("actions", {}).get(key, key == "rest"))
