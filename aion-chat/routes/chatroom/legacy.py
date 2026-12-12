@@ -3,22 +3,20 @@ from toy_profiles import allow_legacy as allow_legacy_toy, state as toy_selectio
 聊天室 API 路由：房间 CRUD、发消息(SSE)、AI 互聊、记忆接口
 """
 
-import json, time, asyncio, random, re, mimetypes
+import json, time, asyncio, random, re
 from dataclasses import replace
 from functools import wraps
 from typing import Optional, List, Dict
 from pathlib import Path
-from datetime import date
 
 import aiosqlite, httpx
-import chatroom_image_retry as image_retry
-from chat_image_delivery import deliver_chat_image, image_result
+from chat_image_delivery import deliver_chat_image
 from ambient_timeline import format_timeline
-from fastapi import APIRouter, HTTPException, Query, UploadFile, File
+from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from config import default_model_key, DATA_DIR, CODEX_UPLOADS_DIR, ALBUM_IMAGES_DIR, model_catalog_entries, SETTINGS, get_sentinel_config, resolve_model_transport_mode
+from config import default_model_key, DATA_DIR, ALBUM_IMAGES_DIR, model_catalog_entries, SETTINGS, get_sentinel_config, resolve_model_transport_mode
 from capabilities import is_capability_enabled
 from message_reactions import (
     AUTONOMOUS_NO_REPLY_CAPABILITY_KEY,
@@ -75,6 +73,7 @@ from services.chatroom_messages import (
     load_room_and_messages as _load_room_and_messages,
     save_message as _save_msg,
 )
+from services.chatroom_uploads import extract_and_save_images as _extract_and_save_images
 from context_builder import (
     MUSIC_CMD_PATTERN, MOMENT_CMD_PATTERN, MEMORY_CMD_PATTERN,
     ACTIVITY_CHECK_PATTERN, extract_image_command, SONG_CMD_PATTERN,
@@ -1820,129 +1819,6 @@ async def _chatroom_image_gen(room_id: str, sender: str, prompt: str, is_selfie:
             connor_1v1_on_message()
 
 
-class ImageRetryClick(BaseModel):
-    attempt: int = Field(ge=0)
-
-
-class ImageRetryPrompt(ImageRetryClick):
-    prompt: str = Field(min_length=1)
-
-
-async def _editable_image_retry(db, room_id, msg_id):
-    row = await (await db.execute(
-        'SELECT * FROM chatroom_messages WHERE room_id=? AND id=?', (room_id, msg_id))).fetchone()
-    if not row or row['sender'] not in ('aion', 'connor'):
-        raise HTTPException(404, '未找到这条生图消息')
-    msg = _chatroom_message_dict(row)
-    mark = next((a for a in msg['attachments']
-                 if isinstance(a, dict) and a.get('type') == 'chatroom_image_retry'), None)
-    if not mark:
-        raise HTTPException(409, '这条消息已无法编辑生图提示词')
-    if mark['running']:
-        raise HTTPException(409, '图片正在生成，请结束后再编辑提示词')
-    saved = await (await db.execute(
-        'SELECT snapshot FROM chatroom_image_retries WHERE message_id=?', (msg_id,))).fetchone()
-    if not saved:
-        raise HTTPException(409, '这张图片没有保存可重试的原始请求')
-    return msg, mark, saved['snapshot']
-
-
-@router.get('/rooms/{room_id}/messages/{msg_id}/retry-image')
-async def get_room_image_prompt(room_id: str, msg_id: str):
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        _, mark, snapshot = await _editable_image_retry(db, room_id, msg_id)
-    return {'prompt': image_retry.read_prompt(snapshot), 'attempt': mark['attempt']}
-
-
-@router.put('/rooms/{room_id}/messages/{msg_id}/retry-image')
-async def update_room_image_prompt(room_id: str, msg_id: str, body: ImageRetryPrompt):
-    if not body.prompt.strip():
-        raise HTTPException(400, '提示词不能为空')
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        await db.execute('BEGIN IMMEDIATE')
-        msg, mark, snapshot = await _editable_image_retry(db, room_id, msg_id)
-        if mark['attempt'] != body.attempt:
-            raise HTTPException(409, '生图请求已更新，请重新打开编辑')
-        updated = image_retry.replace_prompt(snapshot, body.prompt)
-        if updated == snapshot:
-            return {'message': msg}
-        # Invalidate stale edit forms and retry clicks on other devices.
-        msg.update(content='提示词已更新', attachments=[image_retry.marker(mark['attempt'] + 1)])
-        await db.execute('UPDATE chatroom_image_retries SET snapshot=? WHERE message_id=?', (updated, msg_id))
-        await db.execute('UPDATE chatroom_messages SET content=?,attachments=? WHERE id=?',
-                         (msg['content'], json.dumps(msg['attachments']), msg_id))
-        await db.commit()
-    try:
-        await broadcast_synced(manager, {'type': 'chatroom_msg_updated', 'data': msg})
-    except Exception as exc:
-        print(f'[CHATROOM_IMG_GEN] 提示词更新广播失败：{exc}')
-    return {'message': msg}
-
-
-async def _run_image_retry(message, attempt, snapshot):
-    from image_gen import generated_image_attachment
-    try:
-        await broadcast_synced(manager, {'type': 'chatroom_msg_updated', 'data': message})
-    except Exception as exc:
-        print(f'[CHATROOM_IMG_GEN] 重试状态广播失败：{exc}')
-    async def remember_snapshot(updated):
-        async with get_db() as db:
-            await db.execute('UPDATE chatroom_image_retries SET snapshot=? WHERE message_id=?',
-                             (updated, message['id']))
-            await db.commit()
-    filename, error = await image_result(image_retry.generate(snapshot, on_snapshot=remember_snapshot))
-    attachments = [generated_image_attachment(filename)] if filename else [image_retry.marker(attempt)]
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute("""UPDATE chatroom_messages SET content=?,attachments=?
-            WHERE id=? AND room_id=? AND json_extract(attachments,'$[0].running')=1
-            AND json_extract(attachments,'$[0].attempt')=?""",
-            (error, json.dumps(attachments), message['id'], message['room_id'], attempt))
-        if not cur.rowcount:
-            return
-        if filename:
-            await db.execute('DELETE FROM chatroom_image_retries WHERE message_id=?', (message['id'],))
-        row = await (await db.execute('SELECT * FROM chatroom_messages WHERE id=?', (message['id'],))).fetchone()
-        await db.commit()
-    await broadcast_synced(manager, {'type': 'chatroom_msg_updated', 'data': _chatroom_message_dict(row)})
-
-
-_image_retry_tasks = set()
-
-
-@router.post('/rooms/{room_id}/messages/{msg_id}/retry-image', status_code=202)
-async def retry_room_image(room_id: str, msg_id: str, body: ImageRetryClick):
-    from capabilities import is_capability_enabled
-    if not is_capability_enabled('image_gen'):
-        raise HTTPException(409, '请先开启生图功能')
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        await db.execute('BEGIN IMMEDIATE')
-        row = await (await db.execute('SELECT * FROM chatroom_messages WHERE room_id=? AND id=?',
-                                      (room_id, msg_id))).fetchone()
-        if not row or row['sender'] not in ('aion', 'connor'):
-            raise HTTPException(404, '未找到这条生图消息')
-        msg = _chatroom_message_dict(row)
-        mark = next((a for a in msg['attachments'] if isinstance(a, dict) and a.get('type') == 'chatroom_image_retry'), None)
-        if not mark or mark['running'] or mark['attempt'] != body.attempt:
-            return {'accepted': False, 'message': msg}
-        saved = await (await db.execute('SELECT snapshot FROM chatroom_image_retries WHERE message_id=?', (msg_id,))).fetchone()
-        if not saved:
-            raise HTTPException(409, '这张图片没有保存可重试的原始请求')
-        attempt = body.attempt + 1
-        msg.update(content='正在重新生成图片', attachments=[image_retry.marker(attempt, True)])
-        await db.execute('UPDATE chatroom_messages SET content=?,attachments=? WHERE id=?',
-                         (msg['content'], json.dumps(msg['attachments']), msg_id))
-        await db.commit()
-    task = asyncio.create_task(_run_image_retry(msg, attempt, saved['snapshot']))
-    _image_retry_tasks.add(task)
-    task.add_done_callback(_image_retry_tasks.discard)
-    return {'accepted': True}
-
-
-# ── 图片 URL 检测 & 下载保存 ──
 async def _chatroom_song_gen(room_id: str, sender: str, prompt: str, trigger_msg_id: str | None = None):
     """Generate a song for chatroom messages."""
     from song_gen import generate_song
@@ -1981,51 +1857,6 @@ async def _chatroom_song_gen(room_id: str, sender: str, prompt: str, trigger_msg
     except Exception as e:
         await manager.broadcast({"type": "chatroom_song_gen_failed", "data": event_data})
         print(f"[CHATROOM_SONG_GEN] {sender} song generation error: {e}")
-
-
-_IMG_URL_RE = re.compile(r'(https?://\S+\.(?:jpg|jpeg|png|gif|webp)(?:\?\S*)?)', re.IGNORECASE)
-_MD_IMG_RE = re.compile(r'!\[.*?\]\((https?://\S+?)\)')
-
-ALLOWED_IMG_TYPES = {'image/jpeg', 'image/png', 'image/gif', 'image/webp'}
-ALLOWED_AUDIO_TYPES = {'audio/webm', 'audio/wav', 'audio/mp4', 'audio/mpeg', 'audio/ogg', 'audio/x-wav'}
-ALLOWED_VIDEO_TYPES = {'video/mp4', 'video/webm', 'video/quicktime'}
-ALLOWED_UPLOAD_TYPES = ALLOWED_IMG_TYPES | ALLOWED_AUDIO_TYPES | ALLOWED_VIDEO_TYPES
-
-
-def _cr_upload_dir() -> Path:
-    """返回当天的聊天室图片目录 Connor-Codex/uploads/YYYY-MM-DD/"""
-    day_dir = CODEX_UPLOADS_DIR / date.today().isoformat()
-    day_dir.mkdir(parents=True, exist_ok=True)
-    return day_dir
-
-
-async def _extract_and_save_images(text: str) -> list[str]:
-    """从文本中提取图片 URL，下载并保存到本地，返回本地 URL 列表"""
-    urls = set(_IMG_URL_RE.findall(text)) | set(_MD_IMG_RE.findall(text))
-    if not urls:
-        return []
-    saved = []
-    day_dir = _cr_upload_dir()
-    async with httpx.AsyncClient(timeout=15, follow_redirects=True) as client:
-        for url in urls:
-            try:
-                resp = await client.get(url)
-                if resp.status_code != 200:
-                    continue
-                ct = resp.headers.get("content-type", "")
-                if not ct.startswith("image/"):
-                    continue
-                ext = mimetypes.guess_extension(ct.split(";")[0].strip()) or ".jpg"
-                if ext == ".jpe":
-                    ext = ".jpg"
-                fname = f"{int(time.time()*1000)}{ext}"
-                fpath = day_dir / fname
-                fpath.write_bytes(resp.content)
-                local_url = f"/cr-uploads/{date.today().isoformat()}/{fname}"
-                saved.append(local_url)
-            except Exception:
-                continue
-    return saved
 
 
 def _chatroom_debug_payload(
@@ -2610,30 +2441,6 @@ async def ambient_voice_listener_release(body: AmbientVoiceListenerRelease):
         released = True
         await _ambient_listener_broadcast()
     return {"ok": True, "released": released, "listener": _ambient_listener_state()}
-
-
-# ══════════════════════════════════════════════════
-#  聊天室附件上传
-# ══════════════════════════════════════════════════
-
-@router.post("/upload")
-async def chatroom_upload(file: UploadFile = File(...)):
-    """聊天室专用附件上传，保存到 Connor-Codex/uploads/YYYY-MM-DD/"""
-    base_type = (file.content_type or "").split(";")[0].strip()
-    if base_type not in ALLOWED_UPLOAD_TYPES:
-        return {"error": f"不支持的文件类型: {file.content_type}"}
-    ext = mimetypes.guess_extension(base_type) or ".jpg"
-    if ext == ".jpe":
-        ext = ".jpg"
-    content = await file.read()
-    if len(content) > 100 * 1024 * 1024:
-        return {"error": "文件太大，最大 100MB"}
-    day_dir = _cr_upload_dir()
-    fname = f"{int(time.time()*1000)}{ext}"
-    fpath = day_dir / fname
-    fpath.write_bytes(content)
-    url = f"/cr-uploads/{date.today().isoformat()}/{fname}"
-    return {"url": url, "type": file.content_type, "name": file.filename}
 
 
 
