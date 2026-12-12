@@ -12,7 +12,8 @@ if str(ROOT) not in sys.path:
 import chatroom
 import context_builder
 import memory
-from routes.chat import legacy as chat_routes
+from routes.chat import send as chat_routes
+from ws import manager
 
 
 def _memory(mem_id: str, content: str, score: float = 0.72) -> dict:
@@ -388,17 +389,17 @@ class ActiveMemoryRecallTests(unittest.IsolatedAsyncioTestCase):
         ]
 
         patches = [
-            patch("routes.chat.legacy.get_db", new=_fake_get_db),
+            patch("services.chat_generation.get_db", new=_fake_get_db),
             patch("services.chat_context.resolve_model_key", return_value="unit-model"),
-            patch("routes.chat.legacy.fetch_merged_timeline", new=AsyncMock(return_value=[
+            patch("services.chat_generation.fetch_merged_timeline", new=AsyncMock(return_value=[
                 {"created_at": 100.0}, {"created_at": 200.0}, {"created_at": 300.0},
                 {"created_at": 400.0},
             ])),
-            patch("routes.chat.legacy.render_merged_timeline", return_value=list(rendered_history)),
-            patch("routes.chat.legacy.load_worldbook", return_value={}),
-            patch("routes.chat.legacy._insert_private_ability_block", new=AsyncMock(return_value=0)),
+            patch("services.chat_generation.render_merged_timeline", return_value=list(rendered_history)),
+            patch("services.chat_generation.load_worldbook", return_value={}),
+            patch("services.chat_generation._insert_private_ability_block", new=AsyncMock(return_value=0)),
             patch(
-                "routes.chat.legacy.instant_digest",
+                "services.chat_generation.instant_digest",
                 new=AsyncMock(
                     return_value={
                         "keywords": [],
@@ -409,22 +410,22 @@ class ActiveMemoryRecallTests(unittest.IsolatedAsyncioTestCase):
                     }
                 ),
             ),
-            patch("routes.chat.legacy.build_health_summary", new=AsyncMock(return_value="")),
-            patch("routes.chat.legacy.board_memory_context", new=board_context, create=True),
-            patch("routes.chat.legacy.build_surfacing_memories", new=AsyncMock(return_value=([], set()))),
-            patch("routes.chat.legacy.recall_memories", new=main_recall),
-            patch("routes.chat.legacy.stream_ai", new=fake_stream_ai),
-            patch("routes.chat.legacy.kitchen_stream", new=fake_kitchen_stream),
-            patch("routes.chat.legacy.process_schedule_commands", new=AsyncMock(side_effect=lambda text, *a, **k: text)),
-            patch("routes.chat.legacy._process_home_commands", new=AsyncMock(side_effect=lambda text: text)),
-            patch("routes.chat.legacy.handle_luckin_commands", new=AsyncMock(side_effect=lambda text: (text, []))),
-            patch("routes.chat.legacy._process_wish_commands", new=AsyncMock(side_effect=lambda text, **k: text)),
-            patch("routes.chat.legacy._extract_reply_image_attachments", side_effect=lambda text: (text, [])),
-            patch("routes.chat.legacy.luckin_payment_attachments", return_value=[]),
-            patch("routes.chat.legacy.with_band_vibration_attachment", new=AsyncMock(side_effect=lambda message_id, attachments: attachments)),
-            patch("routes.chat.legacy.export_conversation", new=AsyncMock()),
-            patch.object(chat_routes.manager, "broadcast", new=AsyncMock()),
-            patch.object(chat_routes.manager, "set_tts_fallback", new=Mock()),
+            patch("services.chat_generation.build_health_summary", new=AsyncMock(return_value="")),
+            patch("services.chat_generation.board_memory_context", new=board_context, create=True),
+            patch("services.chat_generation.build_surfacing_memories", new=AsyncMock(return_value=([], set()))),
+            patch("services.chat_generation.recall_memories", new=main_recall),
+            patch("services.chat_generation.stream_ai", new=fake_stream_ai),
+            patch("services.chat_generation.kitchen_stream", new=fake_kitchen_stream),
+            patch("services.chat_generation.process_schedule_commands", new=AsyncMock(side_effect=lambda text, *a, **k: text)),
+            patch("services.chat_generation.process_home_commands", new=AsyncMock(side_effect=lambda text: text)),
+            patch("services.chat_generation.handle_luckin_commands", new=AsyncMock(side_effect=lambda text: (text, []))),
+            patch("services.chat_generation.process_wish_commands", new=AsyncMock(side_effect=lambda text, **k: text)),
+            patch("services.chat_generation._extract_reply_image_attachments", side_effect=lambda text: (text, [])),
+            patch("services.chat_generation.luckin_payment_attachments", return_value=[]),
+            patch("services.chat_generation.with_band_vibration_attachment", new=AsyncMock(side_effect=lambda message_id, attachments: attachments)),
+            patch("services.chat_generation.export_conversation", new=AsyncMock()),
+            patch.object(manager, "broadcast", new=AsyncMock()),
+            patch.object(manager, "set_tts_fallback", new=Mock()),
         ]
         with ExitStack() as stack:
             for item in patches:
