@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, patch
 
 import aiosqlite
 
-import autonomy_niches
+from autonomy import niches as autonomy_niches
 
 
 class AutonomyNicheTests(unittest.IsolatedAsyncioTestCase):

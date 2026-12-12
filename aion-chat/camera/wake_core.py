@@ -170,7 +170,7 @@ class WakeCoreMixin:
                 "\n\n（附带了最新的监控截图，请结合画面内容回应。）"
             )
         messages.append(trigger_message)
-        from autonomy_state import inject_autonomy_ability
+        from autonomy.state import inject_autonomy_ability
         await inject_autonomy_ability(messages, "connor")
         inject_app_supervision_context(messages)
 
@@ -439,7 +439,7 @@ class WakeCoreMixin:
         messages = prefix + mem_inject + history + passive_band_messages + [last_msg]
         from proactive_companionship import inject_proactive_ability
         inject_proactive_ability(messages, "aion")
-        from autonomy_state import inject_autonomy_ability
+        from autonomy.state import inject_autonomy_ability
         await inject_autonomy_ability(messages, "aion")
         from app_supervision_ai import inject_app_supervision_context
         inject_app_supervision_context(messages)

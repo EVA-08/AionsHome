@@ -436,7 +436,7 @@ async def _run_home_dynamics(actor: str) -> dict:
 
 async def deliver_xhs_roam_outputs(actor: str, result: dict) -> dict:
     """Persist niche card and optional chat share for a free-roam XHS note."""
-    from autonomy_niches import create_niche_card
+    from autonomy.niches import create_niche_card
     from xhs.config import load_config
 
     if not isinstance(result, dict) or result.get("mode") != "free_search":

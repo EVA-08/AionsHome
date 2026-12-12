@@ -14,7 +14,7 @@ from PIL import Image
 
 import ai_providers
 import autonomy
-import autonomy_niches
+from autonomy import niches as autonomy_niches
 import context_builder
 import link_preview
 import xhs

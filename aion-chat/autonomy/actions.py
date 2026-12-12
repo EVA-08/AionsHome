@@ -123,7 +123,7 @@ async def _save_aion_private_message(
     notice_event = None
     async with get_db() as db:
         if reading_notice:
-            from autonomy_reading import insert_reading_notice
+            from autonomy.reading import insert_reading_notice
             notice_event = await insert_reading_notice(db, reading_notice, msg_id, now, conv_id=conv_id)
         await insert_private_assistant_message(
             db,

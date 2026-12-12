@@ -5,12 +5,12 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from autonomy import ACTION_DEFS, idle_autonomy_mgr
-from autonomy_niches import (
+from autonomy.niches import (
     delete_niche_card,
     list_niche_cards,
     set_niche_card_mentioned,
 )
-from autonomy_state import (
+from autonomy.state import (
     ACTOR_IDS,
     autonomy_status_payload,
     get_actor_config,

@@ -304,7 +304,7 @@ async def save_message(
                     )
         if not duplicate_msg:
             if reading_notice:
-                from autonomy_reading import insert_reading_notice
+                from autonomy.reading import insert_reading_notice
                 notice_event = await insert_reading_notice(db, reading_notice, msg_id, now, room_id=room_id)
             cols = await repository.message_columns(db)
             await repository.insert_message(
