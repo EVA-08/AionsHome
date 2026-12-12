@@ -181,7 +181,7 @@ class RpsTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('[猜拳:', prompt)
 
     async def test_bundled_invitation_only_selected_group_actor_replies(self):
-        from routes import chatroom
+        from routes.chatroom import legacy as chatroom
         first = await self.rps.create_round(self.rps.RoundCreate(scope='chatroom', source_id='group', actor='connor', hand='布', topic='我赢了就吃三颗山竹'))
         user_msg = await self.saved_user_message('敢不敢来嘛')
         aion, connor = AsyncMock(), AsyncMock()

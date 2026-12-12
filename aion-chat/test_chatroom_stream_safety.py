@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, patch
 from contextlib import ExitStack, asynccontextmanager
 from unittest.mock import MagicMock
 import aiosqlite
-import routes.chatroom as chatroom_routes
+import routes.chatroom.legacy as chatroom_routes
 
 from routes.chatroom import (
     _chatroom_reply_failure_text,
@@ -382,7 +382,7 @@ class ChatroomStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("已经收到的正文", outcome.result.committed_text)
 
     def test_failure_notice_distinguishes_timeout_and_uses_configured_name(self):
-        with patch("routes.chatroom._name_for_identity", return_value="测试角色"):
+        with patch("routes.chatroom.legacy._name_for_identity", return_value="测试角色"):
             self.assertEqual(
                 _chatroom_reply_failure_text("aion", "request timeout"),
                 "测试角色 本次回复超时，请重试。",
@@ -400,8 +400,8 @@ class ChatroomStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
             "content": "测试角色 本次回复超时，请重试。",
         }
         with (
-            patch("routes.chatroom._name_for_identity", return_value="测试角色"),
-            patch("routes.chatroom._save_msg", new=AsyncMock(return_value=saved)) as save_msg,
+            patch("routes.chatroom.legacy._name_for_identity", return_value="测试角色"),
+            patch("routes.chatroom.legacy._save_msg", new=AsyncMock(return_value=saved)) as save_msg,
         ):
             await _save_chatroom_reply_failure("room-1", "aion", queue, "timeout")
 
@@ -440,7 +440,7 @@ class ChatroomStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
     async def test_unexpected_generation_failure_is_also_persisted_without_tts(self):
         queue = asyncio.Queue()
         saved = {"id": "failure-2", "sender": "system", "content": "本次回复失败，请重试。"}
-        with patch("routes.chatroom._save_msg", new=AsyncMock(return_value=saved)) as save_msg:
+        with patch("routes.chatroom.legacy._save_msg", new=AsyncMock(return_value=saved)) as save_msg:
             await _save_chatroom_generation_failure("room-1", queue)
 
         self.assertFalse(save_msg.await_args.kwargs["auto_tts"])

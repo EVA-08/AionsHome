@@ -1,20 +1,28 @@
-from toy_profiles import allow_legacy as allow_legacy_toy, state as toy_selection_state
+from toy_profiles import allow_legacy as allow_legacy_toy
 """
 聊天核心路由：对话 CRUD、消息 CRUD、send_message、regenerate
 """
 
-import json, time, asyncio, re, shutil
+import json, time, asyncio, re
 from datetime import datetime
 from dataclasses import replace
-from pathlib import Path
-from urllib.parse import unquote, urlparse
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from typing import Optional, List, Any
 
-from config import default_model_key, load_worldbook, SETTINGS, UPLOADS_DIR, ALBUM_IMAGES_DIR, CODEX_UPLOADS_DIR, PUBLIC_DIR, resolve_model_transport_mode
+from config import default_model_key, load_worldbook, SETTINGS, resolve_model_transport_mode
+from services.chat_attachments import (
+    clean_image_ref as _clean_image_ref,
+    decode_message_attachments as _decode_message_attachments,
+    dedupe_attachments as _dedupe_attachments,
+    extract_reply_image_attachments as _extract_reply_image_attachments,
+    path_url_for_local_image as _path_url_for_local_image,
+    process_voice_attachments_in_history as _process_voice_attachments_in_history,
+    with_link_previews as _with_link_previews,
+)
+from routes.chat import attachments as attachment_routes
 from capabilities import is_capability_enabled
 from message_reactions import (
     AUTONOMOUS_NO_REPLY_CAPABILITY_KEY,
@@ -69,8 +77,6 @@ from camera import cam, CAM_CHECK_CMD, build_monitor_alert_data
 from message_dedup import build_message_dedupe_key, reserve_message_ingress
 from routes.files import export_conversation
 from book import ReadingContextRef, load_reading_selection_context
-from routes.music import MUSIC_CMD_PATTERN
-from music_station import record_music_request
 from song_gen import SONG_CMD_PATTERN, clean_song_visible_reply
 from stream_reply import resolve_stream_failure
 from widget_control import process_widget_control_commands
@@ -83,13 +89,7 @@ from stream_safety import (
 from safe_live_stream import consume_safe_live_stream
 from realtime_stream_transport import consume_realtime_transport
 from tts import TTSStreamer
-from wechat_bridge import (
-    dispatch_wechat_message,
-    process_wechat_outbound_commands,
-    record_wechat_route,
-)
 from band_commands import process_band_vibration, with_band_vibration_attachment
-from hug_pillow_commands import process_hug_pillow_commands
 from capabilities import process_pat_commands
 from game_invites import process_game_invites
 from chat_ambience import process_ambience_commands
@@ -118,7 +118,6 @@ SELFIE_CMD_PATTERN = re.compile(r'\[SELFIE:\s*([^\]]+)\]')
 DRAW_CMD_PATTERN = re.compile(r'\[DRAW:\s*([^\]]+)\]')
 # ── 活跃生成任务（用于 abort 取消） ──
 active_generations: dict[str, asyncio.Event] = {}  # conv_id → cancel_event
-VIDEO_CALL_CMD = '[视频电话]'
 THEATER_STAT_PATTERN = re.compile(r'\[剧场属性[：:]([^\s]+)\s*([+\-＋－]\d+)\]')
 THEATER_ITEM_PATTERN = re.compile(r'\[剧场道具[：:]([^\]]+)\]')
 
@@ -126,72 +125,41 @@ THEATER_ITEM_PATTERN = re.compile(r'\[剧场道具[：:]([^\]]+)\]')
 _SYSTEM_MSG_CONTEXT_KEYWORDS = ('查看了监控', '搜索了', '点歌', '点了一首', '推荐了', '查看了动态', '视频通话', '本条为微信消息')
 from context_builder import (
     fetch_merged_timeline, render_merged_timeline, with_family_dynamics, build_health_summary,
-    build_ability_block, WISH_CMD_PATTERN, _build_recall_query,
+    build_ability_block, _build_recall_query,
     BAND_VIBRATE_CMD_PATTERN, collect_user_reference_images,
 )
-from music import search_songs, get_audio_url
 from schedule import process_schedule_commands
-from mcp_client import mcp_manager
 from luckin import (
     LuckinOrderError,
     handle_luckin_commands,
     luckin_payment_attachments,
     query_luckin_order_detail,
 )
-from link_preview import build_link_preview_attachments, strip_urls_for_message
+from link_preview import strip_urls_for_message
 from web_search import (
     WEB_EXTRACT_CMD_PATTERN,
     WEB_SEARCH_CMD_PATTERN,
     WebCommandStreamFilter,
     clean_web_command_text,
 )
-from lounge_visit_commands import (
-    LoungeVisitCommandStreamFilter,
-    handle_lounge_visit_commands,
-    is_chat_visit_friend_allowed,
+from lounge_visit_commands import LoungeVisitCommandStreamFilter
+
+from .commands import (
+    hug_pillow_sys_msg as _hug_pillow_sys_msg,
+    process_home_commands as _process_home_commands,
+    process_lounge_visit_commands,
+    process_pillow_commands,
+    process_private_wechat_commands as _process_private_wechat_commands,
+    process_wish_commands as _process_wish_commands,
+    publish_music_cards,
+    publish_pet_command,
+    publish_toy_command,
+    publish_video_call,
+    search_music_commands,
+    strip_pet_commands,
+    strip_toy_commands,
+    strip_video_call_command,
 )
-
-
-def _process_voice_attachments_in_history(history: list, keep_idx: int = -1):
-    """处理历史消息中的语音/视频附件：
-    - 所有语音/视频消息的转写文本注入 content
-    - keep_idx 位置的消息保留媒体 URL（-1 表示最新一条用户消息）
-    - 其他消息移除所有附件
-    """
-    if keep_idx < 0:
-        for i in range(len(history) - 1, -1, -1):
-            if history[i].get("role") == "user":
-                keep_idx = i
-                break
-    for i, msg in enumerate(history):
-        atts = msg.get("attachments", [])
-        if not atts:
-            if i != keep_idx:
-                msg["attachments"] = []
-            continue
-        is_kept = (i == keep_idx)
-        media_transcripts = []
-        non_media_atts = []
-        for att in atts:
-            if isinstance(att, dict) and att.get("type") == "voice":
-                transcript = att.get("transcript", "")
-                if transcript:
-                    media_transcripts.append(f"[语音消息] {transcript}")
-                if is_kept:
-                    non_media_atts.append(att)  # Preserve voice type for WebM/MP4 audio containers.
-            elif isinstance(att, dict) and att.get("type") == "video_clip":
-                transcript = att.get("transcript", "")
-                if transcript:
-                    media_transcripts.append(f"[视频通话] {transcript}")
-                if is_kept:
-                    non_media_atts.append(att.get("url", ""))
-            else:
-                non_media_atts.append(att)
-        if media_transcripts:
-            vt = "\n".join(media_transcripts)
-            orig = msg["content"].strip() if msg["content"] else ""
-            msg["content"] = vt + (f"\n{orig}" if orig else "")
-        msg["attachments"] = non_media_atts
 
 
 async def _insert_private_ability_block(
@@ -282,18 +250,6 @@ async def _finalize_private_reactions(
 router = APIRouter()
 
 POI_SEARCH_PATTERN = re.compile(r'\[POI_SEARCH:([^\]]+)\]')
-TOY_CMD_PATTERN = re.compile(r'\[TOY:(\d|STOP)\]')
-PET_CMD_PATTERN = re.compile(r'\[PET:([a-z_\-]+)\]', re.IGNORECASE)
-HOME_CMD_PATTERN = re.compile(r'\[HOME:([^\]]+)\]', re.IGNORECASE)
-_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
-_MD_IMAGE_PATTERN = re.compile(r'!\[[^\]]*\]\(([^)]+)\)')
-_MD_LINK_PATTERN = re.compile(r'(?<!!)\[[^\]]+\]\(([^)]+)\)')
-_BARE_HTTP_IMAGE_PATTERN = re.compile(r'(?<!["\'(])https?://[^\s<>"\']+\.(?:png|jpe?g|gif|webp)(?:\?[^\s<>"\']*)?', re.I)
-_BARE_LOCAL_IMAGE_PATTERN = re.compile(r'(?<![\w/])(?:[A-Za-z]:[\\/][^\s<>"\']+\.(?:png|jpe?g|gif|webp))', re.I)
-
-TOY_PRESET_NAMES = {1:'微风轻拂',2:'春水初生',3:'暗流涌动',4:'如梦似幻',5:'情潮渐涨',6:'烈焰焚身',7:'极乐之巅',8:'魂飞魄散',9:'失控'}
-
-HOME_ASSISTANT_SERVER_NAME = "Home Assistant"
 
 
 def _extract_mi_band_commands(text: str) -> tuple[str, list[str]]:
@@ -498,13 +454,6 @@ def _is_ai_error_text(text: str) -> bool:
 
 
 
-def _decode_message_attachments(raw: Any) -> list:
-    try:
-        return json.loads(raw or "[]") if raw else []
-    except Exception:
-        return []
-
-
 def _message_dict_from_row(row) -> dict:
     data = dict(row)
     data["attachments"] = _decode_message_attachments(data.get("attachments"))
@@ -519,283 +468,6 @@ def _done_streaming_response() -> StreamingResponse:
     return StreamingResponse(generate(), media_type="text/event-stream")
 
 
-def _parse_home_args(parts: list[str]) -> dict[str, str]:
-    args: dict[str, str] = {}
-    for part in parts:
-        if "=" not in part:
-            continue
-        key, value = part.split("=", 1)
-        key = key.strip().lower()
-        value = value.strip()
-        if key:
-            args[key] = value
-    return args
-
-
-def _decode_mcp_text(contents: Any) -> dict[str, Any]:
-    if not isinstance(contents, list):
-        return {"ok": False, "message": f"Unexpected MCP response: {contents!r}"}
-    for item in contents:
-        if not isinstance(item, dict) or item.get("type") != "text":
-            continue
-        text = item.get("text", "")
-        try:
-            data = json.loads(text)
-            if isinstance(data, dict):
-                return data
-        except Exception:
-            return {"ok": True, "message": text}
-    return {"ok": False, "message": "MCP response did not contain text JSON."}
-
-
-async def _call_home_tool(tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-    if not mcp_manager.is_connected(HOME_ASSISTANT_SERVER_NAME):
-        await mcp_manager.connect(HOME_ASSISTANT_SERVER_NAME)
-    contents = await mcp_manager.call_tool(HOME_ASSISTANT_SERVER_NAME, tool_name, arguments)
-    return _decode_mcp_text(contents)
-
-
-def _state_brief(entity: dict[str, Any]) -> str:
-    state = entity.get("state", "unknown")
-    attrs = entity.get("attributes") or {}
-    bits = [f"状态 {state}"]
-    temp = attrs.get("temperature")
-    current_temp = attrs.get("current_temperature")
-    unit = attrs.get("unit_of_measurement") or attrs.get("temperature_unit") or ""
-    if current_temp is not None:
-        bits.append(f"当前 {current_temp}{unit}")
-    if temp is not None:
-        bits.append(f"目标 {temp}{unit}")
-    return "，".join(bits)
-
-
-def _home_summary(action: str, alias: str, data: dict[str, Any]) -> str:
-    if not data.get("ok"):
-        return f"（智能家居：{alias} 操作失败：{data.get('message', '未知错误')}）"
-
-    group_aliases = data.get("group_aliases") if isinstance(data.get("group_aliases"), list) else None
-    entity = data.get("entity") if isinstance(data.get("entity"), dict) else None
-    if action in {"state", "status", "read", "查看", "查询"} and group_aliases:
-        return f"（智能家居：已读取 {alias}，共 {len(group_aliases)} 项。）"
-    if action in {"state", "status", "read", "查看", "查询"} and entity:
-        return f"（智能家居：{alias} 当前{_state_brief(entity)}。）"
-    if action in {"on", "turn_on", "open", "打开", "开启"}:
-        return f"（智能家居：已打开 {alias}。）"
-    if action in {"off", "turn_off", "close", "关闭", "关掉"}:
-        return f"（智能家居：已关闭 {alias}。）"
-    if action in {"climate", "temperature", "temp", "set", "空调", "温度"}:
-        if entity:
-            return f"（智能家居：已调整 {alias}，现在{_state_brief(entity)}。）"
-        return f"（智能家居：已调整 {alias}。）"
-    return f"（智能家居：已处理 {alias}。）"
-
-
-async def _process_home_commands(text: str) -> str:
-    matches = HOME_CMD_PATTERN.findall(text)
-    if not matches:
-        return text
-
-    cleaned = HOME_CMD_PATTERN.sub("", text).strip()
-    summaries: list[str] = []
-
-    for raw in matches:
-        parts = [part.strip() for part in raw.split("|") if part.strip()]
-        if len(parts) < 2:
-            summaries.append("（智能家居：指令格式不完整，需要像 [HOME:on|客厅灯] 这样写。）")
-            continue
-
-        action = parts[0].lower()
-        alias = parts[1]
-        args = _parse_home_args(parts[2:])
-
-        try:
-            if action in {"state", "status", "read", "查看", "查询"}:
-                data = await _call_home_tool("get_alias_state", {"alias": alias})
-            elif action in {"on", "turn_on", "open", "打开", "开启"}:
-                data = await _call_home_tool("turn_on_alias", {"alias": alias})
-            elif action in {"off", "turn_off", "close", "关闭", "关掉"}:
-                data = await _call_home_tool("turn_off_alias", {"alias": alias})
-            elif action in {"climate", "temperature", "temp", "set", "空调", "温度"}:
-                data = await _call_home_tool(
-                    "set_climate_alias",
-                    {
-                        "alias": alias,
-                        "hvac_mode": args.get("mode", args.get("hvac_mode", "")),
-                        "temperature": args.get("temperature", args.get("temp", "")),
-                        "fan_mode": args.get("fan_mode", args.get("fan", "")),
-                        "swing_mode": args.get("swing_mode", args.get("swing", "")),
-                    },
-                )
-            else:
-                data = {
-                    "ok": False,
-                    "message": f"不支持的智能家居动作：{parts[0]}",
-                }
-        except Exception as exc:
-            data = {"ok": False, "message": str(exc)}
-
-        summaries.append(_home_summary(action, alias, data))
-
-    if summaries:
-        cleaned = (cleaned + "\n\n" if cleaned else "") + "\n".join(summaries)
-    return cleaned.strip()
-
-
-async def _process_wish_commands(text: str, *, author: str, source_type: str, source_ref: str = "") -> str:
-    matches = WISH_CMD_PATTERN.findall(text)
-    if not matches:
-        return text
-    cleaned = WISH_CMD_PATTERN.sub("", text).strip()
-    try:
-        from wish_pool import create_wish
-    except Exception as exc:
-        print(f"[WISH_CMD] load failed: {exc}")
-        return cleaned
-    for raw_content in matches:
-        content = raw_content.strip()
-        if not content:
-            continue
-        try:
-            await create_wish(
-                author=author,
-                content=content,
-                visibility="shared",
-                origin="chat_command",
-                source_type=source_type,
-                source_ref=source_ref,
-            )
-            print(f"[WISH_CMD] {author} wished: {content[:80]}")
-        except Exception as exc:
-            print(f"[WISH_CMD] create failed: {exc}")
-    return cleaned
-
-
-def _is_pet_available() -> bool:
-    return bool(SETTINGS.get("pet_enabled", False) and manager.has_active_pet())
-
-def _dedupe_attachments(items: list) -> list:
-    seen = set()
-    out = []
-    for item in items:
-        key = json.dumps(item, ensure_ascii=False, sort_keys=True) if isinstance(item, dict) else str(item)
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(item)
-    return out
-
-
-async def _with_link_previews(content: str, attachments: list | None, *, resolve_xhs: bool = False) -> list:
-    att_list = _dedupe_attachments(list(attachments or []))
-    if resolve_xhs:
-        try:
-            import xhs_lite
-            xhs_cards = await xhs_lite.build_xhs_share_attachments(content, att_list, shared_by="user")
-            if xhs_cards:
-                att_list = _dedupe_attachments(att_list + xhs_cards)
-        except Exception as exc:
-            print(f"[xhs_lite] private share resolve failed: {exc}")
-    previews = await build_link_preview_attachments(content, att_list)
-    return _dedupe_attachments(att_list + previews)
-
-def _clean_image_ref(ref: str) -> str:
-    ref = (ref or "").strip().strip("<>").strip()
-    if (ref.startswith('"') and ref.endswith('"')) or (ref.startswith("'") and ref.endswith("'")):
-        ref = ref[1:-1].strip()
-    if " " in ref and not ref.lower().startswith(("http://", "https://", "file://")):
-        first, rest = ref.split(" ", 1)
-        if rest.lstrip().startswith(('"', "'")):
-            ref = first
-    return ref
-
-def _path_url_for_local_image(ref: str) -> str | None:
-    raw = _clean_image_ref(ref).replace("\\", "/")
-    lower = raw.lower()
-    if lower.startswith(("http://", "https://")):
-        path = urlparse(raw).path
-        return raw if Path(path).suffix.lower() in _IMAGE_EXTS else None
-    if raw.startswith("/uploads/") or raw.startswith("/cr-uploads/") or raw.startswith("/public/"):
-        return raw
-    if lower.startswith("file://"):
-        parsed = urlparse(raw)
-        local = unquote(parsed.path)
-        if re.match(r"^/[A-Za-z]:/", local):
-            local = local[1:]
-        src = Path(local)
-    else:
-        src = Path(raw)
-    if not src.exists() or src.suffix.lower() not in _IMAGE_EXTS:
-        return None
-    try:
-        resolved = src.resolve()
-    except Exception:
-        resolved = src
-    try:
-        rel = resolved.relative_to(ALBUM_IMAGES_DIR.resolve())
-        return "/uploads/album/" + rel.as_posix()
-    except Exception:
-        pass
-    try:
-        rel = resolved.relative_to(UPLOADS_DIR.resolve())
-        return "/uploads/" + rel.as_posix()
-    except Exception:
-        pass
-    try:
-        rel = resolved.relative_to(CODEX_UPLOADS_DIR.resolve())
-        return "/cr-uploads/" + rel.as_posix()
-    except Exception:
-        pass
-    try:
-        rel = resolved.relative_to(PUBLIC_DIR.resolve())
-        return "/public/" + rel.as_posix()
-    except Exception:
-        pass
-    dest_name = f"inline_{int(time.time()*1000)}_{src.name}"
-    dest = UPLOADS_DIR / dest_name
-    counter = 1
-    while dest.exists():
-        dest = UPLOADS_DIR / f"inline_{int(time.time()*1000)}_{counter}_{src.name}"
-        counter += 1
-    shutil.copy2(resolved, dest)
-    return f"/uploads/{dest.name}"
-
-def _extract_reply_image_attachments(text: str) -> tuple[str, list]:
-    """Turn image refs in AI text into message attachments so mobile clients render them."""
-    attachments = []
-    ref_cache = {}
-
-    def collect(ref: str):
-        key = _clean_image_ref(ref).replace("\\", "/")
-        if key in ref_cache:
-            url = ref_cache[key]
-        else:
-            url = _path_url_for_local_image(ref)
-            ref_cache[key] = url
-        if url:
-            attachments.append(url)
-
-    def strip_md_image(match):
-        collect(match.group(1))
-        return ""
-
-    def strip_md_link(match):
-        ref = match.group(1)
-        before = len(attachments)
-        collect(ref)
-        return "" if len(attachments) > before else match.group(0)
-
-    cleaned = _MD_IMAGE_PATTERN.sub(strip_md_image, text or "")
-    cleaned = _MD_LINK_PATTERN.sub(strip_md_link, cleaned)
-    for match in _BARE_HTTP_IMAGE_PATTERN.finditer(cleaned):
-        collect(match.group(0))
-    for match in _BARE_LOCAL_IMAGE_PATTERN.finditer(cleaned):
-        collect(match.group(0))
-    cleaned = _BARE_HTTP_IMAGE_PATTERN.sub("", cleaned)
-    cleaned = _BARE_LOCAL_IMAGE_PATTERN.sub("", cleaned)
-    cleaned = re.sub(r'\n{3,}', '\n\n', cleaned).strip()
-    return cleaned, _dedupe_attachments(attachments)
-
-
 def _extract_song_gen_prompt(text: str) -> tuple[str, str | None]:
     match = SONG_CMD_PATTERN.search(text or "")
     cleaned = SONG_CMD_PATTERN.sub("", text or "").strip()
@@ -804,270 +476,6 @@ def _extract_song_gen_prompt(text: str) -> tuple[str, str | None]:
     prompt = match.group(1).strip()
     return cleaned, prompt or None
 
-async def _toy_sys_msg(conv_id: str, commands: list):
-    """为玩具指令插入系统消息"""
-    wb = load_worldbook()
-    ai_name = wb.get("ai_name", "AI")
-    for cmd in commands:
-        if cmd == 'STOP':
-            text = f"❤️ {ai_name} 停止了玩具"
-        else:
-            n = int(cmd)
-            name = TOY_PRESET_NAMES.get(n, f'档位{n}')
-            text = f"❤️ {ai_name} · 心动{n} · {name}"
-        now = time.time()
-        msg_id = f"msg_{int(now*1000)}_toy"
-        async with get_db() as db:
-            await db.execute(
-                "INSERT INTO messages (id, conv_id, role, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
-                (msg_id, conv_id, "system", text, now, "[]"),
-            )
-            await db.commit()
-        msg = {"id": msg_id, "conv_id": conv_id, "role": "system",
-               "content": text, "created_at": now, "attachments": []}
-        await manager.broadcast({"type": "msg_created", "data": msg})
-
-async def _video_call_incoming_sys_msg(conv_id: str):
-    """AI 发起视频通话时插入系统消息"""
-    wb = load_worldbook()
-    ai_name = wb.get("ai_name", "AI")
-    text = f"📹 {ai_name}打来了视频电话"
-    now = time.time()
-    msg_id = f"msg_{int(now*1000)}_vc_in"
-    async with get_db() as db:
-        await db.execute(
-            "INSERT INTO messages (id, conv_id, role, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
-            (msg_id, conv_id, "system", text, now, "[]"),
-        )
-        await db.commit()
-    msg = {"id": msg_id, "conv_id": conv_id, "role": "system",
-           "content": text, "created_at": now, "attachments": []}
-    await manager.broadcast({"type": "msg_created", "data": msg})
-
-async def _video_call_outgoing_sys_msg(conv_id: str):
-    """用户主动发起视频通话时插入系统消息"""
-    text = "📹 你拨打了视频电话"
-    now = time.time()
-    msg_id = f"msg_{int(now*1000)}_vc_out"
-    async with get_db() as db:
-        await db.execute(
-            "INSERT INTO messages (id, conv_id, role, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
-            (msg_id, conv_id, "system", text, now, "[]"),
-        )
-        await db.commit()
-    msg = {"id": msg_id, "conv_id": conv_id, "role": "system",
-           "content": text, "created_at": now, "attachments": []}
-    await manager.broadcast({"type": "msg_created", "data": msg})
-
-async def _video_call_sys_msg(conv_id: str, duration: int):
-    """为视频通话插入系统消息，显示通话时长"""
-    wb = load_worldbook()
-    ai_name = wb.get("ai_name", "AI")
-    mins = duration // 60
-    secs = duration % 60
-    dur_str = f"{mins:02d}:{secs:02d}"
-    text = f"📹【{ai_name}视频通话 {dur_str}】"
-    now = time.time()
-    msg_id = f"msg_{int(now*1000)}_vc"
-    async with get_db() as db:
-        await db.execute(
-            "INSERT INTO messages (id, conv_id, role, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
-            (msg_id, conv_id, "system", text, now, "[]"),
-        )
-        await db.commit()
-    msg = {"id": msg_id, "conv_id": conv_id, "role": "system",
-           "content": text, "created_at": now, "attachments": []}
-    await manager.broadcast({"type": "msg_created", "data": msg})
-
-async def _music_sys_msg(conv_id: str, music_cards: list):
-    """为点歌操作插入系统消息，使后续上下文能看到点歌信息"""
-    wb = load_worldbook()
-    ai_name = wb.get("ai_name", "AI")
-    parts = [f"《{s['name']}》- {s['artist']}" for s in music_cards]
-    text = f"🎵 {ai_name}点了一首{' / '.join(parts)}"
-    now = time.time()
-    msg_id = f"msg_{int(now*1000)}_music"
-    async with get_db() as db:
-        await db.execute(
-            "INSERT INTO messages (id, conv_id, role, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
-            (msg_id, conv_id, "system", text, now, "[]"),
-        )
-        await db.commit()
-    for song in music_cards:
-        try:
-            await record_music_request(
-                song,
-                requester_identity="aion",
-                requester_name=ai_name,
-                source_type="private",
-                source_id=conv_id,
-                source_message_id=msg_id,
-            )
-        except Exception as exc:
-            print(f"[music_station] 私聊点歌记录失败: {exc}")
-    msg = {"id": msg_id, "conv_id": conv_id, "role": "system",
-           "content": text, "created_at": now, "attachments": []}
-    await manager.broadcast({"type": "msg_created", "data": msg})
-
-async def _wechat_sys_msg(conv_id: str, text: str, after_msg_id: str = None):
-    """插入微信跨通道系统消息，保留给后续上下文。"""
-    now = time.time()
-    msg_id = f"msg_{time.time_ns()}_wechat"
-    order_atts = [{"type": "system_notice_order", "after_msg_id": after_msg_id}] if after_msg_id else []
-    att_json = json.dumps(order_atts, ensure_ascii=False) if order_atts else "[]"
-    async with get_db() as db:
-        await db.execute(
-            "INSERT INTO messages (id, conv_id, role, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
-            (msg_id, conv_id, "system", text, now, att_json),
-        )
-        await db.commit()
-    msg = {"id": msg_id, "conv_id": conv_id, "role": "system",
-           "content": text, "created_at": now, "attachments": order_atts}
-    await manager.broadcast({"type": "msg_created", "data": msg})
-
-
-async def _hug_pillow_sys_msg(conv_id: str, text: str, after_msg_id: str = None):
-    """Insert a hug-pillow action notice that remains visible to later models."""
-    now = time.time()
-    msg_id = f"msg_{time.time_ns()}_hug"
-    order_atts = [{"type": "system_model_context"}]
-    if after_msg_id:
-        order_atts.append({"type": "system_notice_order", "after_msg_id": after_msg_id})
-    att_json = json.dumps(order_atts, ensure_ascii=False)
-    async with get_db() as db:
-        await db.execute(
-            "INSERT INTO messages (id, conv_id, role, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
-            (msg_id, conv_id, "system", text, now, att_json),
-        )
-        await db.commit()
-    msg = {
-        "id": msg_id,
-        "conv_id": conv_id,
-        "role": "system",
-        "content": text,
-        "created_at": now,
-        "attachments": order_atts,
-    }
-    await manager.broadcast({"type": "msg_created", "data": msg})
-
-
-async def _process_private_wechat_commands(full_text: str, conv_id: str, ai_msg_id: str) -> str:
-    async def _save_system(system_text: str):
-        await _wechat_sys_msg(conv_id, system_text, after_msg_id=ai_msg_id)
-
-    cleaned, _ = await process_wechat_outbound_commands(
-        full_text,
-        source_type="aion_private",
-        source_id=conv_id,
-        sender="aion",
-        source_msg_id=ai_msg_id,
-        save_system_message=_save_system,
-        send_wechat_message=dispatch_wechat_message,
-        record_route=record_wechat_route,
-    )
-    return cleaned
-
-
-async def _start_private_lounge_visit(
-    actor_id: str,
-    friend_id: str,
-    topic: str,
-    *,
-    conv_id: str,
-    ai_msg_id: str,
-) -> str:
-    """Validate an explicit command, then publish its background homecoming report."""
-    from lounge_visit import LoungeVisitCoordinator
-    from lounge_visit_reporting import publish_outbound_report
-    from lounge_visit_status import (
-        create_private_status,
-        downgrade_status,
-        remove_status,
-    )
-    from routes.lounge_friends import (
-        compose_lounge_message,
-        configured_actors,
-        friend_store,
-        lounge_repository_provider,
-    )
-
-    try:
-        friend = friend_store.get_owned(actor_id, friend_id)
-    except KeyError:
-        return ""
-    if not is_chat_visit_friend_allowed(friend) or not topic:
-        return ""
-
-    def actor_name(known_actor_id: str) -> str:
-        return next(
-            (
-                actor["display_name"]
-                for actor in configured_actors()
-                if actor["id"] == known_actor_id
-            ),
-            "",
-        )
-
-    status_handle = None
-    try:
-        async with get_db() as db:
-            status_handle, status_message = await create_private_status(
-                db,
-                conv_id,
-                actor_name(actor_id),
-                friend.display_name,
-                ai_msg_id,
-            )
-        await manager.broadcast({"type": "msg_created", "data": status_message})
-    except Exception:
-        status_handle = None
-
-    async def run() -> None:
-        report_message = None
-        try:
-            async with lounge_repository_provider() as repository:
-                result = await LoungeVisitCoordinator(
-                    friend_store,
-                    repository,
-                    mcp_manager,
-                    actor_name_resolver=actor_name,
-                ).run_visit(actor_id, friend_id, "chat", topic, compose_lounge_message)
-                report_message = await publish_outbound_report(
-                    actor_id,
-                    friend.display_name,
-                    result,
-                    repository,
-                    status_id=status_handle.status_id if status_handle else "",
-                )
-        except Exception:
-            report_message = None
-        if status_handle is None:
-            return
-        try:
-            async with get_db() as db:
-                if report_message:
-                    removed = await remove_status(db, status_handle)
-                    if removed:
-                        await manager.broadcast(
-                            {
-                                "type": "msg_deleted",
-                                "data": {
-                                    "id": status_handle.message_id,
-                                    "conv_id": status_handle.scope_id,
-                                },
-                            }
-                        )
-                else:
-                    updated = await downgrade_status(db, status_handle)
-                    if updated:
-                        await manager.broadcast(
-                            {"type": "msg_updated", "data": updated}
-                        )
-        except Exception:
-            pass
-
-    spawn_generation_task(run())
-    return friend.id
 
 # ── Pydantic 模型 ─────────────────────────────────
 
@@ -1446,21 +854,7 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
             ):
                 return
 
-            music_matches = MUSIC_CMD_PATTERN.findall(full_text)
-            music_cards = []
-            if music_matches:
-                for keyword in music_matches:
-                    keyword = keyword.strip()
-                    try:
-                        results = await asyncio.to_thread(search_songs, keyword, limit=5)
-                        if results:
-                            song = results[0]
-                            song["audio_url"] = await asyncio.to_thread(get_audio_url, song["id"])
-                            song["candidates"] = results[1:4]
-                            music_cards.append(song)
-                    except Exception:
-                        pass
-                full_text = MUSIC_CMD_PATTERN.sub("", full_text).strip()
+            full_text, music_matches, music_cards = await search_music_commands(full_text)
 
             full_text = await process_pat_commands(
                 full_text, source_type="private", source_id=conv_id,
@@ -1485,29 +879,16 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
                 source_id=conv_id,
                 source_msg_id=ai_msg_id,
             )
-            full_text = await process_hug_pillow_commands(
-                full_text,
-                source_type="private",
-                source_id=conv_id,
-                source_msg_id=ai_msg_id,
-                sender="aion",
-                save_system_message=lambda text: _hug_pillow_sys_msg(
-                    conv_id, text, after_msg_id=ai_msg_id
-                ),
+            full_text = await process_pillow_commands(
+                full_text, conv_id=conv_id, ai_msg_id=ai_msg_id
             )
 
             from svakom_ai import process_commands as process_svakom_commands
             full_text = await process_svakom_commands(full_text, ai_msg_id, conv_id=conv_id)
             from ankni_ai import process_commands as process_ankni_commands
             full_text = await process_ankni_commands(full_text, ai_msg_id, conv_id=conv_id)
-            toy_matches = TOY_CMD_PATTERN.findall(full_text) if allow_legacy_toy() else []
-            full_text = TOY_CMD_PATTERN.sub("", full_text)
-            if toy_matches and allow_legacy_toy():
-                full_text = TOY_CMD_PATTERN.sub("", full_text).strip()
-
-            pet_matches = PET_CMD_PATTERN.findall(full_text)
-            if pet_matches:
-                full_text = PET_CMD_PATTERN.sub("", full_text).strip()
+            full_text, toy_matches = strip_toy_commands(full_text)
+            full_text, pet_matches = strip_pet_commands(full_text)
 
             cam_triggered = CAM_CHECK_CMD in full_text
             if cam_triggered:
@@ -1532,9 +913,7 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
             if poi_matches:
                 full_text = POI_SEARCH_PATTERN.sub("", full_text).strip()
 
-            video_call_triggered = VIDEO_CALL_CMD in full_text
-            if video_call_triggered:
-                full_text = full_text.replace(VIDEO_CALL_CMD, "").strip()
+            full_text, video_call_triggered = strip_video_call_command(full_text)
 
             selfie_match = SELFIE_CMD_PATTERN.search(full_text)
             draw_match = DRAW_CMD_PATTERN.search(full_text)
@@ -1556,13 +935,12 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
             full_text = await _process_home_commands(full_text)
             full_text, luckin_results = await handle_luckin_commands(full_text)
             full_text = await _process_private_wechat_commands(full_text, conv_id, ai_msg_id)
-            full_text, _lounge_visits = await handle_lounge_visit_commands(
+            full_text = await process_lounge_visit_commands(
                 full_text,
                 actor_id="aion",
                 user_text=body.content,
-                start_visit=lambda actor_id, friend_id, topic: _start_private_lounge_visit(
-                    actor_id, friend_id, topic, conv_id=conv_id, ai_msg_id=ai_msg_id
-                ),
+                conv_id=conv_id,
+                ai_msg_id=ai_msg_id,
             )
 
             moment_matches = MOMENT_CMD_PATTERN.findall(full_text)
@@ -1685,13 +1063,9 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
             await export_conversation(conv_id)
 
             if toy_matches and allow_legacy_toy():
-                toy_data = {'type': 'toy_command', 'commands': toy_matches, 'msg_id': ai_msg_id, 'epoch': toy_selection_state()['epoch']}
-                await _q.put(toy_data)
-                await manager.broadcast({"type": "toy_command", "data": toy_data})
-                await _toy_sys_msg(conv_id, toy_matches)
+                await publish_toy_command(_q, conv_id, ai_msg_id, toy_matches)
 
-            if pet_matches and _is_pet_available():
-                await manager.broadcast({"type": "pet_command", "data": {"action": pet_matches[-1].lower()}})
+            await publish_pet_command(pet_matches)
 
             if cam_triggered:
                 cam_data = build_monitor_alert_data('监控查看', type='cam_check', conv_id=conv_id, model_key=model_key, msg_id=ai_msg_id)
@@ -1725,16 +1099,10 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
                 spawn_generation_task(chat_context.perform_activity_check(conv_id, model_key, activity_n), background=True)
 
             if video_call_triggered:
-                vc_data = {'type': 'video_call_incoming', 'conv_id': conv_id, 'msg_id': ai_msg_id}
-                await _q.put(vc_data)
-                await _video_call_incoming_sys_msg(conv_id)
-                spawn_generation_task(_delayed_video_call(vc_data), background=True)
+                await publish_video_call(_q, conv_id, ai_msg_id)
 
             if music_cards:
-                music_data = {'type': 'music', 'msg_id': ai_msg_id, 'cards': music_cards}
-                await _q.put(music_data)
-                await manager.broadcast({"type": "music", "data": music_data})
-                await _music_sys_msg(conv_id, music_cards)
+                await publish_music_cards(_q, conv_id, ai_msg_id, music_cards)
 
             if image_gen_prompt:
                 spawn_generation_task(_do_image_gen(conv_id, ai_msg_id, image_gen_prompt, image_gen_is_selfie, user_references=user_ref_images), background=True)
@@ -1802,7 +1170,8 @@ async def send_message(conv_id: str, body: MsgCreate):
         body.content = user_msg["content"]
         duplicate_msg = None
     else:
-        user_atts = await _with_link_previews(body.content, body.attachments, resolve_xhs=True)
+        request_atts = attachment_routes.parse_request_attachments(body.attachments)
+        user_atts = await _with_link_previews(body.content, request_atts, resolve_xhs=True)
         import xhs_lite
         saved_user_content = xhs_lite.strip_xhs_share_text(body.content, user_atts)
         if body.theater_session_id:
@@ -1813,7 +1182,7 @@ async def send_message(conv_id: str, body: MsgCreate):
             target_id=conv_id,
             sender="user",
             content=body.content,
-            attachments=body.attachments + ([{'type': 'rps_dedupe', 'round_id': body.rps_round_id}] if body.rps_round_id else []),
+            attachments=request_atts + ([{'type': 'rps_dedupe', 'round_id': body.rps_round_id}] if body.rps_round_id else []),
         )
         duplicate_msg = None
         async with get_db() as db:
@@ -2206,21 +1575,7 @@ async def send_message(conv_id: str, body: MsgCreate):
                 return
 
             # 检测 [MUSIC:xxx] 指令 → 搜索歌曲并推送卡片数据
-            music_matches = MUSIC_CMD_PATTERN.findall(full_text)
-            music_cards = []
-            if music_matches:
-                for keyword in music_matches:
-                    keyword = keyword.strip()
-                    try:
-                        results = await asyncio.to_thread(search_songs, keyword, limit=5)
-                        if results:
-                            song = results[0]
-                            song["audio_url"] = await asyncio.to_thread(get_audio_url, song["id"])
-                            song["candidates"] = results[1:4]
-                            music_cards.append(song)
-                    except Exception:
-                        pass
-                full_text = MUSIC_CMD_PATTERN.sub("", full_text).strip()
+            full_text, music_matches, music_cards = await search_music_commands(full_text)
 
             full_text = await process_pat_commands(
                 full_text, source_type="private", source_id=conv_id,
@@ -2245,15 +1600,8 @@ async def send_message(conv_id: str, body: MsgCreate):
                 source_id=conv_id,
                 source_msg_id=ai_msg_id,
             )
-            full_text = await process_hug_pillow_commands(
-                full_text,
-                source_type="private",
-                source_id=conv_id,
-                source_msg_id=ai_msg_id,
-                sender="aion",
-                save_system_message=lambda text: _hug_pillow_sys_msg(
-                    conv_id, text, after_msg_id=ai_msg_id
-                ),
+            full_text = await process_pillow_commands(
+                full_text, conv_id=conv_id, ai_msg_id=ai_msg_id
             )
 
             # 检测 [TOY:x] 指令
@@ -2261,15 +1609,8 @@ async def send_message(conv_id: str, body: MsgCreate):
             full_text = await process_svakom_commands(full_text, ai_msg_id, conv_id=conv_id)
             from ankni_ai import process_commands as process_ankni_commands
             full_text = await process_ankni_commands(full_text, ai_msg_id, conv_id=conv_id)
-            toy_matches = TOY_CMD_PATTERN.findall(full_text) if allow_legacy_toy() else []
-            full_text = TOY_CMD_PATTERN.sub("", full_text)
-            if toy_matches and allow_legacy_toy():
-                full_text = TOY_CMD_PATTERN.sub("", full_text).strip()
-
-            # 检测 [PET:xxx] 桌宠指令
-            pet_matches = PET_CMD_PATTERN.findall(full_text)
-            if pet_matches:
-                full_text = PET_CMD_PATTERN.sub("", full_text).strip()
+            full_text, toy_matches = strip_toy_commands(full_text)
+            full_text, pet_matches = strip_pet_commands(full_text)
 
             # 检测 [CAM_CHECK] 指令
             cam_triggered = CAM_CHECK_CMD in full_text
@@ -2298,9 +1639,7 @@ async def send_message(conv_id: str, body: MsgCreate):
                 full_text = POI_SEARCH_PATTERN.sub("", full_text).strip()
 
             # 检测 [视频电话] 指令
-            video_call_triggered = VIDEO_CALL_CMD in full_text
-            if video_call_triggered:
-                full_text = full_text.replace(VIDEO_CALL_CMD, "").strip()
+            full_text, video_call_triggered = strip_video_call_command(full_text)
 
             # 检测 [SELFIE:xxx] / [DRAW:xxx] 生图指令
             selfie_match = SELFIE_CMD_PATTERN.search(full_text)
@@ -2323,13 +1662,12 @@ async def send_message(conv_id: str, body: MsgCreate):
             full_text = await _process_home_commands(full_text)
             full_text, luckin_results = await handle_luckin_commands(full_text)
             full_text = await _process_private_wechat_commands(full_text, conv_id, ai_msg_id)
-            full_text, _lounge_visits = await handle_lounge_visit_commands(
+            full_text = await process_lounge_visit_commands(
                 full_text,
                 actor_id="aion",
                 user_text=body.content,
-                start_visit=lambda actor_id, friend_id, topic: _start_private_lounge_visit(
-                    actor_id, friend_id, topic, conv_id=conv_id, ai_msg_id=ai_msg_id
-                ),
+                conv_id=conv_id,
+                ai_msg_id=ai_msg_id,
             )
 
             # 检测 [MOMENT:...] 朋友圈指令
@@ -2497,14 +1835,10 @@ async def send_message(conv_id: str, body: MsgCreate):
 
             # 推送 [TOY:x] 指令到前端
             if toy_matches and allow_legacy_toy():
-                toy_data = {'type': 'toy_command', 'commands': toy_matches, 'msg_id': ai_msg_id, 'epoch': __import__('toy_profiles').state()['epoch']}
-                await _q.put(toy_data)
-                await manager.broadcast({"type": "toy_command", "data": toy_data})
-                await _toy_sys_msg(conv_id, toy_matches)
+                await publish_toy_command(_q, conv_id, ai_msg_id, toy_matches)
 
             # 推送 [PET:xxx] 桌宠指令到前端
-            if pet_matches and _is_pet_available():
-                await manager.broadcast({"type": "pet_command", "data": {"action": pet_matches[-1].lower()}})
+            await publish_pet_command(pet_matches)
 
             # [CAM_CHECK] 服务端直接触发，前端只显示 UI 指示器
             if cam_triggered:
@@ -2542,17 +1876,11 @@ async def send_message(conv_id: str, body: MsgCreate):
 
             # [视频电话] 延迟 10 秒后定向推送到最后发消息的客户端
             if video_call_triggered:
-                vc_data = {'type': 'video_call_incoming', 'conv_id': conv_id, 'msg_id': ai_msg_id}
-                await _q.put(vc_data)
-                await _video_call_incoming_sys_msg(conv_id)
-                spawn_generation_task(_delayed_video_call(vc_data), background=True)
+                await publish_video_call(_q, conv_id, ai_msg_id)
 
             # 推送音乐卡片
             if music_cards:
-                music_data = {'type': 'music', 'msg_id': ai_msg_id, 'cards': music_cards}
-                await _q.put(music_data)
-                await manager.broadcast({"type": "music", "data": music_data})
-                await _music_sys_msg(conv_id, music_cards)
+                await publish_music_cards(_q, conv_id, ai_msg_id, music_cards)
 
             if image_gen_prompt:
                 spawn_generation_task(_do_image_gen(conv_id, ai_msg_id, image_gen_prompt, image_gen_is_selfie, user_references=user_ref_images), background=True)
@@ -2671,35 +1999,6 @@ async def _do_song_gen(conv_id: str, trigger_msg_id: str, prompt: str):
         print(f"[song_gen] Async song generation error: {e}")
         await manager.broadcast({"type": "song_gen_failed", "data": {"conv_id": conv_id, "trigger_msg_id": trigger_msg_id}})
 
-
-# ── [视频电话] 延迟 3 秒后定向推送到最后发消息的客户端 ─────
-async def _delayed_video_call(vc_data: dict, delay: float = 3.0):
-    """等待用户阅读完回复后，定向推送视频来电到最后发消息的客户端"""
-    await asyncio.sleep(delay)
-    # 优先定向推送，如果没有记录到最后发送者则广播到所有客户端
-    if manager._last_sender_client_id:
-        await manager.send_to_last_sender({"type": "video_call_ring", "data": vc_data})
-    else:
-        await manager.broadcast({"type": "video_call_ring", "data": vc_data})
-
-# ── 视频通话结束系统消息 ─────
-class VideoCallSysMsg(BaseModel):
-    conv_id: str
-    duration: int  # 通话时长（秒）
-
-@router.post("/api/video-call-sys-msg")
-async def video_call_sys_msg(body: VideoCallSysMsg):
-    await _video_call_sys_msg(body.conv_id, body.duration)
-    return {"ok": True}
-
-class VideoCallInitSysMsg(BaseModel):
-    conv_id: str
-    direction: str = "outgoing"  # outgoing = 用户拨出
-
-@router.post("/api/video-call-init-sys-msg")
-async def video_call_init_sys_msg(body: VideoCallInitSysMsg):
-    await _video_call_outgoing_sys_msg(body.conv_id)
-    return {"ok": True}
 
 # ── 重新生成 AI 回复 ──────────────────────────────
 @router.post("/api/conversations/{conv_id}/regenerate")
@@ -2955,21 +2254,7 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
                 return
 
             # 检测 [MUSIC:xxx] 指令 → 搜索歌曲并推送卡片数据
-            music_matches = MUSIC_CMD_PATTERN.findall(full_text)
-            music_cards = []
-            if music_matches:
-                for keyword in music_matches:
-                    keyword = keyword.strip()
-                    try:
-                        results = await asyncio.to_thread(search_songs, keyword, limit=5)
-                        if results:
-                            song = results[0]
-                            song["audio_url"] = await asyncio.to_thread(get_audio_url, song["id"])
-                            song["candidates"] = results[1:4]
-                            music_cards.append(song)
-                    except Exception:
-                        pass
-                full_text = MUSIC_CMD_PATTERN.sub("", full_text).strip()
+            full_text, music_matches, music_cards = await search_music_commands(full_text)
 
             full_text = await process_pat_commands(
                 full_text, source_type="private", source_id=conv_id,
@@ -2994,15 +2279,8 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
                 source_id=conv_id,
                 source_msg_id=ai_msg_id,
             )
-            full_text = await process_hug_pillow_commands(
-                full_text,
-                source_type="private",
-                source_id=conv_id,
-                source_msg_id=ai_msg_id,
-                sender="aion",
-                save_system_message=lambda text: _hug_pillow_sys_msg(
-                    conv_id, text, after_msg_id=ai_msg_id
-                ),
+            full_text = await process_pillow_commands(
+                full_text, conv_id=conv_id, ai_msg_id=ai_msg_id
             )
 
             # 检测 [TOY:x] 指令
@@ -3010,15 +2288,8 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
             full_text = await process_svakom_commands(full_text, ai_msg_id, conv_id=conv_id)
             from ankni_ai import process_commands as process_ankni_commands
             full_text = await process_ankni_commands(full_text, ai_msg_id, conv_id=conv_id)
-            toy_matches = TOY_CMD_PATTERN.findall(full_text) if allow_legacy_toy() else []
-            full_text = TOY_CMD_PATTERN.sub("", full_text)
-            if toy_matches and allow_legacy_toy():
-                full_text = TOY_CMD_PATTERN.sub("", full_text).strip()
-
-            # 检测 [PET:xxx] 桌宠指令
-            pet_matches = PET_CMD_PATTERN.findall(full_text)
-            if pet_matches:
-                full_text = PET_CMD_PATTERN.sub("", full_text).strip()
+            full_text, toy_matches = strip_toy_commands(full_text)
+            full_text, pet_matches = strip_pet_commands(full_text)
 
             # 检测 [CAM_CHECK] 指令
             cam_triggered = CAM_CHECK_CMD in full_text
@@ -3047,9 +2318,7 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
                 full_text = POI_SEARCH_PATTERN.sub("", full_text).strip()
 
             # 检测 [视频电话] 指令
-            video_call_triggered = VIDEO_CALL_CMD in full_text
-            if video_call_triggered:
-                full_text = full_text.replace(VIDEO_CALL_CMD, "").strip()
+            full_text, video_call_triggered = strip_video_call_command(full_text)
 
             # 检测 [SELFIE:xxx] / [DRAW:xxx] 生图指令
             selfie_match = SELFIE_CMD_PATTERN.search(full_text)
@@ -3072,13 +2341,12 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
             full_text = await _process_home_commands(full_text)
             full_text, luckin_results = await handle_luckin_commands(full_text)
             full_text = await _process_private_wechat_commands(full_text, conv_id, ai_msg_id)
-            full_text, _lounge_visits = await handle_lounge_visit_commands(
+            full_text = await process_lounge_visit_commands(
                 full_text,
                 actor_id="aion",
                 user_text=lounge_request_text,
-                start_visit=lambda actor_id, friend_id, topic: _start_private_lounge_visit(
-                    actor_id, friend_id, topic, conv_id=conv_id, ai_msg_id=ai_msg_id
-                ),
+                conv_id=conv_id,
+                ai_msg_id=ai_msg_id,
             )
 
             # 检测 [MOMENT:...] 朋友圈指令
@@ -3198,14 +2466,10 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
 
             # 推送 [TOY:x] 指令到前端
             if toy_matches and allow_legacy_toy():
-                toy_data = {'type': 'toy_command', 'commands': toy_matches, 'msg_id': ai_msg_id, 'epoch': __import__('toy_profiles').state()['epoch']}
-                await _q.put(toy_data)
-                await manager.broadcast({"type": "toy_command", "data": toy_data})
-                await _toy_sys_msg(conv_id, toy_matches)
+                await publish_toy_command(_q, conv_id, ai_msg_id, toy_matches)
 
             # 推送 [PET:xxx] 桌宠指令到前端
-            if pet_matches and _is_pet_available():
-                await manager.broadcast({"type": "pet_command", "data": {"action": pet_matches[-1].lower()}})
+            await publish_pet_command(pet_matches)
 
             # [CAM_CHECK] 服务端直接触发，前端只显示 UI 指示器
             if cam_triggered:
@@ -3243,17 +2507,11 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
 
             # [视频电话] 延迟 10 秒后定向推送到最后发消息的客户端
             if video_call_triggered:
-                vc_data = {'type': 'video_call_incoming', 'conv_id': conv_id, 'msg_id': ai_msg_id}
-                await _q.put(vc_data)
-                await _video_call_incoming_sys_msg(conv_id)
-                spawn_generation_task(_delayed_video_call(vc_data), background=True)
+                await publish_video_call(_q, conv_id, ai_msg_id)
 
             # 推送音乐卡片
             if music_cards:
-                music_data = {'type': 'music', 'msg_id': ai_msg_id, 'cards': music_cards}
-                await _q.put(music_data)
-                await manager.broadcast({"type": "music", "data": music_data})
-                await _music_sys_msg(conv_id, music_cards)
+                await publish_music_cards(_q, conv_id, ai_msg_id, music_cards)
 
             if image_gen_prompt:
                 spawn_generation_task(_do_image_gen(conv_id, ai_msg_id, image_gen_prompt, image_gen_is_selfie, user_references=user_ref_images), background=True)

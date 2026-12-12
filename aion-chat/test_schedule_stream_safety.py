@@ -83,7 +83,7 @@ class ScheduleStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(data["prompt_messages"], prompt)
 
     async def test_monitor_selfie_is_dispatched_once_and_hidden_from_history_and_voice(self):
-        from routes import chatroom
+        from routes.chatroom import legacy as chatroom
         raw = '一起遛狗。\n[SELFIE: characters=anchor_legacy,朋友 | On a walk.]'
         with patch('capabilities.SETTINGS', {'image_gen_enabled': True}), \
                 patch.object(chatroom, '_chatroom_image_gen', new=AsyncMock()) as draw:

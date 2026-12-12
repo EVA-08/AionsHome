@@ -23,7 +23,7 @@ from album import AlbumStore
 from test_album import sample_image
 from test_chat_image_delivery import setup_drawing_history
 from database import get_db
-from routes import chatroom as chatroom_routes
+from routes.chatroom import legacy as chatroom_routes
 
 
 @pytest.fixture(autouse=True)

@@ -190,7 +190,7 @@ class PatTests(unittest.TestCase):
 
         async def exercise():
             with patch.object(autonomy.manager, 'get_connor_last_active', return_value='companion'), \
-                    patch.object(chatroom, '_save_msg', new_callable=AsyncMock) as save:
+                    patch.object(chatroom.legacy, '_save_msg', new_callable=AsyncMock) as save:
                 await autonomy._save_private_message('connor', text)
                 self.assertEqual(save.call_args.args[2], '早安。')
                 message = self.broadcast.call_args.args[0]['data']
@@ -240,7 +240,7 @@ class PatTests(unittest.TestCase):
         import sqlite3
 
         async def exercise():
-            with patch.object(autonomy, 'get_db', pat.get_db), \
+            with patch.object(autonomy.actions, 'get_db', pat.get_db), \
                     patch.object(autonomy, '_latest_conversation', new=AsyncMock(return_value=('private', 'test'))), \
                     patch('routes.files.export_conversation', new_callable=AsyncMock):
                 return await autonomy._save_aion_private_message(

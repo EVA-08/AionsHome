@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from routes import chatroom as chatroom_routes
+from routes.chatroom import legacy as chatroom_routes
 
 
 def _definition_module(fn):

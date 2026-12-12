@@ -9,7 +9,7 @@ import aiosqlite
 
 sys.path.insert(0, os.path.dirname(__file__))
 
-from routes import chatroom
+from routes.chatroom import legacy as chatroom
 
 
 class ChatroomActiveMemorySearchTest(unittest.TestCase):

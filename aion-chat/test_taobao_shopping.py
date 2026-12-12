@@ -138,7 +138,7 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
     async def test_autonomy_summary_does_not_claim_search_when_actor_declines(self):
         import autonomy
         outcome = {"keyword": "", "items": [], "message": "这次没有搜索或新增收藏。"}
-        with patch("autonomy._select_action", new=AsyncMock(return_value={"action": "taobao_roam", "reason": "想逛逛"})), \
+        with patch("autonomy.planner._select_action", new=AsyncMock(return_value={"action": "taobao_roam", "reason": "想逛逛"})), \
              patch("autonomy._actor_label", return_value="测试角色"), \
              patch("taobao_shopping.autonomous_roam", new=AsyncMock(return_value=outcome)), \
              patch("autonomy.append_idle_event", new=AsyncMock(return_value={"id": "event"})) as append:
