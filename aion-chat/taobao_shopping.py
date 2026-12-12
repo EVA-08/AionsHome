@@ -13,12 +13,10 @@ import uuid
 
 import aiosqlite
 import httpx
-from mcp import ClientSession, StdioServerParameters
-from mcp.client.stdio import stdio_client
-from mcp.client.streamable_http import streamablehttp_client
 
 import config
 from config import DB_PATH
+from mcp_client import require_mcp
 
 DEFAULT_SETTINGS = {
     "enabled": False,
@@ -261,6 +259,11 @@ def _error_message(exc):
 
 @asynccontextmanager
 async def mcp_session(settings):
+    require_mcp()
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+    from mcp.client.streamable_http import streamablehttp_client
+
     if settings["transport"] == "native_bridge":
         params = StdioServerParameters(command=sys.executable, args=[str(Path(__file__).with_name("taobao_native_mcp.py"))])
         transport = stdio_client(params)

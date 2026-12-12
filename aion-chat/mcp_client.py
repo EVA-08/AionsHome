@@ -5,6 +5,7 @@ MCP 连接管理器：管理多个 MCP Server 的连接生命周期
 
 import asyncio
 import copy
+import importlib
 import json, logging, os
 from contextlib import AsyncExitStack
 from typing import Any
@@ -13,13 +14,8 @@ import anyio
 import httpcore
 import httpx
 
-from mcp import ClientSession, McpError
-from mcp.client.streamable_http import streamablehttp_client
-from mcp.client.stdio import stdio_client, StdioServerParameters
-from mcp.client.sse import sse_client
-from mcp.shared.session import CONNECTION_CLOSED
-
 import config
+import dependency_groups
 from mcp_headers import is_secret_header, sanitize_server_id
 
 logger = logging.getLogger("mcp_client")
@@ -31,6 +27,61 @@ class MCPToolProtocolError(RuntimeError):
 
 class MCPToolTransportError(RuntimeError):
     """The SDK call failed before a classifiable tool payload was returned."""
+
+
+class MCPUnavailableError(RuntimeError):
+    """The ``mcp`` dependency group is not installed."""
+
+
+# SDK symbols are resolved at the call site, never at import time: the core app
+# must import this module on a core-only installation. Tests keep patching the
+# module attributes, so an explicit module global wins over the lazy import.
+_MCP_SDK_SYMBOLS: dict[str, tuple[str, str]] = {
+    "ClientSession": ("mcp", "ClientSession"),
+    "McpError": ("mcp", "McpError"),
+    "streamablehttp_client": ("mcp.client.streamable_http", "streamablehttp_client"),
+    "stdio_client": ("mcp.client.stdio", "stdio_client"),
+    "StdioServerParameters": ("mcp.client.stdio", "StdioServerParameters"),
+    "sse_client": ("mcp.client.sse", "sse_client"),
+    "CONNECTION_CLOSED": ("mcp.shared.session", "CONNECTION_CLOSED"),
+}
+
+
+def _mcp_group() -> dependency_groups.DependencyGroup:
+    return dependency_groups.GROUPS_BY_ID["mcp"]
+
+
+def mcp_unavailable_reason() -> str:
+    """The shared Chinese dependency-group reason for a missing ``mcp``."""
+    group = _mcp_group()
+    missing = dependency_groups.missing_modules(group) or group.modules
+    return dependency_groups.group_reason(group, missing)
+
+
+def require_mcp() -> None:
+    """Raise :class:`MCPUnavailableError` when the ``mcp`` package is absent."""
+    if dependency_groups.missing_modules(_mcp_group()):
+        raise MCPUnavailableError(mcp_unavailable_reason())
+
+
+def _sdk(name: str) -> Any:
+    """Return one SDK symbol, importing its module on first use."""
+    override = globals().get(name)
+    if override is not None:
+        return override
+    module_name, attribute = _MCP_SDK_SYMBOLS[name]
+    try:
+        module = importlib.import_module(module_name)
+    except ImportError:
+        raise MCPUnavailableError(mcp_unavailable_reason()) from None
+    return getattr(module, attribute)
+
+
+def __getattr__(name: str) -> Any:
+    # Compatibility for the documented test seam (patching a module symbol).
+    if name in _MCP_SDK_SYMBOLS:
+        return _sdk(name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 _ANYIO_STREAM_ERRORS = (
@@ -60,10 +111,10 @@ def _is_known_tool_transport_failure(error: Exception) -> bool:
         return True
     if isinstance(error, _ANYIO_STREAM_ERRORS + _HTTPCORE_TRANSPORT_ERRORS):
         return True
-    if isinstance(error, McpError):
+    if isinstance(error, _sdk("McpError")):
         code = error.error.code
         message = error.error.message
-        return code == CONNECTION_CLOSED and message == "Connection closed"
+        return code == _sdk("CONNECTION_CLOSED") and message == "Connection closed"
     if isinstance(error, ExceptionGroup):
         return bool(error.exceptions) and all(
             isinstance(child, Exception)
@@ -189,6 +240,7 @@ class MCPManager:
     # ── 连接 ────────────────────────────────
     async def connect(self, server_name: str) -> list[dict]:
         """连接指定 server，返回工具列表"""
+        require_mcp()
         if server_name in self._connections:
             return self._connections[server_name]["tools"]
 
@@ -217,6 +269,7 @@ class MCPManager:
         url: str,
         headers: dict[str, str],
     ) -> list[dict]:
+        require_mcp()
         if connection_id in self._connections:
             return self._connections[connection_id]["tools"]
         return await self._connect_http(connection_id, {
@@ -230,6 +283,8 @@ class MCPManager:
     async def _connect_http(self, name: str, cfg: dict) -> list[dict]:
         url = cfg["url"]
         headers = cfg.get("headers", {})
+        streamablehttp_client = _sdk("streamablehttp_client")
+        ClientSession = _sdk("ClientSession")
 
         async with AsyncExitStack() as initialization:
             transport_cm = streamablehttp_client(url=url, headers=headers)
@@ -255,6 +310,8 @@ class MCPManager:
     async def _connect_sse(self, name: str, cfg: dict) -> list[dict]:
         url = cfg["url"]
         headers = cfg.get("headers", {})
+        sse_client = _sdk("sse_client")
+        ClientSession = _sdk("ClientSession")
 
         # SSE 传输（旧版 MCP 协议，部分远程服务仍在使用）
         transport_cm = sse_client(
@@ -285,6 +342,9 @@ class MCPManager:
     async def _connect_stdio(self, name: str, cfg: dict) -> list[dict]:
         cmd = cfg.get("command", "")
         args = cfg.get("args", [])
+        StdioServerParameters = _sdk("StdioServerParameters")
+        stdio_client = _sdk("stdio_client")
+        ClientSession = _sdk("ClientSession")
 
         # The stdio child (for example the Home Assistant bridge) imports the
         # same config facade. Forward the parent environment so it resolves the
