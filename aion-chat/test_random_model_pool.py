@@ -11,6 +11,7 @@ import database
 from routes.chat import legacy as chat_routes
 from routes.chatroom import legacy as chatroom_routes
 from services import connor as connor_service
+from services import chatroom_messages as chatroom_message_service
 
 
 class RandomModelPoolCoreTests(unittest.TestCase):
@@ -308,11 +309,11 @@ class RandomModelPoolRouteTests(unittest.IsolatedAsyncioTestCase):
                 yield db
 
             with (
-                patch.object(chatroom_routes, "get_db", fake_db),
-                patch.object(chatroom_routes, "broadcast_synced", new=AsyncMock()),
-                patch.object(chatroom_routes, "connor_1v1_on_message"),
-                patch.object(chatroom_routes, "_with_link_previews", new=AsyncMock(side_effect=lambda _t, a, **_kw: a)),
-                patch.object(chatroom_routes, "with_band_vibration_attachment", new=AsyncMock(side_effect=lambda _id, a: a)),
+                patch.object(chatroom_message_service, "get_db", fake_db),
+                patch.object(chatroom_message_service, "broadcast_synced", new=AsyncMock()),
+                patch.object(chatroom_message_service, "connor_1v1_on_message"),
+                patch.object(chatroom_message_service, "_with_link_previews", new=AsyncMock(side_effect=lambda _t, a, **_kw: a)),
+                patch.object(chatroom_message_service, "with_band_vibration_attachment", new=AsyncMock(side_effect=lambda _id, a: a)),
             ):
                 saved = await chatroom_routes._save_msg(
                     "r1", "aion", "你好", msg_id="m_cr_1", auto_tts=False, model_key="Pool-A1"

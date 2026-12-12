@@ -160,6 +160,7 @@ class CoreadingTests(unittest.IsolatedAsyncioTestCase):
         import autonomy
         import context_builder
         from routes import chatroom
+        from services import chatroom_messages as chatroom_message_service
         db_factory = fixtures.studio.get_db
         async with db_factory() as db:
             await db.executescript("""
@@ -173,9 +174,10 @@ class CoreadingTests(unittest.IsolatedAsyncioTestCase):
             """)
         with patch.object(autonomy, 'get_db', db_factory), patch.object(autonomy.actions, 'get_db', db_factory), \
              patch.object(chatroom.legacy, 'get_db', db_factory), \
+             patch.object(chatroom_message_service, 'get_db', db_factory), \
              patch.object(context_builder, 'get_db', db_factory), patch('routes.files.export_conversation', AsyncMock()), \
-             patch.object(chatroom.legacy, 'with_band_vibration_attachment', AsyncMock(return_value=[])), \
-             patch.object(chatroom.legacy, 'connor_1v1_on_message'), patch.object(chatroom.legacy, 'broadcast_synced', AsyncMock()), \
+             patch.object(chatroom_message_service, 'with_band_vibration_attachment', AsyncMock(return_value=[])), \
+             patch.object(chatroom_message_service, 'connor_1v1_on_message'), patch.object(chatroom_message_service, 'broadcast_synced', AsyncMock()), \
              patch.object(autonomy.manager, 'broadcast', AsyncMock()), \
              patch.object(autonomy.manager, 'get_aion_last_active', side_effect=['private', 'chatroom:group1']), \
              patch.object(autonomy.manager, 'get_connor_last_active', side_effect=['group1', 'solo']):

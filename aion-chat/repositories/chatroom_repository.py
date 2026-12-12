@@ -1,4 +1,4 @@
-"""SQL access for chatroom rooms.
+"""SQL access for chatroom rooms and messages.
 
 Every function takes an open database handle and returns plain rows/lists.
 No FastAPI, HTTP client, subprocess or provider call belongs here.
@@ -55,3 +55,179 @@ async def delete_room(db, room_id: str) -> None:
     await db.execute("DELETE FROM chatroom_rooms WHERE id=?", (room_id,))
     # 清理锚点（记忆跨房间共享，不随房间删除）
     await db.execute("DELETE FROM chatroom_digest_anchors WHERE room_id=?", (room_id,))
+
+
+# ── Messages ─────────────────────────────────────────────────────────────────
+
+async def list_messages(db, room_id: str, *, limit: int, before: float | None = None):
+    _rows(db)
+    if before:
+        cursor = await db.execute(
+            "SELECT * FROM chatroom_messages WHERE room_id=? AND created_at<? "
+            "ORDER BY created_at DESC LIMIT ?",
+            (room_id, before, limit),
+        )
+    else:
+        cursor = await db.execute(
+            "SELECT * FROM chatroom_messages WHERE room_id=? "
+            "ORDER BY created_at DESC LIMIT ?",
+            (room_id, limit),
+        )
+    return list(reversed(await cursor.fetchall()))
+
+
+async def search_messages(db, room_id: str, *, pattern: str, limit: int):
+    _rows(db)
+    cursor = await db.execute(
+        "SELECT * FROM chatroom_messages "
+        "WHERE room_id=? AND COALESCE(content,'') LIKE ? ESCAPE '\\' "
+        "ORDER BY created_at DESC LIMIT ?",
+        (room_id, pattern, limit),
+    )
+    return await cursor.fetchall()
+
+
+async def get_message(db, msg_id: str):
+    _rows(db)
+    cursor = await db.execute("SELECT * FROM chatroom_messages WHERE id=?", (msg_id,))
+    return await cursor.fetchone()
+
+
+async def get_message_identity(db, msg_id: str):
+    """Return only the fields needed to authorise a reaction/read change."""
+    _rows(db)
+    cursor = await db.execute(
+        "SELECT id, room_id, sender FROM chatroom_messages WHERE id=?", (msg_id,)
+    )
+    return await cursor.fetchone()
+
+
+async def get_message_with_room_type(db, msg_id: str):
+    _rows(db)
+    cursor = await db.execute(
+        "SELECT m.*, r.type AS room_type FROM chatroom_messages m "
+        "JOIN chatroom_rooms r ON r.id = m.room_id WHERE m.id=?",
+        (msg_id,),
+    )
+    return await cursor.fetchone()
+
+
+async def get_message_in_room(db, room_id: str, msg_id: str):
+    _rows(db)
+    cursor = await db.execute(
+        "SELECT * FROM chatroom_messages WHERE room_id=? AND id=?",
+        (room_id, msg_id),
+    )
+    return await cursor.fetchone()
+
+
+async def messages_before(db, room_id: str, *, target_ts: float, msg_id: str, limit: int):
+    _rows(db)
+    cursor = await db.execute(
+        "SELECT * FROM chatroom_messages "
+        "WHERE room_id=? AND (created_at<? OR id=?) "
+        "ORDER BY created_at DESC LIMIT ?",
+        (room_id, target_ts, msg_id, limit),
+    )
+    return list(await cursor.fetchall())
+
+
+async def messages_after(db, room_id: str, *, target_ts: float, limit: int):
+    _rows(db)
+    cursor = await db.execute(
+        "SELECT * FROM chatroom_messages WHERE room_id=? AND created_at>? "
+        "ORDER BY created_at ASC LIMIT ?",
+        (room_id, target_ts, limit),
+    )
+    return list(await cursor.fetchall())
+
+
+async def recent_messages(db, room_id: str, limit: int):
+    _rows(db)
+    cursor = await db.execute(
+        "SELECT * FROM chatroom_messages WHERE room_id=? "
+        "ORDER BY created_at DESC LIMIT ?",
+        (room_id, limit),
+    )
+    return list(reversed(await cursor.fetchall()))
+
+
+async def message_columns(db) -> set[str]:
+    cursor = await db.execute("PRAGMA table_info(chatroom_messages)")
+    return {row[1] for row in await cursor.fetchall()}
+
+
+async def insert_message(
+    db,
+    *,
+    msg_id: str,
+    room_id: str,
+    sender: str,
+    content: str,
+    attachments_json: str,
+    reasoning_content: str,
+    model_key: str,
+    now: float,
+    include_model_key: bool,
+) -> None:
+    if include_model_key:
+        await db.execute(
+            "INSERT INTO chatroom_messages "
+            "(id, room_id, sender, content, attachments, reasoning_content, model_key, created_at) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            (
+                msg_id,
+                room_id,
+                sender,
+                content,
+                attachments_json,
+                reasoning_content,
+                model_key or "",
+                now,
+            ),
+        )
+    else:
+        await db.execute(
+            "INSERT INTO chatroom_messages "
+            "(id, room_id, sender, content, attachments, reasoning_content, created_at) "
+            "VALUES (?,?,?,?,?,?,?)",
+            (msg_id, room_id, sender, content, attachments_json, reasoning_content, now),
+        )
+
+
+async def touch_room(db, room_id: str, now: float) -> None:
+    await db.execute("UPDATE chatroom_rooms SET updated_at=? WHERE id=?", (now, room_id))
+
+
+async def get_room_type(db, room_id: str):
+    _rows(db)
+    cursor = await db.execute("SELECT type FROM chatroom_rooms WHERE id=?", (room_id,))
+    return await cursor.fetchone()
+
+
+async def delete_message(db, msg_id: str) -> None:
+    await db.execute("DELETE FROM chatroom_messages WHERE id=?", (msg_id,))
+
+
+async def update_message_content(db, msg_id: str, content: str) -> None:
+    await db.execute("UPDATE chatroom_messages SET content=? WHERE id=?", (content, msg_id))
+
+
+async def set_message_feedback(
+    db,
+    msg_id: str,
+    *,
+    rating: str,
+    reason: str,
+    created_at: float,
+    updated_at: float,
+) -> None:
+    await db.execute(
+        "UPDATE chatroom_messages SET ai_feedback_rating=?, ai_feedback_reason=?, "
+        "ai_feedback_created_at=?, ai_feedback_updated_at=? WHERE id=?",
+        (rating, reason, created_at, updated_at, msg_id),
+    )
+
+
+async def delete_dedupe_key(db, dedupe_key: str) -> None:
+    await db.execute("DELETE FROM message_ingress_dedupe WHERE dedupe_key=?", (dedupe_key,))

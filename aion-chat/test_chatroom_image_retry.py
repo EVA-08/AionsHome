@@ -119,6 +119,7 @@ class ChatroomImageRetryTests(unittest.IsolatedAsyncioTestCase):
         import chatroom_image_retry as retry
         import image_gen
         from routes.chatroom import legacy as chatroom
+        from services import chatroom_messages as chatroom_message_service
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             db = lambda: aiosqlite.connect(root / 'chat.db')
@@ -152,7 +153,7 @@ class ChatroomImageRetryTests(unittest.IsolatedAsyncioTestCase):
             with patch('chat_image_delivery.get_db', db), patch.object(chatroom.manager, 'broadcast', new_callable=AsyncMock) as live, \
                     patch.object(chatroom, 'get_db', db), patch.object(chatroom, 'broadcast_synced', broadcast), \
                     patch('image_anchors.resolve_chat_references', new=AsyncMock(return_value=('exact scene',refs))) as resolve, \
-                    patch.object(chatroom, 'with_band_vibration_attachment', side_effect=lambda _,a:a), \
+                    patch.object(chatroom_message_service, 'with_band_vibration_attachment', side_effect=lambda _,a:a), \
                     patch.object(chatroom, 'connor_1v1_on_message'), patch.object(image_gen, 'generate_image', generate), \
                     patch.object(capabilities, 'SETTINGS', {'image_gen_enabled': True}), \
                     patch.object(retry, "SETTINGS", {'image_gen_provider': 'flowai'}), \
