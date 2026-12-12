@@ -11,7 +11,10 @@ class MiBandBackgroundCommandTest(unittest.IsolatedAsyncioTestCase):
     def test_background_tts_never_receives_raw_ai_chunks(self):
         root = Path(__file__).resolve().parent
         schedule_source = (root / "schedule.py").read_text(encoding="utf-8")
-        camera_source = (root / "camera" / "legacy.py").read_text(encoding="utf-8")
+        camera_source = "\n".join(
+            (root / "camera" / name).read_text(encoding="utf-8")
+            for name in ("wake.py", "wake_core.py")
+        )
 
         self.assertNotIn("alarm_tts.feed(chunk)", schedule_source)
         self.assertNotIn("monitor_tts.feed(chunk)", schedule_source)
@@ -23,7 +26,10 @@ class MiBandBackgroundCommandTest(unittest.IsolatedAsyncioTestCase):
     def test_all_independent_passive_prompts_include_band_note_ability(self):
         root = Path(__file__).resolve().parent
         schedule_source = (root / "schedule.py").read_text(encoding="utf-8")
-        camera_source = (root / "camera" / "legacy.py").read_text(encoding="utf-8")
+        camera_source = "\n".join(
+            (root / "camera" / name).read_text(encoding="utf-8")
+            for name in ("wake.py", "wake_core.py")
+        )
 
         self.assertGreaterEqual(
             schedule_source.count("build_band_note_ability_text(user_name, passive=True)"),

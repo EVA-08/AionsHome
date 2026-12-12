@@ -39,8 +39,8 @@ class PhoneCameraTriggerTests(unittest.IsolatedAsyncioTestCase):
             return True
 
         with (
-            patch.object(camera.legacy, "phone_camera", self.coordinator),
-            patch.object(camera.legacy.manager, "send_to_client", side_effect=send),
+            patch.object(camera.wake, "phone_camera", self.coordinator),
+            patch.object(camera.wake.manager, "send_to_client", side_effect=send),
             patch("phone_screen.wait_for_phone_screen_after",
                   new_callable=AsyncMock, return_value=None),
             patch.object(camera.cam, "_combine_with_screen",
@@ -75,8 +75,8 @@ class PhoneCameraTriggerTests(unittest.IsolatedAsyncioTestCase):
             return True
 
         with (
-            patch.object(camera.legacy, "phone_camera", self.coordinator),
-            patch.object(camera.legacy.manager, "send_to_client", side_effect=send),
+            patch.object(camera.wake, "phone_camera", self.coordinator),
+            patch.object(camera.wake.manager, "send_to_client", side_effect=send),
         ):
             camera.cam.cfg["active_source"] = "phone"
             result = await camera.acquire_monitor_image(
@@ -97,7 +97,7 @@ class PhoneCameraTriggerTests(unittest.IsolatedAsyncioTestCase):
         camera.cam.cfg["active_source"] = "local"
 
         with patch.object(
-            camera.legacy.manager,
+            camera.wake.manager,
             "send_to_client",
             new_callable=AsyncMock,
         ) as send:
@@ -127,7 +127,7 @@ class PhoneCameraSyncTriggerTests(unittest.TestCase):
                 )
                 return True
 
-            with patch.object(camera.legacy, "phone_camera", coordinator):
+            with patch.object(camera.wake, "phone_camera", coordinator):
                 with (
                     patch("phone_screen.wait_for_phone_screen_after_sync",
                           return_value=None),
@@ -168,7 +168,7 @@ class PhoneCameraSyncTriggerTests(unittest.TestCase):
                 return np.vstack([frame, device])
 
             with (
-                patch.object(camera.legacy, "phone_camera", coordinator),
+                patch.object(camera.wake, "phone_camera", coordinator),
                 patch("phone_screen.wait_for_phone_screen_after_sync",
                       return_value=None),
                 patch.object(camera.cam, "_combine_with_screen",
@@ -203,11 +203,11 @@ class PhoneCameraSyncTriggerTests(unittest.TestCase):
 
         async def exercise():
             with (
-                patch("camera.legacy.async_get_last_aion_timeline_user_msg_time",
+                patch("camera.wake.async_get_last_aion_timeline_user_msg_time",
                       new_callable=AsyncMock, return_value=123.0),
-                patch("camera.legacy.read_logs_since", return_value=[]),
-                patch("camera.legacy.append_monitor_log"),
-                patch.object(camera.legacy.manager, "broadcast", new_callable=AsyncMock),
+                patch("camera.wake.read_logs_since", return_value=[]),
+                patch("camera.wake.append_monitor_log"),
+                patch.object(camera.wake.manager, "broadcast", new_callable=AsyncMock),
                 patch.object(
                     monitor,
                     "_wake_core_targets",

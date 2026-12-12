@@ -7,6 +7,7 @@ from contextlib import ExitStack, asynccontextmanager
 from unittest.mock import MagicMock
 import aiosqlite
 import routes.chatroom.legacy as chatroom_routes
+import services.chatroom_connor as chatroom_connor_service
 
 from routes.chatroom import (
     _chatroom_reply_failure_text,
@@ -155,7 +156,8 @@ class ChatroomStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
 
             with (
                 patch.object(chatroom_routes, "get_db", get_db),
-                patch.object(chatroom_routes, "_get_or_create_connor_private_room", new=AsyncMock(return_value="private")),
+                patch.object(chatroom_connor_service, "get_db", get_db),
+                patch.object(chatroom_connor_service, "_get_or_create_connor_private_room", new=AsyncMock(return_value="private")),
                 patch.object(chatroom_routes, "broadcast_synced", new=AsyncMock()),
                 patch.object(chatroom_routes, "connor_1v1_on_message"),
                 patch.object(chatroom_routes, "_with_link_previews", new=AsyncMock(side_effect=lambda text, atts, **_kwargs: atts)),

@@ -350,7 +350,7 @@ class WebCardPromptOrderTests(unittest.IsolatedAsyncioTestCase):
                             stack.enter_context(patch('context_builder.fetch_merged_timeline', AsyncMock(return_value=[])))
                             stack.enter_context(patch('context_builder.render_merged_timeline', return_value=[]))
                             stack.enter_context(patch('app_supervision_ai.inject_app_supervision_context'))
-                            stack.enter_context(patch('camera.acquire_prompt_monitor_context', AsyncMock(return_value=SimpleNamespace(
+                            stack.enter_context(patch('camera.wake.acquire_prompt_monitor_context', AsyncMock(return_value=SimpleNamespace(
                                 image_result=SimpleNamespace(no_image_context=''), prompt_attachment='', snapshot_attachment='',
                             ))))
                             stack.enter_context(patch.object(chatroom, 'load_worldbook', return_value=world))

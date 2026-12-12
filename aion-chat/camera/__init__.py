@@ -1,6 +1,6 @@
 """摄像头监控包。
 
-包根仅做兼容 re-export；实现按职责分布在 types / capture / logs / legacy。
+包根仅做兼容 re-export；实现按职责分布在 types / capture / logs / monitor / sentinel / wake。
 测试与内部代码的 patch 点应指向真正定义名字的子模块，而非本包根。
 """
 
@@ -11,22 +11,23 @@ from .capture import (
     save_monitor_camera_snapshot,
     save_monitor_screenshot,
 )
-from .legacy import (
-    CameraMonitor,
-    _load_connor_model_resolver,
+from .monitor import CameraMonitor, cam
+from .sentinel import (
+    build_monitor_alert_data,
+    build_monitor_layout_guidance,
+    build_sentinel_dispatch_policy,
+    normalize_sentinel_wake_target,
+    parse_sentinel_dispatch,
+    resolve_sentinel_wake_targets,
+)
+from .wake import (
     _phone_result_to_monitor,
     acquire_monitor_image,
     acquire_monitor_image_sync,
     acquire_prompt_monitor_context,
-    build_monitor_alert_data,
-    build_monitor_layout_guidance,
-    build_sentinel_dispatch_policy,
-    cam,
-    normalize_sentinel_wake_target,
-    parse_sentinel_dispatch,
     perform_cam_check,
-    resolve_sentinel_wake_targets,
 )
+from .wake_core import _load_connor_model_resolver
 from .logs import (
     _strip_leading_cli_role_header,
     append_monitor_log,

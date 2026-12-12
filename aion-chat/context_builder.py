@@ -1171,7 +1171,7 @@ def render_merged_timeline(
         ]
         xhs_card_images: list[dict[str, str]] = []
         if xhs_cards:
-            from xhs_lite import format_xhs_card_context_text
+            from xhs.types import format_xhs_card_context_text
             xhs_blocks = [format_xhs_card_context_text(c) for c in xhs_cards]
             xhs_text = "\n".join(b for b in xhs_blocks if b)
             if xhs_text:
