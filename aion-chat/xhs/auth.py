@@ -52,9 +52,8 @@ async def check_login() -> dict:
     return result
 
 def _infer_target_user_id_from_logs(target_nickname: str = "") -> str:
-    # Late import keeps the log path patchable on the compatibility module
-    # until P4-T06/P4-T07 move logging out of xhs_lite.
-    from xhs_lite import LOG_PATH
+    # Late import keeps the log path patchable on its defining submodule.
+    from xhs.logs import LOG_PATH
 
     if not LOG_PATH.exists():
         return ""
