@@ -78,12 +78,23 @@ def _stop_finance() -> None:
     fund_scheduler.stop()
 
 
+# ── reading (#101) ───────────────────────────────────────────────────────────
+def _register_reading(app: Any) -> None:
+    from routes import book as book_routes
+
+    app.include_router(book_routes.router)
+
+
 GROUP_ASSEMBLIES: dict[str, GroupAssembly] = {
     "finance": GroupAssembly(
         group_id="finance",
         register=_register_finance,
         start=_start_finance,
         stop=_stop_finance,
+    ),
+    "reading": GroupAssembly(
+        group_id="reading",
+        register=_register_reading,
     ),
 }
 
