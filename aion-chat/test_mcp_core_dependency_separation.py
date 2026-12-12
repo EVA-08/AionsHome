@@ -91,12 +91,14 @@ class MCPClientWithoutThePackageTests(unittest.TestCase):
                     ),
                     timeout=5,
                 )
-            except BaseException as error:
-                return type(error).__name__, str(error), traceback_free(error)
+            except Exception as error:
+                message = str(error)
+                return (
+                    type(error).__name__,
+                    message,
+                    "Traceback (most recent call last)" not in message,
+                )
             return "no-error", "", True
-
-        def traceback_free(error):
-            return "Traceback (most recent call last)" not in str(error)
 
         error_type, message, no_traceback = asyncio.run(call())
         report.update({
