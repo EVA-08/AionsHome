@@ -55,8 +55,8 @@ def _send_patches(*, history=None, stream_text="好的", captured=None):
             new=AsyncMock(side_effect=lambda _t, _id, msg, _r: (msg, None)),
         ),
         patch("routes.chat.legacy.record_aion_private_active", new=AsyncMock()),
-        patch("routes.chat.legacy.resolve_model_key", return_value="unit-model"),
-        patch("routes.chat.legacy.pick_random_model_from_pool", return_value=None),
+        patch("services.chat_context.resolve_model_key", return_value="unit-model"),
+        patch("services.chat_context.pick_random_model_from_pool", return_value=None),
         patch("routes.chat.legacy.fetch_merged_timeline", new=AsyncMock(return_value=[])),
         patch(
             "routes.chat.legacy.render_merged_timeline",
