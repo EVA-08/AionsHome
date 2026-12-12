@@ -65,7 +65,7 @@ from active_window_state import record_aion_private_active
 from ai_providers import stream_ai, CLI_STATUS_PREFIX, with_current_device_context, model_chat_idle_timeout
 from chat_web_cards import chat_stream as kitchen_stream, finish_reply as finish_kitchen_reply
 from memory import recall_memories, instant_digest, fetch_source_details, build_surfacing_memories, get_embedding, _pack_embedding, format_recalled_memories_for_prompt
-from camera import cam, CAM_CHECK_CMD, build_monitor_alert_data
+from camera import cam
 from message_dedup import build_message_dedupe_key, reserve_message_ingress
 from routes.files import export_conversation
 from book import ReadingContextRef, load_reading_selection_context
@@ -113,7 +113,7 @@ MEMORY_CMD_PATTERN = re.compile(
     r'\[\s*M[\u200b\u200c\u200d\ufeff]*E[\u200b\u200c\u200d\ufeff]*M[\u200b\u200c\u200d\ufeff]*O[\u200b\u200c\u200d\ufeff]*R[\u200b\u200c\u200d\ufeff]*Y\s*[：:]\s*([^\]]+)\]',
     re.IGNORECASE,
 )
-ACTIVITY_CHECK_PATTERN = re.compile(r'\[查看动态:(\d+)\]')
+ACTIVITY_CHECK_PATTERN = chat_context.ACTIVITY_CHECK_PATTERN
 SELFIE_CMD_PATTERN = re.compile(r'\[SELFIE:\s*([^\]]+)\]')
 DRAW_CMD_PATTERN = re.compile(r'\[DRAW:\s*([^\]]+)\]')
 # ── 活跃生成任务（用于 abort 取消） ──
@@ -139,12 +139,7 @@ from luckin import (
     query_luckin_order_detail,
 )
 from link_preview import build_link_preview_attachments, strip_urls_for_message
-from web_search import (
-    WEB_EXTRACT_CMD_PATTERN,
-    WEB_SEARCH_CMD_PATTERN,
-    WebCommandStreamFilter,
-    clean_web_command_text,
-)
+from web_search import WebCommandStreamFilter
 from lounge_visit_commands import (
     LoungeVisitCommandStreamFilter,
     handle_lounge_visit_commands,
@@ -281,7 +276,7 @@ async def _finalize_private_reactions(
 
 router = APIRouter()
 
-POI_SEARCH_PATTERN = re.compile(r'\[POI_SEARCH:([^\]]+)\]')
+POI_SEARCH_PATTERN = chat_context.POI_SEARCH_PATTERN
 TOY_CMD_PATTERN = re.compile(r'\[TOY:(\d|STOP)\]')
 PET_CMD_PATTERN = re.compile(r'\[PET:([a-z_\-]+)\]', re.IGNORECASE)
 HOME_CMD_PATTERN = re.compile(r'\[HOME:([^\]]+)\]', re.IGNORECASE)
@@ -1509,28 +1504,7 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
             if pet_matches:
                 full_text = PET_CMD_PATTERN.sub("", full_text).strip()
 
-            cam_triggered = CAM_CHECK_CMD in full_text
-            if cam_triggered:
-                full_text = full_text.replace(CAM_CHECK_CMD, "").strip()
-
-            activity_match = ACTIVITY_CHECK_PATTERN.search(full_text)
-            activity_n = 0
-            if activity_match:
-                try:
-                    activity_n = int(activity_match.group(1))
-                except (ValueError, IndexError):
-                    activity_n = 6
-                activity_n = max(1, min(12, activity_n)) if activity_n > 0 else 6
-                full_text = ACTIVITY_CHECK_PATTERN.sub("", full_text).strip()
-
-            web_search_matches = WEB_SEARCH_CMD_PATTERN.findall(full_text)
-            web_extract_matches = WEB_EXTRACT_CMD_PATTERN.findall(full_text)
-            if web_search_matches or web_extract_matches:
-                full_text = clean_web_command_text(full_text)
-
-            poi_matches = POI_SEARCH_PATTERN.findall(full_text)
-            if poi_matches:
-                full_text = POI_SEARCH_PATTERN.sub("", full_text).strip()
+            full_text, _followups = chat_context.extract_followup_triggers(full_text)
 
             video_call_triggered = VIDEO_CALL_CMD in full_text
             if video_call_triggered:
@@ -1693,36 +1667,10 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
             if pet_matches and _is_pet_available():
                 await manager.broadcast({"type": "pet_command", "data": {"action": pet_matches[-1].lower()}})
 
-            if cam_triggered:
-                cam_data = build_monitor_alert_data('监控查看', type='cam_check', conv_id=conv_id, model_key=model_key, msg_id=ai_msg_id)
-                await _q.put(cam_data)
-                await manager.broadcast({"type": "cam_check", "data": cam_data})
-                spawn_generation_task(chat_context._delayed_cam_check(conv_id, model_key), background=True)
-
-            if poi_matches:
-                poi_data = {'type': 'poi_search', 'conv_id': conv_id, 'categories': poi_matches, 'msg_id': ai_msg_id}
-                await _q.put(poi_data)
-                await manager.broadcast({"type": "poi_search", "data": poi_data})
-                spawn_generation_task(chat_context.perform_poi_check(conv_id, model_key, poi_matches), background=True)
-
-            if web_search_matches or web_extract_matches:
-                web_data = {
-                    'type': 'web_search',
-                    'conv_id': conv_id,
-                    'searches': web_search_matches,
-                    'extracts': web_extract_matches,
-                    'msg_id': ai_msg_id,
-                }
-                await _q.put(web_data)
-                await manager.broadcast({"type": "web_search", "data": web_data})
-                await chat_context._web_search_sys_msg(conv_id, web_search_matches, web_extract_matches, after_msg_id=ai_msg_id)
-                spawn_generation_task(chat_context.perform_web_search_check(conv_id, model_key, web_search_matches, web_extract_matches), background=True)
-
-            if activity_n > 0:
-                activity_data = {'type': 'activity_check', 'conv_id': conv_id, 'n': activity_n, 'msg_id': ai_msg_id}
-                await _q.put(activity_data)
-                await manager.broadcast({"type": "activity_check", "data": activity_data})
-                spawn_generation_task(chat_context.perform_activity_check(conv_id, model_key, activity_n), background=True)
+            await chat_context.dispatch_followup_triggers(
+                _followups, conv_id=conv_id, model_key=model_key,
+                ai_msg_id=ai_msg_id, queue=_q,
+            )
 
             if video_call_triggered:
                 vc_data = {'type': 'video_call_incoming', 'conv_id': conv_id, 'msg_id': ai_msg_id}
@@ -2271,31 +2219,7 @@ async def send_message(conv_id: str, body: MsgCreate):
             if pet_matches:
                 full_text = PET_CMD_PATTERN.sub("", full_text).strip()
 
-            # 检测 [CAM_CHECK] 指令
-            cam_triggered = CAM_CHECK_CMD in full_text
-            if cam_triggered:
-                full_text = full_text.replace(CAM_CHECK_CMD, "").strip()
-
-            # 检测 [查看动态:n] 指令
-            activity_match = ACTIVITY_CHECK_PATTERN.search(full_text)
-            activity_n = 0
-            if activity_match:
-                try:
-                    activity_n = int(activity_match.group(1))
-                except (ValueError, IndexError):
-                    activity_n = 6
-                activity_n = max(1, min(12, activity_n)) if activity_n > 0 else 6
-                full_text = ACTIVITY_CHECK_PATTERN.sub("", full_text).strip()
-
-            web_search_matches = WEB_SEARCH_CMD_PATTERN.findall(full_text)
-            web_extract_matches = WEB_EXTRACT_CMD_PATTERN.findall(full_text)
-            if web_search_matches or web_extract_matches:
-                full_text = clean_web_command_text(full_text)
-
-            # 检测 [POI_SEARCH:xxx] 指令 → 标记，后续触发自动搜索+追加回复
-            poi_matches = POI_SEARCH_PATTERN.findall(full_text)
-            if poi_matches:
-                full_text = POI_SEARCH_PATTERN.sub("", full_text).strip()
+            full_text, _followups = chat_context.extract_followup_triggers(full_text)
 
             # 检测 [视频电话] 指令
             video_call_triggered = VIDEO_CALL_CMD in full_text
@@ -2506,39 +2430,10 @@ async def send_message(conv_id: str, body: MsgCreate):
             if pet_matches and _is_pet_available():
                 await manager.broadcast({"type": "pet_command", "data": {"action": pet_matches[-1].lower()}})
 
-            # [CAM_CHECK] 服务端直接触发，前端只显示 UI 指示器
-            if cam_triggered:
-                cam_data = build_monitor_alert_data('监控查看', type='cam_check', conv_id=conv_id, model_key=model_key, msg_id=ai_msg_id)
-                await _q.put(cam_data)
-                await manager.broadcast({"type": "cam_check", "data": cam_data})
-                spawn_generation_task(chat_context._delayed_cam_check(conv_id, model_key), background=True)
-
-            # [POI_SEARCH] 搜索周边 → 携带结果自动追加一轮 Core 回复
-            if poi_matches:
-                poi_data = {'type': 'poi_search', 'conv_id': conv_id, 'categories': poi_matches, 'msg_id': ai_msg_id}
-                await _q.put(poi_data)
-                await manager.broadcast({"type": "poi_search", "data": poi_data})
-                spawn_generation_task(chat_context.perform_poi_check(conv_id, model_key, poi_matches), background=True)
-
-            if web_search_matches or web_extract_matches:
-                web_data = {
-                    'type': 'web_search',
-                    'conv_id': conv_id,
-                    'searches': web_search_matches,
-                    'extracts': web_extract_matches,
-                    'msg_id': ai_msg_id,
-                }
-                await _q.put(web_data)
-                await manager.broadcast({"type": "web_search", "data": web_data})
-                await chat_context._web_search_sys_msg(conv_id, web_search_matches, web_extract_matches, after_msg_id=ai_msg_id)
-                spawn_generation_task(chat_context.perform_web_search_check(conv_id, model_key, web_search_matches, web_extract_matches), background=True)
-
-            # [查看动态:n] 查看设备活动摘要 → 携带摘要自动追加一轮 Core 回复
-            if activity_n > 0:
-                activity_data = {'type': 'activity_check', 'conv_id': conv_id, 'n': activity_n, 'msg_id': ai_msg_id}
-                await _q.put(activity_data)
-                await manager.broadcast({"type": "activity_check", "data": activity_data})
-                spawn_generation_task(chat_context.perform_activity_check(conv_id, model_key, activity_n), background=True)
+            await chat_context.dispatch_followup_triggers(
+                _followups, conv_id=conv_id, model_key=model_key,
+                ai_msg_id=ai_msg_id, queue=_q,
+            )
 
             # [视频电话] 延迟 10 秒后定向推送到最后发消息的客户端
             if video_call_triggered:
@@ -3020,31 +2915,7 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
             if pet_matches:
                 full_text = PET_CMD_PATTERN.sub("", full_text).strip()
 
-            # 检测 [CAM_CHECK] 指令
-            cam_triggered = CAM_CHECK_CMD in full_text
-            if cam_triggered:
-                full_text = full_text.replace(CAM_CHECK_CMD, "").strip()
-
-            # 检测 [查看动态:n] 指令
-            activity_match = ACTIVITY_CHECK_PATTERN.search(full_text)
-            activity_n = 0
-            if activity_match:
-                try:
-                    activity_n = int(activity_match.group(1))
-                except (ValueError, IndexError):
-                    activity_n = 6
-                activity_n = max(1, min(12, activity_n)) if activity_n > 0 else 6
-                full_text = ACTIVITY_CHECK_PATTERN.sub("", full_text).strip()
-
-            web_search_matches = WEB_SEARCH_CMD_PATTERN.findall(full_text)
-            web_extract_matches = WEB_EXTRACT_CMD_PATTERN.findall(full_text)
-            if web_search_matches or web_extract_matches:
-                full_text = clean_web_command_text(full_text)
-
-            # 检测 [POI_SEARCH:xxx] 指令
-            poi_matches = POI_SEARCH_PATTERN.findall(full_text)
-            if poi_matches:
-                full_text = POI_SEARCH_PATTERN.sub("", full_text).strip()
+            full_text, _followups = chat_context.extract_followup_triggers(full_text)
 
             # 检测 [视频电话] 指令
             video_call_triggered = VIDEO_CALL_CMD in full_text
@@ -3207,39 +3078,10 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
             if pet_matches and _is_pet_available():
                 await manager.broadcast({"type": "pet_command", "data": {"action": pet_matches[-1].lower()}})
 
-            # [CAM_CHECK] 服务端直接触发，前端只显示 UI 指示器
-            if cam_triggered:
-                cam_data = build_monitor_alert_data('监控查看', type='cam_check', conv_id=conv_id, model_key=model_key, msg_id=ai_msg_id)
-                await _q.put(cam_data)
-                await manager.broadcast({"type": "cam_check", "data": cam_data})
-                spawn_generation_task(chat_context._delayed_cam_check(conv_id, model_key), background=True)
-
-            # [POI_SEARCH] 搜索周边 → 携带结果自动追加一轮 Core 回复
-            if poi_matches:
-                poi_data = {'type': 'poi_search', 'conv_id': conv_id, 'categories': poi_matches, 'msg_id': ai_msg_id}
-                await _q.put(poi_data)
-                await manager.broadcast({"type": "poi_search", "data": poi_data})
-                spawn_generation_task(chat_context.perform_poi_check(conv_id, model_key, poi_matches), background=True)
-
-            if web_search_matches or web_extract_matches:
-                web_data = {
-                    'type': 'web_search',
-                    'conv_id': conv_id,
-                    'searches': web_search_matches,
-                    'extracts': web_extract_matches,
-                    'msg_id': ai_msg_id,
-                }
-                await _q.put(web_data)
-                await manager.broadcast({"type": "web_search", "data": web_data})
-                await chat_context._web_search_sys_msg(conv_id, web_search_matches, web_extract_matches, after_msg_id=ai_msg_id)
-                spawn_generation_task(chat_context.perform_web_search_check(conv_id, model_key, web_search_matches, web_extract_matches), background=True)
-
-            # [查看动态:n] 查看设备活动摘要 → 携带摘要自动追加一轮 Core 回复
-            if activity_n > 0:
-                activity_data = {'type': 'activity_check', 'conv_id': conv_id, 'n': activity_n, 'msg_id': ai_msg_id}
-                await _q.put(activity_data)
-                await manager.broadcast({"type": "activity_check", "data": activity_data})
-                spawn_generation_task(chat_context.perform_activity_check(conv_id, model_key, activity_n), background=True)
+            await chat_context.dispatch_followup_triggers(
+                _followups, conv_id=conv_id, model_key=model_key,
+                ai_msg_id=ai_msg_id, queue=_q,
+            )
 
             # [视频电话] 延迟 10 秒后定向推送到最后发消息的客户端
             if video_call_triggered:
