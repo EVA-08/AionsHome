@@ -25,6 +25,11 @@ from tts import TTSStreamer
 from web_search import WebCommandStreamFilter
 from ws import manager
 
+from .availability import (
+    camera_unavailable_reason,
+    unavailable_monitor_result,
+    unavailable_prompt_context,
+)
 from .capture import save_monitor_camera_snapshot, save_monitor_screenshot
 from .logs import (
     append_monitor_log,
@@ -280,6 +285,8 @@ async def acquire_monitor_image(
     timeout_seconds: float = 45.0,
     retry_after_seconds: float = 15.0,
 ) -> MonitorImageResult:
+    if camera_unavailable_reason():
+        return unavailable_monitor_result()
     if _monitor_cam().cfg.get("active_source", "local") == "phone":
         phone_screen_requested_at = time.time()
         try:
@@ -329,6 +336,8 @@ async def acquire_prompt_monitor_context(
     alert_extra: dict | None = None,
 ) -> MonitorPromptContext:
     """Play the standard monitor alert and capture one fresh model context."""
+    if camera_unavailable_reason():
+        return unavailable_prompt_context()
     await manager.broadcast({
         "type": "monitor_alert",
         "data": build_monitor_alert_data(alert_content, **(alert_extra or {})),
@@ -386,6 +395,8 @@ def acquire_monitor_image_sync(
     timeout_seconds: float = 45.0,
     retry_after_seconds: float = 15.0,
 ) -> MonitorImageResult:
+    if camera_unavailable_reason():
+        return unavailable_monitor_result()
     if _monitor_cam().cfg.get("active_source", "local") == "phone":
         phone_screen_requested_at = time.time()
         if send_command is None:

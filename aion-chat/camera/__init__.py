@@ -7,6 +7,13 @@
 ``types`` / ``decisions``，其余实现把可选依赖延迟到真正使用它们的函数内部。
 """
 
+from .availability import (
+    camera_group_ready,
+    camera_missing_modules,
+    camera_unavailable_reason,
+    unavailable_monitor_result,
+    unavailable_prompt_context,
+)
 from .capture import (
     _is_readable_camera_frame,
     cleanup_monitor_screenshots,
@@ -71,6 +78,9 @@ __all__ = [
     "build_monitor_layout_guidance",
     "build_sentinel_dispatch_policy",
     "cam",
+    "camera_group_ready",
+    "camera_missing_modules",
+    "camera_unavailable_reason",
     "cleanup_monitor_screenshots",
     "cleanup_old_logs",
     "detect_cameras",
@@ -83,4 +93,6 @@ __all__ = [
     "resolve_sentinel_wake_targets",
     "save_monitor_camera_snapshot",
     "save_monitor_screenshot",
+    "unavailable_monitor_result",
+    "unavailable_prompt_context",
 ]

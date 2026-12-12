@@ -35,7 +35,7 @@ logging.getLogger("uvicorn.access").addFilter(_QuietCamFilter())
 logging.getLogger("asyncio").setLevel(logging.CRITICAL)
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 
-from config import BASE_DIR, DATA_DIR, PUBLIC_DIR, UPLOADS_DIR, ALBUM_IMAGES_DIR, IMAGE_ANCHORS_DIR, SONGS_DIR, CODEX_UPLOADS_DIR, SCREENSHOTS_DIR, load_cam_config, get_integration
+from config import BASE_DIR, DATA_DIR, PUBLIC_DIR, UPLOADS_DIR, ALBUM_IMAGES_DIR, IMAGE_ANCHORS_DIR, SONGS_DIR, CODEX_UPLOADS_DIR, SCREENSHOTS_DIR, get_integration
 from database import init_db, get_db
 from active_window_state import restore_active_windows
 from agy_usage import UsageMonitor, monitor as agy_usage_monitor
@@ -48,7 +48,7 @@ from security_access import SecurityAccessMiddleware, SecurityAccessService
 from voice import voice
 from schedule import schedule_mgr
 
-from routes import chat, cam as cam_routes, files, settings, memories
+from routes import chat, files, settings, memories
 from routes import memory_library
 from routes import user_profile
 import post_sentinel
@@ -89,7 +89,6 @@ from routes import health as health_routes
 from routes import band_commands as band_commands_routes
 from routes import phone_screen as phone_screen_routes
 from routes import floating_chat as floating_chat_routes
-from routes import phone_camera as phone_camera_routes
 from routes import search as search_routes
 from routes import autonomy as autonomy_routes
 from routes import persona_evolution as persona_evolution_routes
@@ -175,9 +174,6 @@ async def _auto_digest_loop():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # The camera group is optional: importing it is deferred until startup (#94).
-    from camera import cam
-
     await init_db()
     from routine_schedule import init_routine_storage
     await init_routine_storage()
@@ -202,18 +198,6 @@ async def lifespan(app: FastAPI):
             f"聊天室 {migrated_legacy_capsules['chatroom']} 条"
         )
     loop = asyncio.get_event_loop()
-    cam.set_event_loop(loop)
-    cam_cfg = load_cam_config()
-    if cam_cfg.get("monitor_enabled"):
-        if cam_cfg.get("active_source") == "esp32":
-            cam.open_esp32()
-        elif cam_cfg.get("active_source") == "phone":
-            # Android camera arming is intentionally not restored after a
-            # process restart; monitoring may run and report capture failure.
-            cam.running = False
-        else:
-            cam.open_camera(cam_cfg["camera_index"])
-        cam.start_monitoring()
     # 语音模块初始化
     voice.set_event_loop(loop)
     voice.set_ws_manager(manager)
@@ -230,7 +214,7 @@ async def lifespan(app: FastAPI):
         pc_display_tracker.start()
     except Exception as e:
         print(f"[PCDisplay] ❌ 启动异常: {e}")
-    # 基金监控定时任务：仅当 finance 依赖组装载后启动（缺组时 start 为空）。
+    # 可选依赖组（基金、摄像头）的后台任务：仅在对应组就绪时启动。
     assembled_groups.start(loop)
     # 自动记忆总结定时任务
     digest_task = asyncio.create_task(_auto_digest_loop())
@@ -294,7 +278,6 @@ async def lifespan(app: FastAPI):
             pc_tracker.stop()
             schedule_mgr.stop()
             voice.stop()
-            cam.close_camera()
         finally:
             await close_embedding_client()
 
@@ -358,7 +341,6 @@ app.mount("/aion-pet", StaticFiles(directory=str(BASE_DIR.parent / "AionPet")), 
 # 路由
 app.include_router(chat.router)
 app.include_router(system_logs_router)
-app.include_router(cam_routes.router)
 app.include_router(files.router)
 from network_check import router as network_check_router
 app.include_router(network_check_router)
@@ -423,7 +405,6 @@ app.include_router(health_routes.router)
 app.include_router(band_commands_routes.router)
 app.include_router(phone_screen_routes.router)
 app.include_router(floating_chat_routes.router)
-app.include_router(phone_camera_routes.router)
 app.include_router(search_routes.router)
 app.include_router(autonomy_routes.router)
 app.include_router(persona_evolution_routes.router)
@@ -582,13 +563,14 @@ async def memory_compression_page():
 async def schedule_page():
     return FileResponse(BASE_DIR / "static" / "schedule.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/camera")
-async def camera_page():
-    return FileResponse(BASE_DIR / "static" / "camera.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
+if assembled_groups.is_ready("camera"):
+    @app.get("/camera")
+    async def camera_page():
+        return FileResponse(BASE_DIR / "static" / "camera.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/monitor-logs")
-async def monitor_logs_page():
-    return FileResponse(BASE_DIR / "static" / "monitor-logs.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
+    @app.get("/monitor-logs")
+    async def monitor_logs_page():
+        return FileResponse(BASE_DIR / "static" / "monitor-logs.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
 @app.get("/location")
 async def location_page():
