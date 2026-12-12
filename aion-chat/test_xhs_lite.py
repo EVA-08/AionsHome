@@ -17,6 +17,7 @@ import autonomy
 import autonomy_niches
 import context_builder
 import link_preview
+import xhs.config as xhs_config
 import xhs_lite
 
 
@@ -52,10 +53,10 @@ class XhsConfigStoreTests(unittest.IsolatedAsyncioTestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self._root = Path(self._tmp.name)
         self._patches = [
-            patch.object(xhs_lite, "RUNTIME_STATE_PATH", self._root / "xhs_lite_runtime.json"),
+            patch.object(xhs_config, "RUNTIME_STATE_PATH", self._root / "xhs_lite_runtime.json"),
             patch.object(xhs_lite, "LOG_PATH", self._root / "xhs_lite_runs.jsonl"),
             patch.object(xhs_lite, "MENTIONS_STATE_PATH", self._root / "xhs_lite_mentions_state.json"),
-            patch.object(xhs_lite, "ROAM_STATE_PATH", self._root / "xhs_lite_roam_state.json"),
+            patch.object(xhs_config, "ROAM_STATE_PATH", self._root / "xhs_lite_roam_state.json"),
             patch.object(xhs_lite, "NOTE_CACHE_PATH", self._root / "xhs_lite_note_cache.json"),
         ]
         self._store_originals = _isolate_store(self._root)
@@ -84,7 +85,7 @@ class XhsConfigStoreTests(unittest.IsolatedAsyncioTestCase):
 
         config_raw = json.loads((self._root / "config.json").read_text(encoding="utf-8"))
         secrets_raw = json.loads((self._root / "secrets.json").read_text(encoding="utf-8"))
-        runtime_raw = json.loads(xhs_lite.RUNTIME_STATE_PATH.read_text(encoding="utf-8"))
+        runtime_raw = json.loads(xhs_config.RUNTIME_STATE_PATH.read_text(encoding="utf-8"))
         config_text = json.dumps(config_raw, ensure_ascii=False)
         runtime_text = json.dumps(runtime_raw, ensure_ascii=False)
 
@@ -148,10 +149,10 @@ class XhsReadFailureTests(unittest.IsolatedAsyncioTestCase):
         self._root = Path(self._tmp.name)
         xhs_lite._LAST_XHS_REQUEST_AT = 0.0
         self._patches = [
-            patch.object(xhs_lite, "RUNTIME_STATE_PATH", self._root / "xhs_lite_runtime.json"),
+            patch.object(xhs_config, "RUNTIME_STATE_PATH", self._root / "xhs_lite_runtime.json"),
             patch.object(xhs_lite, "LOG_PATH", self._root / "xhs_lite_runs.jsonl"),
             patch.object(xhs_lite, "MENTIONS_STATE_PATH", self._root / "xhs_lite_mentions_state.json"),
-            patch.object(xhs_lite, "ROAM_STATE_PATH", self._root / "xhs_lite_roam_state.json"),
+            patch.object(xhs_config, "ROAM_STATE_PATH", self._root / "xhs_lite_roam_state.json"),
             patch.object(xhs_lite, "NOTE_CACHE_PATH", self._root / "xhs_lite_note_cache.json"),
         ]
         self._store_originals = _isolate_store(Path(self._tmp.name))
@@ -269,10 +270,10 @@ class XhsAntiRiskPacingTests(unittest.IsolatedAsyncioTestCase):
         self._root = Path(self._tmp.name)
         xhs_lite._LAST_XHS_REQUEST_AT = 0.0
         self._patches = [
-            patch.object(xhs_lite, "RUNTIME_STATE_PATH", self._root / "xhs_lite_runtime.json"),
+            patch.object(xhs_config, "RUNTIME_STATE_PATH", self._root / "xhs_lite_runtime.json"),
             patch.object(xhs_lite, "LOG_PATH", self._root / "xhs_lite_runs.jsonl"),
             patch.object(xhs_lite, "MENTIONS_STATE_PATH", self._root / "xhs_lite_mentions_state.json"),
-            patch.object(xhs_lite, "ROAM_STATE_PATH", self._root / "xhs_lite_roam_state.json"),
+            patch.object(xhs_config, "ROAM_STATE_PATH", self._root / "xhs_lite_roam_state.json"),
             patch.object(xhs_lite, "NOTE_CACHE_PATH", self._root / "xhs_lite_note_cache.json"),
         ]
         self._store_originals = _isolate_store(Path(self._tmp.name))
@@ -346,10 +347,10 @@ class XhsMentionFlowTests(unittest.IsolatedAsyncioTestCase):
         root = Path(self._tmp.name)
         xhs_lite._LAST_XHS_REQUEST_AT = 0.0
         self._patches = [
-            patch.object(xhs_lite, "RUNTIME_STATE_PATH", root / "xhs_lite_runtime.json"),
+            patch.object(xhs_config, "RUNTIME_STATE_PATH", root / "xhs_lite_runtime.json"),
             patch.object(xhs_lite, "LOG_PATH", root / "xhs_lite_runs.jsonl"),
             patch.object(xhs_lite, "MENTIONS_STATE_PATH", root / "xhs_lite_mentions_state.json"),
-            patch.object(xhs_lite, "ROAM_STATE_PATH", root / "xhs_lite_roam_state.json"),
+            patch.object(xhs_config, "ROAM_STATE_PATH", root / "xhs_lite_roam_state.json"),
             patch.object(xhs_lite, "NOTE_CACHE_PATH", root / "xhs_lite_note_cache.json"),
             patch.object(xhs_lite, "actor_label", side_effect=lambda a: "Aion" if a == "aion" else "Connor"),
         ]
@@ -749,10 +750,10 @@ class XhsImageAttachmentTests(unittest.IsolatedAsyncioTestCase):
         self._uploads.mkdir(parents=True, exist_ok=True)
         xhs_lite._LAST_XHS_REQUEST_AT = 0.0
         self._patches = [
-            patch.object(xhs_lite, "RUNTIME_STATE_PATH", self._root / "xhs_lite_runtime.json"),
+            patch.object(xhs_config, "RUNTIME_STATE_PATH", self._root / "xhs_lite_runtime.json"),
             patch.object(xhs_lite, "LOG_PATH", self._root / "xhs_lite_runs.jsonl"),
             patch.object(xhs_lite, "MENTIONS_STATE_PATH", self._root / "xhs_lite_mentions_state.json"),
-            patch.object(xhs_lite, "ROAM_STATE_PATH", self._root / "xhs_lite_roam_state.json"),
+            patch.object(xhs_config, "ROAM_STATE_PATH", self._root / "xhs_lite_roam_state.json"),
             patch.object(xhs_lite, "NOTE_CACHE_PATH", self._root / "xhs_lite_note_cache.json"),
             patch.object(xhs_lite, "XHS_IMAGES_DIR", self._uploads / "xhs-images"),
             patch.object(xhs_lite, "XHS_CARD_IMAGES_DIR", self._uploads / "xhs-cards"),
@@ -945,10 +946,10 @@ class XhsUpgradedFlowTests(unittest.IsolatedAsyncioTestCase):
         self._uploads.mkdir(parents=True, exist_ok=True)
         xhs_lite._LAST_XHS_REQUEST_AT = 0.0
         self._patches = [
-            patch.object(xhs_lite, "RUNTIME_STATE_PATH", self._root / "xhs_lite_runtime.json"),
+            patch.object(xhs_config, "RUNTIME_STATE_PATH", self._root / "xhs_lite_runtime.json"),
             patch.object(xhs_lite, "LOG_PATH", self._root / "xhs_lite_runs.jsonl"),
             patch.object(xhs_lite, "MENTIONS_STATE_PATH", self._root / "xhs_lite_mentions_state.json"),
-            patch.object(xhs_lite, "ROAM_STATE_PATH", self._root / "xhs_lite_roam_state.json"),
+            patch.object(xhs_config, "ROAM_STATE_PATH", self._root / "xhs_lite_roam_state.json"),
             patch.object(xhs_lite, "NOTE_CACHE_PATH", self._root / "xhs_lite_note_cache.json"),
             patch.object(xhs_lite, "XHS_IMAGES_DIR", self._uploads / "xhs-images"),
             patch.object(xhs_lite, "XHS_CARD_IMAGES_DIR", self._uploads / "xhs-cards"),
