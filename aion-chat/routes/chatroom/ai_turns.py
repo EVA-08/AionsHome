@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from book import ReadingContextRef
 from config import default_model_key
 from generation_control import cancellable, stream_generation_queue
-from services import chatroom_ai_turns
+from services import chatroom_ai_turns, chatroom_regeneration
 
 router = APIRouter()
 
@@ -132,7 +132,7 @@ async def get_generation_status(room_id: str, generation_id: str = Query(..., ma
 
 @router.post("/rooms/{room_id}/abort")
 async def abort_generation(room_id: str, generation_id: str | None = Query(None, max_length=128)):
-    return await chatroom_ai_turns.abort_generation(room_id, generation_id)
+    return await chatroom_regeneration.abort_generation(room_id, generation_id)
 
 
 @router.post("/rooms/{room_id}/send")
@@ -160,14 +160,14 @@ async def trigger_ai_chat(room_id: str, body: AiChatTrigger):
 @cancellable("chatroom", chatroom_ai_turns._save_cancelled_reply)
 async def edit_resend_chatroom_message(msg_id: str, body: MsgEditResend):
     """编辑用户消息后重发：更新内容，删除后续消息，再按房间类型重新生成回复。"""
-    return _turn_response(await chatroom_ai_turns.edit_resend_message(msg_id, body))
+    return _turn_response(await chatroom_regeneration.edit_resend_message(msg_id, body))
 
 
 @router.post("/messages/{msg_id}/regenerate")
 @cancellable("chatroom", chatroom_ai_turns._save_cancelled_reply)
 async def regenerate_chatroom_message(msg_id: str, body: MsgRegenerate):
     """重新生成一条 AI 消息：删除该消息及其后的消息，再让同一位 AI 重答。"""
-    return _turn_response(await chatroom_ai_turns.regenerate_message(msg_id, body))
+    return _turn_response(await chatroom_regeneration.regenerate_message(msg_id, body))
 
 
 @router.get("/ambient-voice/listener")
