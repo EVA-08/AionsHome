@@ -25,10 +25,10 @@ def summary_context(store, task):
 
 
 async def summarize_repair(store, task):
-    from config import MODELS
+    from config import model_catalog_entries
     from repair_codex import model_name
     selected = model_name(store)
-    model_key = next((key for key, cfg in MODELS.items() if cfg.get('provider') == 'codex_cli' and cfg.get('model') == selected), None)
+    model_key = next((key for key, cfg in model_catalog_entries().items() if cfg.get('provider') == 'codex_cli' and cfg.get('model') == selected), None)
     messages = [
         {'role': 'system', 'content': (
             '把用户已验收的维修任务总结成发回日常群聊的小卡片正文。只输出一段中文纯文本，约100–200字，简单任务可以更短，最多200字。'

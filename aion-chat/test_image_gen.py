@@ -23,7 +23,7 @@ from album import AlbumStore
 from test_album import sample_image
 from test_chat_image_delivery import setup_drawing_history
 from database import get_db
-from routes import chatroom as chatroom_routes
+from services import chatroom_turn_followups as chatroom_routes
 
 
 @pytest.fixture(autouse=True)
@@ -83,9 +83,13 @@ def preset_env(presets, *, provider="existing", active_id="default", extra=None)
 
 class FakeImageGenResponse:
     status_code = 200
+    headers = {}
 
     def raise_for_status(self):
         return None
+
+    async def aread(self):
+        return json.dumps(self.json()).encode("utf-8")
 
     def json(self):
         image_data = base64.b64encode(sample_image()).decode("ascii")
@@ -224,10 +228,16 @@ class ImageGenerationModelTests(unittest.IsolatedAsyncioTestCase):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             store = AlbumStore(Path(tmpdir))
-            client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+            real_client = httpx.AsyncClient
+
+            def client_factory(*args, **kwargs):
+                # The shared client creates one connection per attempt, so the
+                # legacy one-retry path must be free to open a fresh client.
+                return real_client(transport=httpx.MockTransport(respond))
+
             with (
                 preset_env([preset(model='gpt-image-2.6-sunburst')]),
-                patch('image_gen.httpx.AsyncClient', return_value=client),
+                patch('image_gen.httpx.AsyncClient', new=client_factory),
                 patch('album.get_album_store', return_value=store),
             ):
                 filename = await image_gen.generate_image('画一盏小灯')
@@ -262,10 +272,14 @@ class ImageGenerationModelTests(unittest.IsolatedAsyncioTestCase):
                 payload = await retry.snapshot('两人在窗边喝茶', refs, False, 'connor')
             for ref in refs:
                 Path(ref['path']).unlink()
-            client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+            real_client = httpx.AsyncClient
+
+            def client_factory(*args, **kwargs):
+                return real_client(transport=httpx.MockTransport(respond))
+
             with (
                 preset_env([preset(model=model, base_url='https://relay.invalid')]),
-                patch('image_gen.httpx.AsyncClient', return_value=client),
+                patch('image_gen.httpx.AsyncClient', new=client_factory),
                 patch('album.get_album_store', return_value=store),
             ):
                 filename = await retry.generate(payload)
@@ -481,6 +495,7 @@ class ChatroomImageGenerationTests(unittest.IsolatedAsyncioTestCase):
     async def test_user_reference_keeps_distinct_bytes_and_labels_across_providers(self):
         import codex_image_gen
         import flowai_image_gen
+        from providers.image import flowai_session
         from contextlib import asynccontextmanager
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -576,9 +591,9 @@ class ChatroomImageGenerationTests(unittest.IsolatedAsyncioTestCase):
                 yield call
             with (
                 patch('image_gen.SECONDARY_REFERENCE_IMAGE_PATH', selfie_ref),
-                patch.object(flowai_image_gen, '_flow_session', flow_session),
-                patch.object(flowai_image_gen, '_upload_references', AsyncMock(return_value=['u1', 'u2'])) as up,
-                patch.object(flowai_image_gen, '_download_image', AsyncMock(return_value=sample_image())),
+                patch.object(flowai_session, '_flow_session', flow_session),
+                patch.object(flowai_session, '_upload_references', AsyncMock(return_value=['u1', 'u2'])) as up,
+                patch.object(flowai_session, '_download_image', AsyncMock(return_value=sample_image())),
                 patch.object(flowai_image_gen, 'save_generated_image', AsyncMock(return_value='album/f.png')),
             ):
                 await flowai_image_gen.generate_flowai_image(
@@ -607,11 +622,11 @@ class ChatroomImageGenerationTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn('pose only', codex_captured['prompt'])
 
     async def test_private_and_chatroom_routes_forward_user_references(self):
-        from routes import chat as chat_routes
+        from services.chat_stream import _do_image_gen
         with (
             patch('image_gen.generate_chat_image', AsyncMock(return_value=None)) as gen,
         ):
-            await chat_routes._do_image_gen('conv-1', 'msg-1', 'ref=pose | Scene', False, user_references=['/uploads/p.png'])
+            await _do_image_gen('conv-1', 'msg-1', 'ref=pose | Scene', False, user_references=['/uploads/p.png'])
             await chatroom_routes._chatroom_image_gen('room-1', 'aion', 'ref=scene | Scene', True, user_references=['/cr-uploads/s.png'])
         self.assertEqual(gen.await_args_list[0].kwargs['user_references'], ['/uploads/p.png'])
         self.assertEqual(gen.await_args_list[1].kwargs['user_references'], ['/cr-uploads/s.png'])
@@ -865,11 +880,12 @@ class ChatroomImageGenerationTests(unittest.IsolatedAsyncioTestCase):
     def test_grok_channel_removed_from_models_and_image_routes(self):
         import config
 
-        self.assertFalse(any(cfg.get('provider') == 'grok_cli' for cfg in config.MODELS.values()))
-        self.assertFalse(any(cfg.get('provider') == 'grok_cli' for _, cfg in config.iter_visible_models()))
+        entries = config.model_catalog_entries()
+        self.assertFalse(any(cfg.get('provider') == 'grok_cli' for cfg in entries.values()))
+        self.assertFalse(any(cfg.get('provider') == 'grok_cli' for _, cfg in config.visible_models()))
         fallback = config.resolve_model_key('Grok · 4.7')
-        self.assertIn(fallback, config.MODELS)
-        self.assertNotEqual(config.MODELS[fallback].get('provider'), 'grok_cli')
+        self.assertIn(fallback, entries)
+        self.assertNotEqual(entries[fallback].get('provider'), 'grok_cli')
         route_ids = {r['id'] for r in image_gen.describe_image_routes()['routes']}
         self.assertNotIn('grok', route_ids)
 

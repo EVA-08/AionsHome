@@ -110,7 +110,7 @@ class IndependentAutonomyTests(unittest.IsolatedAsyncioTestCase):
             actions["web_roam"] = actor == "connor"
             return {"enabled": True, "actions": actions}
 
-        with patch.object(autonomy, "get_actor_config", new=config), \
+        with patch.object(autonomy.state, "get_actor_config", new=config), \
              patch.object(autonomy, "_ask_actor_json", new=AsyncMock(return_value={"action": "web_roam"})):
             aion = await autonomy._select_action("aion", manual=True)
             connor = await autonomy._select_action("connor", manual=True)
@@ -125,7 +125,7 @@ class IndependentAutonomyTests(unittest.IsolatedAsyncioTestCase):
             prompts.append(instruction)
             return {"action": "rest"}
 
-        with patch.object(autonomy, "get_actor_config", new=AsyncMock(return_value={
+        with patch.object(autonomy.state, "get_actor_config", new=AsyncMock(return_value={
             "enabled": True,
             "actions": {key: False for key in autonomy.ACTION_DEFS if key != "rest"},
         })), patch.object(autonomy, "_ask_actor_json", new=ask):
@@ -139,8 +139,8 @@ class IndependentAutonomyTests(unittest.IsolatedAsyncioTestCase):
         for response in ({"action": "home_dynamics"}, {}, None, [], {"action": "rest"}, RuntimeError("offline")):
             ask = AsyncMock(side_effect=response) if isinstance(response, Exception) else AsyncMock(return_value=response)
             with self.subTest(response=response), \
-                 patch.object(autonomy, "get_actor_config", new=AsyncMock(return_value=cfg)), \
-                 patch.object(autonomy, "recent_niche_index", new=AsyncMock(return_value=[])), \
+                 patch.object(autonomy.state, "get_actor_config", new=AsyncMock(return_value=cfg)), \
+                 patch.object(autonomy.planner, "recent_niche_index", new=AsyncMock(return_value=[])), \
                  patch.object(autonomy, "_ask_actor_json", new=ask):
                 result = await autonomy._select_action("connor")
                 self.assertNotIn("- rest:", ask.await_args.args[1])
@@ -149,7 +149,7 @@ class IndependentAutonomyTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(ask.await_count, 1)
 
     async def test_no_enabled_action_avoids_model_call(self):
-        with patch.object(autonomy, "get_actor_config", new=AsyncMock(return_value={"actions": {"rest": False}})), \
+        with patch.object(autonomy.state, "get_actor_config", new=AsyncMock(return_value={"actions": {"rest": False}})), \
              patch.object(autonomy, "_ask_actor_json", new=AsyncMock(return_value={})) as ask:
             result = await autonomy._select_action("connor")
             self.assertEqual(result["action"], "rest")
@@ -162,7 +162,7 @@ class IndependentAutonomyTests(unittest.IsolatedAsyncioTestCase):
             image_result=camera.MonitorImageResult(status="unavailable", source="device"),
         )
         with patch.object(autonomy.time, "time", return_value=2_000), \
-             patch.object(autonomy, "get_actor_config", new=AsyncMock(return_value=timer)), \
+             patch.object(autonomy.state, "get_actor_config", new=AsyncMock(return_value=timer)), \
              patch.object(autonomy, "_latest_user_message_ts_for_actor", new=AsyncMock(return_value=1_000)), \
              patch.object(autonomy, "defer_actor_wake", new=AsyncMock()) as defer, \
              patch.object(autonomy, "claim_due_wake", new=AsyncMock(return_value=timer)), \
@@ -181,7 +181,7 @@ class IndependentAutonomyTests(unittest.IsolatedAsyncioTestCase):
         manager = autonomy.IdleAutonomyManager()
         config = {"enabled": True, "timer_started_at": None, "next_wake_at": None}
         with patch.object(autonomy.time, "time", return_value=2_000), \
-             patch.object(autonomy, "get_actor_config", new=AsyncMock(return_value=config)), \
+             patch.object(autonomy.state, "get_actor_config", new=AsyncMock(return_value=config)), \
              patch.object(autonomy, "_latest_user_message_ts_for_actor", new=AsyncMock(return_value=0)), \
              patch.object(autonomy, "schedule_actor_wake", new=AsyncMock(return_value={
                  **config, "timer_started_at": 2_000, "next_wake_at": 5_600,
@@ -262,7 +262,7 @@ class IndependentAutonomyTests(unittest.IsolatedAsyncioTestCase):
             return {"ok": True, "actor": _actor, "action": "rest", "result": {}}
 
         with patch.object(autonomy.time, "time", return_value=2_000), \
-             patch.object(autonomy, "get_actor_config", new=AsyncMock(return_value=timer)), \
+             patch.object(autonomy.state, "get_actor_config", new=AsyncMock(return_value=timer)), \
              patch.object(autonomy, "_latest_user_message_ts_for_actor", new=AsyncMock(return_value=1_000)), \
              patch.object(autonomy, "claim_due_wake", new=AsyncMock(return_value=timer)), \
              patch.object(autonomy, "_capture_autonomy_monitor_context", new=capture), \
@@ -302,13 +302,13 @@ class IndependentAutonomyTests(unittest.IsolatedAsyncioTestCase):
             image_result=camera.MonitorImageResult(status="unavailable", source="device"),
         )
         with patch.object(autonomy.time, "time", return_value=2_000), \
-             patch.object(autonomy, "get_actor_config", new=AsyncMock(return_value=timer)), \
+             patch.object(autonomy.state, "get_actor_config", new=AsyncMock(return_value=timer)), \
              patch.object(autonomy, "_latest_user_message_ts_for_actor", new=AsyncMock(return_value=1_000)), \
              patch.object(autonomy, "claim_due_wake", new=AsyncMock(return_value=timer)), \
              patch.object(autonomy, "_capture_autonomy_monitor_context", new=AsyncMock(return_value=monitor_context)), \
              patch.object(autonomy, "_save_autonomy_monitor_card", new=AsyncMock()), \
              patch.object(autonomy, "_run_actor_once", new=AsyncMock(side_effect=RuntimeError("action failed"))), \
-             patch.object(autonomy, "append_idle_event", new=AsyncMock()), \
+             patch.object(autonomy.reports, "append_idle_event", new=AsyncMock()), \
              patch.object(autonomy, "schedule_actor_wake", new=AsyncMock()) as schedule:
             result = await manager.run_actor_once("aion", manual=False)
 
@@ -320,7 +320,7 @@ class IndependentAutonomyTests(unittest.IsolatedAsyncioTestCase):
         manager = autonomy.IdleAutonomyManager()
         timer = {"actor": "connor", "enabled": True, "timer_started_at": 1_000, "next_wake_at": 5_000}
         with patch.object(autonomy.time, "time", return_value=2_000), \
-             patch.object(autonomy, "get_actor_config", new=AsyncMock(return_value=timer)), \
+             patch.object(autonomy.state, "get_actor_config", new=AsyncMock(return_value=timer)), \
              patch.object(autonomy, "_latest_user_message_ts_for_actor", new=AsyncMock(return_value=1_900)), \
              patch.object(autonomy, "schedule_actor_wake", new=AsyncMock()) as schedule, \
              patch.object(autonomy, "defer_actor_wake", new=AsyncMock()) as defer, \
@@ -336,7 +336,7 @@ class IndependentAutonomyTests(unittest.IsolatedAsyncioTestCase):
         manager = autonomy.IdleAutonomyManager()
         timer = {"actor": "connor", "enabled": True, "timer_started_at": 1_000, "next_wake_at": 1_950}
         with patch.object(autonomy.time, "time", return_value=2_000), \
-             patch.object(autonomy, "get_actor_config", new=AsyncMock(return_value=timer)), \
+             patch.object(autonomy.state, "get_actor_config", new=AsyncMock(return_value=timer)), \
              patch.object(autonomy, "_latest_user_message_ts_for_actor", new=AsyncMock(return_value=1_500)), \
              patch.object(autonomy, "defer_actor_wake", new=AsyncMock()) as defer, \
              patch.object(autonomy, "claim_due_wake", new=AsyncMock()) as claim, \
@@ -376,7 +376,7 @@ class IndependentAutonomyTests(unittest.IsolatedAsyncioTestCase):
             image_result=camera.MonitorImageResult(status="unavailable", source="device"),
         )
         with patch.object(autonomy.time, "time", return_value=10_000), \
-             patch.object(autonomy, "get_actor_config", new=AsyncMock(return_value=timer)), \
+             patch.object(autonomy.state, "get_actor_config", new=AsyncMock(return_value=timer)), \
              patch.object(autonomy, "_latest_user_message_ts_for_actor", new=AsyncMock(return_value=0.0)), \
              patch.object(autonomy, "defer_actor_wake", new=AsyncMock()) as defer, \
              patch.object(autonomy, "claim_due_wake", new=AsyncMock(return_value=timer)), \
@@ -408,10 +408,10 @@ class IndependentAutonomyTests(unittest.IsolatedAsyncioTestCase):
             "web_roam": True,
             "seeky_interaction": True,
         }
-        with patch.object(autonomy, "get_actor_config", new=AsyncMock(return_value={"actions": {**base_actions, "rest": True}})), \
-             patch.object(autonomy, "_is_idle_web_roam_available", return_value=True), \
-             patch.object(autonomy, "_recent_actor_actions", new=AsyncMock(return_value=[])), \
-             patch.object(autonomy, "recent_niche_index", new=AsyncMock(return_value=[])), \
+        with patch.object(autonomy.state, "get_actor_config", new=AsyncMock(return_value={"actions": {**base_actions, "rest": True}})), \
+             patch.object(autonomy.planner, "_is_idle_web_roam_available", return_value=True), \
+             patch.object(autonomy.planner, "_recent_actor_actions", new=AsyncMock(return_value=[])), \
+             patch.object(autonomy.planner, "recent_niche_index", new=AsyncMock(return_value=[])), \
              patch.object(autonomy, "_ask_actor_json", new=ask):
             await autonomy._select_action("connor", manual=False)
 
@@ -420,10 +420,10 @@ class IndependentAutonomyTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(option_lines[-1].startswith("- rest:"))
 
         prompts.clear()
-        with patch.object(autonomy, "get_actor_config", new=AsyncMock(return_value={"actions": {**base_actions, "rest": False}})), \
-             patch.object(autonomy, "_is_idle_web_roam_available", return_value=True), \
-             patch.object(autonomy, "_recent_actor_actions", new=AsyncMock(return_value=[])), \
-             patch.object(autonomy, "recent_niche_index", new=AsyncMock(return_value=[])), \
+        with patch.object(autonomy.state, "get_actor_config", new=AsyncMock(return_value={"actions": {**base_actions, "rest": False}})), \
+             patch.object(autonomy.planner, "_is_idle_web_roam_available", return_value=True), \
+             patch.object(autonomy.planner, "_recent_actor_actions", new=AsyncMock(return_value=[])), \
+             patch.object(autonomy.planner, "recent_niche_index", new=AsyncMock(return_value=[])), \
              patch.object(autonomy, "_ask_actor_json", new=ask):
             await autonomy._select_action("connor", manual=False)
 
@@ -455,13 +455,13 @@ class IndependentAutonomyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(enabled), set(manual_offered))
 
         prompts = []
-        with patch.object(autonomy, "get_actor_config", new=AsyncMock(return_value={"actions": {
+        with patch.object(autonomy.state, "get_actor_config", new=AsyncMock(return_value={"actions": {
             "rest": True, "web_roam": True, "home_dynamics": True,
             "memory_browse": True, "seeky_interaction": True, "private_chat": True, "role_chat": True,
         }})), \
-             patch.object(autonomy, "_is_idle_web_roam_available", return_value=True), \
-             patch.object(autonomy, "_recent_actor_actions", new=AsyncMock(return_value=recent)), \
-             patch.object(autonomy, "recent_niche_index", new=AsyncMock(return_value=[])), \
+             patch.object(autonomy.planner, "_is_idle_web_roam_available", return_value=True), \
+             patch.object(autonomy.planner, "_recent_actor_actions", new=AsyncMock(return_value=recent)), \
+             patch.object(autonomy.planner, "recent_niche_index", new=AsyncMock(return_value=[])), \
              patch.object(autonomy, "_ask_actor_json", new=AsyncMock(side_effect=lambda _a, p: (prompts.append(p), {"action": "web_roam"})[1])):
             await autonomy._select_action("connor", manual=False)
 
@@ -508,7 +508,7 @@ class IndependentAutonomyTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(1, sum(1 for item in non_rest if item in autonomy.INTERACTIVE_ACTIONS))
 
     async def test_autonomy_monitor_card_uses_autonomous_label_in_chatroom_and_private(self):
-        from routes import chatroom as chatroom_routes
+        from services import chatroom_ai_turns as chatroom_routes
 
         snapshot = {"type": "monitor_camera_snapshot", "url": "/screenshots/monitor_camera_autonomy_wake_test.jpg"}
         monitor_context = camera.MonitorPromptContext(

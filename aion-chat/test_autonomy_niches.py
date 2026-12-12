@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, patch
 
 import aiosqlite
 
-import autonomy_niches
+from autonomy import niches as autonomy_niches
 
 
 class AutonomyNicheTests(unittest.IsolatedAsyncioTestCase):
@@ -84,8 +84,8 @@ class AutonomyNicheTests(unittest.IsolatedAsyncioTestCase):
         async def connection():
             yield self.db
 
-        with patch.object(autonomy, "get_db", connection), \
-             patch.object(autonomy.manager, "broadcast", new=AsyncMock()):
+        with patch.object(autonomy.reports, "get_db", connection), \
+             patch.object(autonomy.reports.manager, "broadcast", new=AsyncMock()):
             event = await autonomy.append_idle_event(
                 "connor", "wake_summary", "翻看了家庭相册", "安静的午后；留言未能送达",
                 metadata={"session_id": "new-album-session", "selected_action": "album_browse",

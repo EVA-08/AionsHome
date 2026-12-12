@@ -12,6 +12,8 @@ from functools import wraps
 from contextlib import contextmanager
 from contextvars import ContextVar
 
+from contextlib import asynccontextmanager
+
 from fastapi import APIRouter
 from config import BASE_DIR, DB_PATH
 
@@ -265,9 +267,6 @@ def logged_ai_call(provider, *, model=None):
         @wraps(func)
         async def call(*args, **kwargs):
             bound, entry, meta = prepare(args, kwargs)
-            # The Codex sentinel logs at its own boundary, also used directly.
-            if (bound.arguments.get("scfg") or {}).get("provider") == "codex":
-                return await func(*bound.args, **bound.kwargs)
             status, error = "success", ""
             token = _active_call.set(entry)
             try:
@@ -289,3 +288,144 @@ def logged_ai_call(provider, *, model=None):
                 await finish(entry, meta, status, error)
         return call
     return decorate
+
+
+# ── Runtime UsageSink bridge (P3-T12) ────────────────────────────
+# Provider adapters no longer carry ``@logged_ai_call`` decorators. The
+# business entry points open one ``provider_call`` scope per attempt and the
+# Registry's ``UsageSink`` folds token/latency data into that scope. One record
+# per attempt means explicit fallbacks each keep their own entry.
+class _ProviderCallTracker:
+    """Collects one attempt's visible output for the system-log entry."""
+
+    def __init__(self, entry: dict, meta: dict | None) -> None:
+        self.entry = entry
+        self.meta = meta
+        self.status = "success"
+        self.error = ""
+        self._response: list[str] = []
+
+    def observe(self, chunk) -> None:
+        if not isinstance(chunk, str) or not chunk:
+            return
+        from ai_providers import CLI_STATUS_PREFIX
+
+        if chunk.startswith(CLI_STATUS_PREFIX):
+            return
+        self._response.append(chunk)
+        if re.match(r"^\[[^\]\n]*(?:错误|error)[^\]\n]*\]", chunk, re.I):
+            self.status, self.error = "error", chunk
+
+    def set_response(self, text) -> None:
+        if text is None:
+            self.status, self.error = "error", "模型未返回结果"
+            return
+        self.entry["response_text"] = (
+            text if isinstance(text, str) else json.dumps(text, ensure_ascii=False, default=str)
+        )
+
+    async def finish(self) -> None:
+        self.entry.update(
+            status=self.status,
+            has_error=self.status in ("error", "cancelled"),
+            error_text=self.error or None,
+            finished_at=time.time(),
+        )
+        self.entry["duration_seconds"] = round(
+            self.entry["finished_at"] - self.entry["started_at"], 3
+        )
+        if "response_text" not in self.entry:
+            self.entry["response_text"] = "".join(self._response)
+        if self.meta is not None:
+            meta_usage = {
+                key: value
+                for key, value in self.meta.items()
+                if not key.startswith("_") and key not in ("system_log_id", "reasoning_content")
+            }
+            if meta_usage:
+                self.entry["usage"] = {**(self.entry.get("usage") or {}), **meta_usage}
+            if self.meta.get("reasoning_content"):
+                self.entry["reasoning_content"] = self.meta["reasoning_content"]
+        await _publish(self.entry)
+
+
+class SystemLogUsageSink:
+    """Bridge Registry :class:`UsageRecord` values into the active log entry."""
+
+    def record(self, record) -> None:
+        entry = _active_call.get()
+        if entry is None:
+            return
+        if getattr(record, "provider", ""):
+            entry["provider"] = record.provider
+        if getattr(record, "model", ""):
+            entry["model"] = record.model
+        tokens = {
+            key: getattr(record, key)
+            for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+            if getattr(record, key, 0)
+        }
+        if tokens:
+            entry["usage"] = {**(entry.get("usage") or {}), **tokens}
+        latency = getattr(record, "latency_ms", None)
+        if latency is not None:
+            entry["latency_ms"] = latency
+        if getattr(record, "trace_label", ""):
+            entry.setdefault("operation", record.trace_label)
+
+
+@asynccontextmanager
+async def provider_call(provider, *, model=None, messages=None, meta=None):
+    """Open one system-log entry for a provider attempt.
+
+    The entry is published immediately (``running``), prompt recording via
+    :func:`record_sent_messages` / :func:`record_cli_prompt` attaches to it
+    through the existing context variable, and :class:`SystemLogUsageSink`
+    fills in token/latency data at the Registry boundary.
+    """
+    entry = _new_entry(
+        {"model": model, "messages": messages if messages is not None else []},
+        provider,
+    )
+    if model is not None:
+        entry["model"] = str(model)
+    if meta is not None:
+        meta["system_log_id"] = entry["log_id"]
+        if isinstance(meta.get("_log_extra"), dict):
+            entry.update(meta["_log_extra"])
+        if meta.get("_room_log"):
+            meta["_call_number"] = meta.get("_call_number", 0) + 1
+            entry.update(meta["_room_log"], call_number=meta["_call_number"])
+    tracker = _ProviderCallTracker(entry, meta)
+    # ContextVars may be resumed/closed from a copied context (cancellation,
+    # generator finalization); restoring the previous value is token-safe.
+    previous = _active_call.get()
+    _active_call.set(entry)
+    try:
+        await _publish(entry)
+        yield tracker
+    except (asyncio.CancelledError, GeneratorExit):
+        tracker.status, tracker.error = "cancelled", "调用已中断"
+        raise
+    except Exception as exc:
+        tracker.status, tracker.error = "error", f"{type(exc).__name__}: {exc}"
+        raise
+    finally:
+        try:
+            await tracker.finish()
+        finally:
+            _active_call.set(previous)
+
+
+__all__ = [
+    "logged_ai_call",
+    "provider_call",
+    "SystemLogUsageSink",
+    "record_cli_prompt",
+    "record_sent_messages",
+    "save_log",
+    "list_logs",
+    "clear_logs",
+    "enrich_debug",
+    "emit_chat_debug",
+]

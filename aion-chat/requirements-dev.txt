@@ -1,4 +1,7 @@
-# Development-only test dependencies. Runtime dependencies stay in requirements.txt.
+# Development-only test dependencies. Runtime dependencies stay in
+# requirements.txt / requirements-full.txt.
 # Python >= 3.12 is required (see aion-chat/TESTING.md).
-pytest>=8
-pytest-timeout>=2.3
+# packaging is needed to parse PEP 508 requirements in the static tests.
+pytest>=8,<10
+pytest-timeout>=2.3,<3
+packaging>=24,<27

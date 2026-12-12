@@ -6,8 +6,6 @@ import json
 import time
 from pathlib import Path
 
-import cv2
-import numpy as np
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 
@@ -100,6 +98,10 @@ async def fail_phone_camera_capture(body: PhoneCameraFailure):
 
 def accept_phone_camera_preview(jpeg: bytes, metadata: dict) -> dict:
     """Retain one explicit setup frame without satisfying a capture waiter."""
+    # Deferred optional dependency so route registration stays cv2-free (#94).
+    import cv2
+    import numpy as np
+
     payload = bytes(jpeg or b"")
     if not payload or len(payload) > phone_camera.max_upload_bytes:
         return {"ok": False, "status": "invalid_image"}

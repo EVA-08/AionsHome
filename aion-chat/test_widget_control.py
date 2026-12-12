@@ -121,8 +121,17 @@ class WidgetControlTests(unittest.IsolatedAsyncioTestCase):
 
     def test_shared_processor_is_wired_before_visible_reply_cleanup(self):
         base = Path(__file__).parent
-        private_source = (base / "routes" / "chat.py").read_text(encoding="utf-8")
-        room_source = (base / "routes" / "chatroom.py").read_text(encoding="utf-8")
+        private_source = "".join(
+            (base / path).read_text(encoding="utf-8")
+            for path in (
+                "services/chat_history.py",
+                "services/chat_send.py",
+                "services/chat_send_persistence.py",
+                "services/chat_generation.py",
+                "services/chat_edit_resend.py",
+            )
+        )
+        room_source = (base / "services" / "chatroom_turn_commands.py").read_text(encoding="utf-8")
         background_source = (base / "schedule.py").read_text(encoding="utf-8")
         self.assertGreaterEqual(
             private_source.count("process_widget_control_commands(full_text, \"aion\")"),

@@ -13,11 +13,46 @@
 - **Embedding**：Gemini `gemini-embedding-001`（3072维），余弦相似度检索
 - **Android App**：Java，WebView + 前台推送服务（OkHttp 4.12.0 WebSocket）+ 原生录音桥 + 原生摄像头桥 + 原生视频录制桥（MediaCodec + MediaMuxer），compileSdk 34 / minSdk 24
 - **音乐**：pyncm（网易云音乐 API，搜索/歌曲详情/音频URL，支持 MUSIC_U Cookie VIP 登录 + 服务端代理推流）
-- **EPUB 解析**：ebooklib（EPUB 读取）+ BeautifulSoup4 / lxml（HTML 解析）
+- **EPUB 解析**：ebooklib（EPUB 读取）+ BeautifulSoup4（HTML 解析，标准库 html.parser）
 - **基金监控**：akshare（A股/基金数据拉取）+ chinese-calendar（中国节假日/交易日判断）
 - **MCP 娱乐室**：mcp（Python MCP SDK，支持 Streamable HTTP / stdio 传输，接入外部服务如 AI 小镇）
 - **聊天室**：三人群聊（用户 + Aion + Connor-Codex），Connor 代理通过 HTTP 轮询接入 Codex CLI 服务，随机回复顺序，统一时间线上下文（私聊+群聊合并排序，场景切换标记），统一记忆总结（Aion/Connor 各自合并私聊+群聊消息总结，独立锚点，1小时无新消息自动触发），图片收发（用户发图→CLI 管线通过本地绝对路径传递、API 管线通过 base64 内嵌，Codex 回复 `[[image:...]]` 标记→前端渲染，图片存储于 `Connor-Codex/uploads/YYYY-MM-DD/`），TTS 语音合成（Aion/Connor 独立音色配置，硅基流动 CosyVoice2 服务端流式切分+并行合成，通过 SSE 推送音频分段顺序播放，配置持久化 localStorage）
-- **依赖库**：fastapi, uvicorn, httpx, aiosqlite, opencv-python, Pillow, sounddevice, numpy, webrtcvad-wheels, pyncm, pywin32, psutil, ebooklib, beautifulsoup4, lxml, akshare, chinese-calendar, mcp
+- **依赖库**：Python **>=3.12**，依赖分为 `core` 与七个可选组，详见下方「依赖与安装」。
+
+### 依赖与安装
+
+`requirements.txt` 只含核心组；每个可选组一个文件（`requirements-optional/<组>.txt`）；`requirements-full.txt` 是 core 与全部可选组的去重并集，也是一键安装与离线安装的目标。
+
+| 组 | 安装文件 | 直接依赖 | 缺失时 |
+| --- | --- | --- | --- |
+| `core` | `requirements.txt` | fastapi、uvicorn、httpx、aiosqlite、Pillow、pydantic、python-multipart、websockets、cryptography、psutil、pywin32（仅 Windows） | 无（始终注册与启动） |
+| `voice` | `requirements-optional/voice.txt` | sounddevice、webrtcvad-wheels、numpy、edge-tts | 本机唤醒/录音不可用，Edge TTS 报告未就绪；ASR 上传与云端 TTS 仍在 |
+| `camera` | `requirements-optional/camera.txt` | opencv-python、numpy | 摄像头/手机摄像头路由不注册，监控与 `[CAM_CHECK]` 不可用 |
+| `reading` | `requirements-optional/reading.txt` | ebooklib、beautifulsoup4、python-docx | 书架/阅读路由不注册，DOCX 导出不可用 |
+| `music` | `requirements-optional/music.txt` | pyncm | 音乐/点歌路由不注册 |
+| `finance` | `requirements-optional/finance.txt` | akshare、chinese-calendar | 基金路由不注册，基金定时任务不启动 |
+| `mcp` | `requirements-optional/mcp.txt` | mcp | 路由保留，MCP 支撑的集成报告未就绪 |
+| `google` | `requirements-optional/google.txt` | google-auth[requests] | 路由保留，Vertex 对话 Provider 报告未就绪 |
+
+全量安装（普通用户；与一键安装脚本一致）：
+
+```bash
+python -m pip install -r aion-chat/requirements-full.txt
+```
+
+只装核心（聊天、记忆与设置；需要其他能力时再按上面的表格补装对应可选组）：
+
+```bash
+python -m pip install -r aion-chat/requirements.txt
+```
+
+例如补装语音组：
+
+```bash
+python -m pip install -r aion-chat/requirements-optional/voice.txt
+```
+
+根目录的 `install.bat`、`一键安装环境.bat`、`离线安装环境.bat` 都安装 `requirements-full.txt`，文件名、启动入口与参数不变。离线脚本在 pip 之前先运行 `scripts/validate_vendor.py` 做清单结构校验（不哈希全部文件），缺包或版本不符时直接失败并列出相关包名。开发与测试依赖（`pytest`、`pytest-timeout`、`packaging`）见 `aion-chat/requirements-dev.txt` 与 `aion-chat/TESTING.md`。
 
 ## 配置与密钥
 
@@ -786,7 +821,7 @@ python scripts/import_legacy_settings.py --data-dir aion-chat/data --apply --for
 195. **聊天面板音乐播放** — AI 在聊天面板中点歌时（`[MUSIC:xxx]` 指令），自动触发页内在线播放并显示音乐卡片
 196. **章节目录** — 左上角「☰ 目录」按钮展开章节列表弹窗，可快速跳转到任意章节
 197. **进度记忆** — 每次切换章节或关闭页面自动保存阅读进度（当前章节索引），重新打开自动恢复到上次阅读位置
-198. **依赖库** — `ebooklib`（EPUB 解析）、`beautifulsoup4` + `lxml`（HTML 内容提取），已包含在 `requirements.txt` 中
+198. **依赖库** — `ebooklib`（EPUB 解析）、`beautifulsoup4`（HTML 内容提取，标准库 `html.parser`）；属于可选组 `requirements-optional/reading.txt`
 
 ### AI 陪伴阅读工作流程
 ```

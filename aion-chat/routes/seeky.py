@@ -14,14 +14,14 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from ai_providers import CLI_STATUS_PREFIX, stream_ai
-from config import DEFAULT_MODEL, MODELS, load_worldbook
+from config import default_model_key, model_catalog_entries, load_worldbook
 from database import get_db
 from memory import get_embedding, _pack_embedding
 from ws import manager
 
 
 router = APIRouter(prefix="/api/seeky", tags=["seeky"])
-DEFAULT_SEEKY_MODEL = DEFAULT_MODEL
+DEFAULT_SEEKY_MODEL = default_model_key()
 
 DEFAULT_SEEKY_PERSONA = """你是 Seeky，一只住在 AionsHome 里的数据小鲸鱼，也是一只独立的桌面宠物。
 你不扮演 Aion 或 Connor，也不读取他们的聊天记录。你的记忆、对话和配置都属于 Seeky 自己。
@@ -87,7 +87,7 @@ def _normalize_config(row: aiosqlite.Row | None = None) -> dict:
             "context_limit": 40,
             "updated_at": time.time(),
         }
-    model = row["model"] if row["model"] in MODELS else DEFAULT_SEEKY_MODEL
+    model = row["model"] if row["model"] in model_catalog_entries() else DEFAULT_SEEKY_MODEL
     return {
         "name": row["name"] or "Seeky",
         "persona": row["persona"] or DEFAULT_SEEKY_PERSONA,
@@ -1258,7 +1258,7 @@ async def get_config():
 @router.put("/config")
 async def update_config(body: SeekyConfigUpdate):
     await _ensure_schema()
-    model = body.model if body.model in MODELS else DEFAULT_SEEKY_MODEL
+    model = body.model if body.model in model_catalog_entries() else DEFAULT_SEEKY_MODEL
     config = {
         "name": (body.name or "Seeky").strip() or "Seeky",
         "persona": body.persona.strip() or DEFAULT_SEEKY_PERSONA,

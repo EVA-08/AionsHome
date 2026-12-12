@@ -135,7 +135,7 @@ class BackgroundScheduleNoticesTests(unittest.IsolatedAsyncioTestCase):
              patch.object(schedule, "_process_background_reply_commands", AsyncMock(side_effect=lambda text, **kw: text)), \
              patch.object(schedule, "_broadcast_trigger_debug", AsyncMock()), \
              patch.object(mgr, "_save_to_chatroom", save_to_chatroom), \
-             patch("camera.acquire_prompt_monitor_context", AsyncMock(return_value=fake_monitor_ctx)), \
+             patch("camera.wake.acquire_prompt_monitor_context", AsyncMock(return_value=fake_monitor_ctx)), \
              patch("chatroom.build_connor_group_context", AsyncMock(return_value=([{"role": "user", "content": "ctx"}], None))), \
              patch("app_supervision_ai.inject_app_supervision_context", lambda msgs: None), \
              patch("peer_dm_wake.start_peer_dm", deliver_peer):
@@ -158,7 +158,7 @@ class BackgroundScheduleNoticesTests(unittest.IsolatedAsyncioTestCase):
     async def test_autonomy_chatroom_monitor_only_emits_notice_without_blank_bubble(self):
         import autonomy
         import schedule
-        import routes.chatroom as chatroom_routes
+        import services.chatroom_ai_turns as chatroom_routes
 
         tempdir = tempfile.TemporaryDirectory()
         self.addCleanup(tempdir.cleanup)
@@ -199,7 +199,7 @@ class BackgroundScheduleNoticesTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(schedule, "get_db", lambda: aiosqlite.connect(db_path)), \
              patch.object(schedule, "get_schedule_origin_name", return_value="Connor"), \
              patch.object(schedule.manager, "broadcast", broadcast), \
-             patch("routes.chat._process_home_commands", passthrough), \
+             patch("services.chat_commands.process_home_commands", passthrough), \
              patch.object(schedule, "_process_background_wechat_commands", passthrough), \
              patch.object(schedule, "process_band_vibration", passthrough), \
              patch.object(schedule, "process_hug_pillow_commands", passthrough), \

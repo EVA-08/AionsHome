@@ -190,10 +190,11 @@ class ActiveWindowPersistenceTests(unittest.IsolatedAsyncioTestCase):
 
 class ActiveWindowWiringTests(unittest.TestCase):
     def test_routes_use_persistent_recorders_and_no_longer_set_routes_directly(self):
-        from routes import chat, chatroom
+        from routes.chatroom import legacy as chatroom
+        from services import chat_edit_resend, chat_history, chatroom_ai_turns
 
-        chat_source = inspect.getsource(chat)
-        chatroom_source = inspect.getsource(chatroom)
+        chat_source = inspect.getsource(chat_history) + inspect.getsource(chat_edit_resend)
+        chatroom_source = inspect.getsource(chatroom) + inspect.getsource(chatroom_ai_turns)
 
         self.assertGreaterEqual(chat_source.count("await record_aion_private_active()"), 2)
         self.assertGreaterEqual(chatroom_source.count("await record_chatroom_active("), 2)

@@ -17,7 +17,7 @@ from fastapi import APIRouter, UploadFile, File, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
-from config import DATA_DIR, load_worldbook, MODELS, DEFAULT_MODEL
+from config import DATA_DIR, load_worldbook, model_catalog_entries, default_model_key
 from database import get_db
 from ai_providers import stream_ai, CLI_STATUS_PREFIX
 from book import parse_epub, delete_book_files, build_annotate_text, BOOKS_DIR, _compute_segments, split_long_paragraphs
@@ -646,11 +646,12 @@ async def annotate_segment(book_id: str, ch_idx: int, body: AnnotateRequest):
     wb = load_worldbook()
     ai_name = wb.get("ai_name", "AI")
     connor_name = load_chatroom_config().get("connor_name", "Connor")
-    model_key = body.model_key or DEFAULT_MODEL
-    if model_key not in MODELS:
-        model_key = DEFAULT_MODEL
-    if model_key not in MODELS:
-        model_key = next(iter(MODELS)) if MODELS else None
+    catalog = model_catalog_entries()
+    model_key = body.model_key or default_model_key()
+    if model_key not in catalog:
+        model_key = default_model_key()
+    if model_key not in catalog:
+        model_key = next(iter(catalog)) if catalog else None
     if not model_key:
         raise HTTPException(500, "没有可用的 AI 模型")
 
@@ -744,11 +745,12 @@ async def annotate_all_segments(book_id: str, ch_idx: int, body: AnnotateAllRequ
     total = len(segments_meta)
 
     wb = load_worldbook()
-    model_key = body.model_key or DEFAULT_MODEL
-    if model_key not in MODELS:
-        model_key = DEFAULT_MODEL
-    if model_key not in MODELS:
-        model_key = next(iter(MODELS)) if MODELS else None
+    catalog = model_catalog_entries()
+    model_key = body.model_key or default_model_key()
+    if model_key not in catalog:
+        model_key = default_model_key()
+    if model_key not in catalog:
+        model_key = next(iter(catalog)) if catalog else None
     if not model_key:
         raise HTTPException(500, "没有可用的 AI 模型")
 
@@ -903,7 +905,7 @@ async def _run_aion_annotation(messages: list, model_key: str) -> tuple[str, str
 async def _run_connor_annotation(messages: list) -> tuple[str, str]:
     """执行 Connor 批注，根据 connor_model 配置或随机池选择模型，返回 (full_text, error_msg)"""
     try:
-        from routes.chatroom import _resolve_connor_chat_model
+        from services.connor import _resolve_connor_chat_model
 
         cfg = load_chatroom_config()
         _connor_key, _ = _resolve_connor_chat_model(cfg.get("connor_model"), allow_random=True)

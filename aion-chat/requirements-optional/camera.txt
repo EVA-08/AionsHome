@@ -1,0 +1,5 @@
+# camera: desktop capture, monitoring, snapshots and [CAM_CHECK].
+# numpy is deliberately shared with the voice group; both declarations must
+# stay identical (enforced by test_requirements_layout.py).
+opencv-python>=4.9,<5
+numpy>=1.26,<3

@@ -10,7 +10,7 @@ from datetime import datetime
 
 import aiosqlite
 
-from config import DB_PATH, DEFAULT_MODEL, MODELS, load_worldbook, SETTINGS, resolve_model_transport_mode
+from config import DB_PATH, default_model_key, model_catalog_entries, load_worldbook, SETTINGS, resolve_model_transport_mode
 from database import get_db
 from active_window_state import last_user_private_conversation
 from ws import manager
@@ -24,8 +24,6 @@ from compositions import process_compositions
 from rps import process_rps_commands
 from ai_providers import stream_ai, CLI_STATUS_PREFIX
 from memory import recall_memories, format_recalled_memories_for_prompt
-from music import search_songs, get_audio_url, is_music_available
-from routes.music import MUSIC_CMD_PATTERN
 from schedule_history import finish_schedule
 from stream_safety import (
     CHAT_STREAM_POLICY,
@@ -42,7 +40,6 @@ from proactive_companionship import (
 )
 from safe_live_stream import consume_safe_live_stream
 from realtime_stream_transport import RealtimeTransportOutcome, consume_realtime_transport
-from autonomy_state import autonomy_prompt_text
 from peer_dm import PEER_DM_HINT
 from peer_dm_wake import WakePeerReply
 from wechat_bridge import (
@@ -53,6 +50,26 @@ from wechat_bridge import (
 
 log = logging.getLogger("schedule")
 BACKGROUND_CLI_META = {"antigravity_print_timeout": "90s"}
+
+# Same public pattern as ``routes.music``; kept local so the core schedule
+# module never imports the optional music routes (#102).
+MUSIC_CMD_PATTERN = re.compile(r"\[MUSIC:(.+?)\]")
+
+
+def _music_available() -> bool:
+    """Whether the optional music group can resolve NetEase requests (#102)."""
+    try:
+        from music import is_music_available
+    except Exception:
+        return False
+    return is_music_available()
+
+
+async def autonomy_prompt_text(actor: str) -> str:
+    """Delegate lazily so importing this module does not initialize ``autonomy``."""
+    from autonomy.state import autonomy_prompt_text as _autonomy_prompt_text
+
+    return await _autonomy_prompt_text(actor)
 
 
 def proactive_monitor_card_title(actor_name: str, snapshot_attachment) -> str:
@@ -129,7 +146,7 @@ def _new_background_meta() -> dict:
 def _load_connor_stream_runtime():
     """Resolve Connor's route-owned model stream without creating an import cycle."""
     from chatroom import load_chatroom_config
-    from routes.chatroom import _resolve_connor_model, _stream_connor_model
+    from services.connor import _resolve_connor_model, _stream_connor_model
 
     return _resolve_connor_model, _stream_connor_model, load_chatroom_config
 
@@ -611,7 +628,7 @@ class ScheduleManager:
             if not conv:
                 return
             conv_id = conv["id"]
-            model_key = conv["model"] or DEFAULT_MODEL
+            model_key = conv["model"] or default_model_key()
 
         # 聊天室来源的闹铃，优先用聊天室配置的 Aion 模型
         if is_chatroom and origin != "connor":
@@ -696,7 +713,7 @@ class ScheduleManager:
                 prefix[-1]["content"] += f"\n系统当前的准确时间是 {now_str}"
 
             abilities = []
-            if is_music_available():
+            if _music_available():
                 abilities.append("[MUSIC:歌曲名 歌手名] — 点歌/推荐音乐。系统自动展示播放卡片并自动播放，不要在指令外重复歌曲信息。可同时用多个。")
             if is_proactive and is_capability_enabled('web_cards'):
                 abilities.append(WEB_CARD_PROMPT)
@@ -778,7 +795,7 @@ class ScheduleManager:
 
             _resolve_connor_model, _stream_connor_model, _lcc_cr = _load_connor_stream_runtime()
             _cfg_cr = _lcc_cr()
-            _picked = pick_random_model_from_pool("connor", _cfg_cr, available_models=MODELS, require_vision=need_vision)
+            _picked = pick_random_model_from_pool("connor", _cfg_cr, available_models=model_catalog_entries(), require_vision=need_vision)
             _connor_model = _resolve_connor_model(_picked or _cfg_cr.get("connor_model"))
             debug_model_key = _connor_model
 
@@ -860,6 +877,9 @@ class ScheduleManager:
             for keyword in music_matches:
                 keyword = keyword.strip()
                 try:
+                    # Call-site import: the music group may be missing (#102).
+                    from music import get_audio_url, search_songs
+
                     results = search_songs(keyword, limit=5)
                     if results:
                         song = results[0]
@@ -952,7 +972,7 @@ class ScheduleManager:
         sender = "connor" if origin == "connor" else "aion"
 
         # 尝试截图。手机源必须等待本轮 request_id 对应的新照片。
-        from camera import (
+        from camera.wake import (
             acquire_prompt_monitor_context,
         )
         monitor_context = await acquire_prompt_monitor_context(
@@ -975,7 +995,7 @@ class ScheduleManager:
             if not conv:
                 return
             conv_id = conv["id"]
-            model_key = conv["model"] or DEFAULT_MODEL
+            model_key = conv["model"] or default_model_key()
 
         # 聊天室来源的监控，优先用聊天室配置的 Aion 模型
         if is_chatroom and origin != "connor":
@@ -1094,7 +1114,7 @@ class ScheduleManager:
                 prefix[-1]["content"] += f"\n系统当前的准确时间是 {now_str}"
 
             abilities = []
-            if is_music_available():
+            if _music_available():
                 abilities.append("[MUSIC:歌曲名 歌手名] — 点歌/推荐音乐。系统自动展示播放卡片并自动播放，不要在指令外重复歌曲信息。可同时用多个。")
             if is_proactive and is_capability_enabled('web_cards'):
                 abilities.append(WEB_CARD_PROMPT)
@@ -1148,7 +1168,7 @@ class ScheduleManager:
 
             _resolve_connor_model, _stream_connor_model, _lcc_cr = _load_connor_stream_runtime()
             _cfg_cr = _lcc_cr()
-            _picked = pick_random_model_from_pool("connor", _cfg_cr, available_models=MODELS, require_vision=need_vision)
+            _picked = pick_random_model_from_pool("connor", _cfg_cr, available_models=model_catalog_entries(), require_vision=need_vision)
             _connor_model = _resolve_connor_model(_picked or _cfg_cr.get("connor_model"))
             debug_model_key = _connor_model
 
@@ -1229,6 +1249,9 @@ class ScheduleManager:
             for keyword in music_matches:
                 keyword = keyword.strip()
                 try:
+                    # Call-site import: the music group may be missing (#102).
+                    from music import get_audio_url, search_songs
+
                     results = search_songs(keyword, limit=5)
                     if results:
                         song = results[0]
@@ -1517,7 +1540,10 @@ async def _process_background_reply_commands(
     from capabilities import is_capability_enabled
     from context_builder import extract_image_command
     from generation_control import spawn_generation_task
-    from routes.chat import _hug_pillow_sys_msg, _process_home_commands
+    from services.chat_commands import (
+        hug_pillow_sys_msg as _hug_pillow_sys_msg,
+        process_home_commands as _process_home_commands,
+    )
     from svakom_ai import process_commands as process_svakom_commands
 
     # Always extract, including disabled/revoked replies. Never grant fresh permission here.
@@ -1601,10 +1627,10 @@ async def _process_background_reply_commands(
     cleaned = strip_reaction_commands(cleaned)
     if image_prompt and source_id and is_capability_enabled("image_gen"):
         if target_type == "chatroom":
-            from routes.chatroom import _chatroom_image_gen
+            from services.chatroom_turn_followups import _chatroom_image_gen
             spawn_generation_task(_chatroom_image_gen(source_id, sender, image_prompt, is_selfie))
         else:
-            from routes.chat import _do_image_gen
+            from services.chat_stream import _do_image_gen
             spawn_generation_task(_do_image_gen(source_id, ai_msg_id, image_prompt, is_selfie))
     return cleaned
 

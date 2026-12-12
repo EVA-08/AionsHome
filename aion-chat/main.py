@@ -35,7 +35,7 @@ logging.getLogger("uvicorn.access").addFilter(_QuietCamFilter())
 logging.getLogger("asyncio").setLevel(logging.CRITICAL)
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 
-from config import BASE_DIR, DATA_DIR, PUBLIC_DIR, UPLOADS_DIR, ALBUM_IMAGES_DIR, IMAGE_ANCHORS_DIR, SONGS_DIR, CODEX_UPLOADS_DIR, SCREENSHOTS_DIR, load_cam_config, get_integration
+from config import BASE_DIR, DATA_DIR, PUBLIC_DIR, UPLOADS_DIR, ALBUM_IMAGES_DIR, IMAGE_ANCHORS_DIR, SONGS_DIR, CODEX_UPLOADS_DIR, SCREENSHOTS_DIR, get_integration
 from database import init_db, get_db
 from active_window_state import restore_active_windows
 from agy_usage import UsageMonitor, monitor as agy_usage_monitor
@@ -45,19 +45,16 @@ from codex_app_server import query_codex_quota
 from ws import manager
 from system_logs import router as system_logs_router
 from security_access import SecurityAccessMiddleware, SecurityAccessService
-from camera import cam
 from voice import voice
 from schedule import schedule_mgr
 
-from routes import chat, cam as cam_routes, files, settings, memories
+from routes import chat, files, settings, memories
 from routes import memory_library
 from routes import user_profile
 import post_sentinel
 import kitchen_sentinel
 from routes import kitchen as kitchen_routes
 from routes import voice as voice_routes
-from routes import music as music_routes
-from routes import music_station as music_station_routes
 from routes import taobao as taobao_routes
 from routes import album as album_routes
 from routes import schedule as schedule_routes
@@ -69,12 +66,10 @@ from routes import heart_whispers as heart_whispers_routes
 from routes import moments as moments_routes
 from routes import diary as diary_routes
 from routes import activity as activity_routes
-from routes import book as book_routes
 from routes import theater as theater_routes
 from routes import date_theater as date_theater_routes
 from routes import ghost_forest as ghost_forest_routes
 from routes import gift as gift_routes
-from routes import fund as fund_routes
 from routes import wallpaper as wallpaper_routes
 from routes import playground as playground_routes
 from routes import chatroom as chatroom_routes
@@ -91,7 +86,6 @@ from routes import health as health_routes
 from routes import band_commands as band_commands_routes
 from routes import phone_screen as phone_screen_routes
 from routes import floating_chat as floating_chat_routes
-from routes import phone_camera as phone_camera_routes
 from routes import search as search_routes
 from routes import autonomy as autonomy_routes
 from routes import persona_evolution as persona_evolution_routes
@@ -116,8 +110,6 @@ from memory import auto_digest, close_embedding_client
 from memory_compression import migrate_legacy_daily_capsules
 from memory_compression_scheduler import auto_calendar_compression_loop
 from chatroom import _connor_1v1_auto_digest_loop, get_chatroom_names
-from fund import fund_scheduler
-from music_station import init_music_station
 from autonomy import idle_autonomy_mgr
 from visitor_lounge.board_patrol import board_patrol_mgr
 from persona_evolution import main_ai_persona_evolution_loop, connor_persona_evolution_loop
@@ -128,6 +120,7 @@ from wechat_mode_dispatcher import wechat_mode_dispatcher
 from qq_social_process import supervise as supervise_qq_social
 from routes import qq_social as qq_social_routes
 from routes import mood_status as mood_status_routes
+import optional_assembly
 
 
 security_access_service = SecurityAccessService(DATA_DIR / "security_access")
@@ -189,9 +182,13 @@ async def lifespan(app: FastAPI):
     except Exception:
         logging.getLogger(__name__).exception("Post-sentinel startup skipped")
     await kitchen_sentinel.start()
-    imported_music_requests = await init_music_station()
-    if imported_music_requests:
-        print(f"[music_station] 已补入 {imported_music_requests} 条历史点歌记录")
+    # The 点歌台 storage belongs to the optional music group (#102).
+    if assembled_groups.is_ready("music"):
+        from music_station import init_music_station
+
+        imported_music_requests = await init_music_station()
+        if imported_music_requests:
+            print(f"[music_station] 已补入 {imported_music_requests} 条历史点歌记录")
     await restore_active_windows()
     migrated_legacy_capsules = await migrate_legacy_daily_capsules()
     if migrated_legacy_capsules["main"] or migrated_legacy_capsules["chatroom"]:
@@ -201,18 +198,6 @@ async def lifespan(app: FastAPI):
             f"聊天室 {migrated_legacy_capsules['chatroom']} 条"
         )
     loop = asyncio.get_event_loop()
-    cam.set_event_loop(loop)
-    cam_cfg = load_cam_config()
-    if cam_cfg.get("monitor_enabled"):
-        if cam_cfg.get("active_source") == "esp32":
-            cam.open_esp32()
-        elif cam_cfg.get("active_source") == "phone":
-            # Android camera arming is intentionally not restored after a
-            # process restart; monitoring may run and report capture failure.
-            cam.running = False
-        else:
-            cam.open_camera(cam_cfg["camera_index"])
-        cam.start_monitoring()
     # 语音模块初始化
     voice.set_event_loop(loop)
     voice.set_ws_manager(manager)
@@ -229,9 +214,8 @@ async def lifespan(app: FastAPI):
         pc_display_tracker.start()
     except Exception as e:
         print(f"[PCDisplay] ❌ 启动异常: {e}")
-    # 基金监控定时任务
-    fund_scheduler.set_event_loop(loop)
-    fund_scheduler.start()
+    # 可选依赖组（基金、摄像头）的后台任务：仅在对应组就绪时启动。
+    assembled_groups.start(loop)
     # 自动记忆总结定时任务
     digest_task = asyncio.create_task(_auto_digest_loop())
     cr_digest_task = asyncio.create_task(_connor_1v1_auto_digest_loop())
@@ -289,12 +273,11 @@ async def lifespan(app: FastAPI):
                 cr_digest_task, digest_task, compression_task,
                 return_exceptions=True,
             )
-            fund_scheduler.stop()
+            assembled_groups.stop()
             pc_display_tracker.stop()
             pc_tracker.stop()
             schedule_mgr.stop()
             voice.stop()
-            cam.close_camera()
         finally:
             await close_embedding_client()
 
@@ -358,7 +341,6 @@ app.mount("/aion-pet", StaticFiles(directory=str(BASE_DIR.parent / "AionPet")), 
 # 路由
 app.include_router(chat.router)
 app.include_router(system_logs_router)
-app.include_router(cam_routes.router)
 app.include_router(files.router)
 from network_check import router as network_check_router
 app.include_router(network_check_router)
@@ -376,8 +358,6 @@ app.include_router(memory_library.router)
 app.include_router(user_profile.router)
 app.include_router(kitchen_routes.router)
 app.include_router(voice_routes.router)
-app.include_router(music_routes.router)
-app.include_router(music_station_routes.router)
 app.include_router(taobao_routes.router)
 app.include_router(album_routes.router)
 app.include_router(schedule_routes.router)
@@ -389,12 +369,15 @@ app.include_router(heart_whispers_routes.router)
 app.include_router(moments_routes.router)
 app.include_router(diary_routes.router)
 app.include_router(activity_routes.router)
-app.include_router(book_routes.router)
 app.include_router(theater_routes.router)
 app.include_router(date_theater_routes.router)
 app.include_router(ghost_forest_routes.router)
 app.include_router(gift_routes.router)
-app.include_router(fund_routes.router)
+# Optional dependency groups (#97). The shared seam reads dependency_groups and
+# registers each installed group's routes; missing groups are skipped (their
+# API is 404) and logged once. Later group tickets add an entry to
+# optional_assembly.GROUP_ASSEMBLIES instead of duplicating this block.
+assembled_groups = optional_assembly.assemble_optional_groups(app)
 app.include_router(wallpaper_routes.router)
 app.include_router(playground_routes.router)
 app.include_router(chatroom_routes.router)
@@ -419,7 +402,6 @@ app.include_router(health_routes.router)
 app.include_router(band_commands_routes.router)
 app.include_router(phone_screen_routes.router)
 app.include_router(floating_chat_routes.router)
-app.include_router(phone_camera_routes.router)
 app.include_router(search_routes.router)
 app.include_router(autonomy_routes.router)
 app.include_router(persona_evolution_routes.router)
@@ -495,14 +477,15 @@ async def album_page():
     return FileResponse(BASE_DIR / "static" / "album.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
 
-@app.get("/music-station")
-async def music_station_page():
-    return FileResponse(BASE_DIR / "static" / "music-station.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
+if assembled_groups.is_ready("music"):
+    @app.get("/music-station")
+    async def music_station_page():
+        return FileResponse(BASE_DIR / "static" / "music-station.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
 
-@app.get("/music-box")
-async def music_box_page():
-    return FileResponse(BASE_DIR / "static" / "music-box.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
+    @app.get("/music-box")
+    async def music_box_page():
+        return FileResponse(BASE_DIR / "static" / "music-box.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
 
 @app.get("/taobao")
@@ -578,13 +561,14 @@ async def memory_compression_page():
 async def schedule_page():
     return FileResponse(BASE_DIR / "static" / "schedule.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/camera")
-async def camera_page():
-    return FileResponse(BASE_DIR / "static" / "camera.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
+if assembled_groups.is_ready("camera"):
+    @app.get("/camera")
+    async def camera_page():
+        return FileResponse(BASE_DIR / "static" / "camera.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/monitor-logs")
-async def monitor_logs_page():
-    return FileResponse(BASE_DIR / "static" / "monitor-logs.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
+    @app.get("/monitor-logs")
+    async def monitor_logs_page():
+        return FileResponse(BASE_DIR / "static" / "monitor-logs.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
 @app.get("/location")
 async def location_page():
@@ -610,13 +594,14 @@ async def activity_logs_page():
 async def family_dynamics_page():
     return FileResponse(BASE_DIR / "static" / "family-dynamics.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/reading")
-async def reading_page():
-    return FileResponse(BASE_DIR / "static" / "reading.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
-
 @app.get("/theater")
 async def theater_page():
     return FileResponse(BASE_DIR / "static" / "theater.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
+
+if assembled_groups.is_ready("reading"):
+    @app.get("/reading")
+    async def reading_page():
+        return FileResponse(BASE_DIR / "static" / "reading.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
 @app.get("/date-theater")
 async def date_theater_page():
@@ -630,9 +615,10 @@ async def ghost_forest_page():
 async def gift_page():
     return FileResponse(BASE_DIR / "static" / "gift.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
-@app.get("/fund")
-async def fund_page():
-    return FileResponse(BASE_DIR / "static" / "fund.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
+if assembled_groups.is_ready("finance"):
+    @app.get("/fund")
+    async def fund_page():
+        return FileResponse(BASE_DIR / "static" / "fund.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
 @app.get("/wallpaper")
 async def wallpaper_page():

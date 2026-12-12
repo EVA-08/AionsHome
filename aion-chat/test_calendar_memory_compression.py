@@ -153,7 +153,7 @@ class CalendarCompressionCandidateTests(unittest.IsolatedAsyncioTestCase):
             }]}]
         })
         with patch.object(memory_compression, "get_db", self._connect), patch.object(
-            memory_compression, "MODELS", {"cheap": {"provider": "test"}}
+            memory_compression, "model_catalog_entries", return_value={"cheap": {"provider": "test"}}
         ), patch.object(memory_compression, "_call_compression_model", model), patch.object(
             memory_compression, "_embedding_for_content", AsyncMock(return_value=None)
         ), patch.object(memory_compression, "load_worldbook", return_value={
@@ -383,7 +383,7 @@ class CalendarCompressionRunTests(unittest.IsolatedAsyncioTestCase):
         model_call = AsyncMock()
         with patch.object(memory_compression, "get_db", self._connect), patch.object(
             memory_compression, "_call_compression_model", model_call
-        ), patch.object(memory_compression, "MODELS", {"cheap": {"provider": "test"}}):
+        ), patch.object(memory_compression, "model_catalog_entries", return_value={"cheap": {"provider": "test"}}):
             result = await memory_compression.run_calendar_compression(
                 "main", "daily", "cheap", now_ts=local_ts("2026-07-16 05:00")
             )
@@ -404,7 +404,7 @@ class CalendarCompressionRunTests(unittest.IsolatedAsyncioTestCase):
                     "reflection": reflection,
                 })
                 with patch.object(memory_compression, "get_db", self._connect), patch.object(
-                    memory_compression, "MODELS", {"cheap": {"provider": "test"}}
+                    memory_compression, "model_catalog_entries", return_value={"cheap": {"provider": "test"}}
                 ), patch.object(memory_compression, "_call_compression_model", model), patch.object(
                     memory_compression, "_embedding_for_content", AsyncMock(return_value=None)
                 ), patch.object(manager, "broadcast", AsyncMock(side_effect=RuntimeError("offline"))):
@@ -435,7 +435,7 @@ class CalendarCompressionRunTests(unittest.IsolatedAsyncioTestCase):
         model_call = AsyncMock(side_effect=generate)
         with patch.object(memory_compression, "get_db", self._connect), patch.object(
             memory_compression, "_RUN_LOCKS", {}
-        ), patch.object(memory_compression, "MODELS", {"cheap": {"provider": "test"}}), patch.object(
+        ), patch.object(memory_compression, "model_catalog_entries", return_value={"cheap": {"provider": "test"}}), patch.object(
             memory_compression, "_call_compression_model", model_call
         ), patch.object(memory_compression, "_embedding_for_content", AsyncMock(return_value=None)):
             first = asyncio.create_task(memory_compression.run_calendar_compression(
@@ -478,7 +478,7 @@ class CalendarCompressionRunTests(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(memory_compression, "get_db", self._connect), patch.object(
             memory_compression, "run_calendar_compression", fake_run
-        ), patch.object(memory_compression, "MODELS", {"cheap": {"provider": "test"}}):
+        ), patch.object(memory_compression, "model_catalog_entries", return_value={"cheap": {"provider": "test"}}):
             first = await memory_compression.create_calendar_compression_job(
                 "main", "daily", "cheap"
             )
@@ -525,7 +525,7 @@ class CalendarCompressionRunTests(unittest.IsolatedAsyncioTestCase):
         )
         with patch.object(memory_compression, "get_db", self._connect), patch.object(
             memory_compression, "_call_compression_model", model_call
-        ), patch.object(memory_compression, "MODELS", {"cheap": {"provider": "test"}}), patch.object(
+        ), patch.object(memory_compression, "model_catalog_entries", return_value={"cheap": {"provider": "test"}}), patch.object(
             memory_compression, "_embedding_for_content", AsyncMock(return_value=None)
         ):
             result = await memory_compression.run_calendar_compression(
@@ -580,7 +580,7 @@ class CalendarCompressionRunTests(unittest.IsolatedAsyncioTestCase):
                 {'content': '一起做饭', 'source_memory_ids': parents}
             ]}]})
             with patch.object(memory_compression, 'get_db', self._connect), patch.object(
-                memory_compression, 'MODELS', {'cheap': {'provider': 'test'}}
+                memory_compression, 'model_catalog_entries', return_value={'cheap': {'provider': 'test'}}
             ), patch.object(memory_compression, '_call_compression_model', model):
                 result = await memory_compression.run_calendar_compression(
                     'main', 'daily', 'cheap', now_ts=local_ts('2026-07-16 05:00'))
@@ -601,7 +601,7 @@ class CalendarCompressionRunTests(unittest.IsolatedAsyncioTestCase):
             {'period': '2026-07-08', 'memories': []},
         ]})
         with patch.object(memory_compression, 'get_db', self._connect), patch.object(
-            memory_compression, 'MODELS', {'cheap': {'provider': 'test'}}
+            memory_compression, 'model_catalog_entries', return_value={'cheap': {'provider': 'test'}}
         ), patch.object(memory_compression, '_call_compression_model', model):
             result = await memory_compression.run_calendar_compression(
                 'main', 'daily', 'cheap', now_ts=local_ts('2026-07-16 05:00'))
@@ -622,7 +622,7 @@ class CalendarCompressionRunTests(unittest.IsolatedAsyncioTestCase):
             "reflection": reflection,
         })
         with patch.object(memory_compression, "get_db", self._connect), patch.object(
-            memory_compression, "MODELS", {"cheap": {"provider": "test"}}
+            memory_compression, "model_catalog_entries", return_value={"cheap": {"provider": "test"}}
         ), patch.object(memory_compression, "_call_compression_model", model), patch.object(
             memory_compression, "_embedding_for_content", AsyncMock(return_value=None)
         ), patch.object(memory_compression, "load_worldbook", return_value={
@@ -673,7 +673,7 @@ class CalendarCompressionRunTests(unittest.IsolatedAsyncioTestCase):
                 })
                 embedding = AsyncMock()
                 with patch.object(memory_compression, "get_db", self._connect), patch.object(
-                    memory_compression, "MODELS", {"cheap": {"provider": "test"}}
+                    memory_compression, "model_catalog_entries", return_value={"cheap": {"provider": "test"}}
                 ), patch.object(memory_compression, "_call_compression_model", model), patch.object(
                     memory_compression, "_embedding_for_content", embedding
                 ):
@@ -706,7 +706,7 @@ class CalendarCompressionRunTests(unittest.IsolatedAsyncioTestCase):
         )
         with patch.object(memory_compression, "get_db", self._connect), patch.object(
             memory_compression, "_call_compression_model", model_call
-        ), patch.object(memory_compression, "MODELS", {"cheap": {"provider": "test"}}):
+        ), patch.object(memory_compression, "model_catalog_entries", return_value={"cheap": {"provider": "test"}}):
             result = await memory_compression.run_calendar_compression(
                 "main", "daily", "cheap", now_ts=local_ts("2026-07-16 05:00")
             )

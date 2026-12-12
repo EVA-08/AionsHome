@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 from fastapi import FastAPI
 import ai_providers
+import memory
 import system_logs
 
 
@@ -117,7 +118,7 @@ class SystemLogTests(unittest.IsolatedAsyncioTestCase):
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(respond), trust_env=False)
         meta = {}
-        with patch("ai_providers.httpx.AsyncClient", return_value=client):
+        with patch("providers.http.httpx.AsyncClient", return_value=client):
             chunks = [c async for c in ai_providers.call_custom_openai(
                 [{"role": "user", "content": "wake up"}],
                 {"base_url": "https://relay.example/v1", "model": "test-model"},
@@ -163,8 +164,12 @@ class SystemLogTests(unittest.IsolatedAsyncioTestCase):
         snapshot = dict(enabled=True,epoch=1,items=[],menus=[],proposals=[],preferences={},pending=[],errors=[])
         def generate(messages):
             return ai_providers.stream_ai(messages,"test-model",meta)
-        with patch.dict(ai_providers.MODELS,{"test-model":{"provider":"custom_openai","model":"test","base_url":"https://relay.example/v1"}}), \
-             patch.object(ai_providers.httpx,"AsyncClient",side_effect=client), \
+        route = {"provider":"custom_openai","model":"test","base_url":"https://relay.example/v1"}
+        with patch.object(ai_providers, "model_config", side_effect=lambda key: route if key == "test-model" else None), \
+             patch.object(ai_providers, "model_catalog_entries", return_value={"test-model": route}), \
+             patch.object(ai_providers, "resolve_model_key", side_effect=lambda key: key), \
+             patch.object(ai_providers, "is_model_deprecated", return_value=False), \
+             patch("providers.http.httpx.AsyncClient", side_effect=client), \
              patch.object(ai_providers,"with_current_device_context",side_effect=lambda msgs:msgs+[{"role":"user","content":"当前设备样例"}]), \
              patch.object(kitchen_chat.kitchen,"enabled",return_value=True), \
              patch.object(kitchen_chat.kitchen,"state",AsyncMock(return_value=snapshot)), \
@@ -259,6 +264,33 @@ class SystemLogTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(entries), 1)
         self.assertEqual(entries[0]["model"], "sentinel-test")
         self.assertNotIn("secret-test-key", json.dumps(entries))
+
+    async def test_codex_sentinel_calls_are_logged_once(self):
+        from memory import _call_sentinel_text
+        from providers import build_registry
+        from providers.cli import CliEvent
+
+        def factory(_request):
+            async def stream():
+                yield CliEvent("text_delta", text="stay")
+                yield CliEvent("exit", exit_code=0)
+
+            return stream()
+
+        registry = build_registry(
+            {},
+            lambda _name: "",
+            models={},
+            transports={"cli": factory, "codex_sentinel": {"temp_workspace": True}},
+        )
+        with patch.object(memory, "_sentinel_registry", return_value=registry):
+            result = await _call_sentinel_text(
+                {"provider": "codex", "model": "gpt-6-luna"}, "Should I wake up?"
+            )
+        self.assertEqual(result, "stay")
+        entries = system_logs.list_logs()
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["model"], "gpt-6-luna")
 
 
 if __name__ == "__main__":

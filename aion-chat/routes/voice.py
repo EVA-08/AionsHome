@@ -1,5 +1,9 @@
 """
-语音唤醒路由：开关控制 + 状态查询 + AI说话通知 + 远程ASR
+语音路由：核心 ASR 上传 + 可选的本机唤醒控制
+
+``router`` (核心) 只包含不依赖声卡的上传转写端点，始终注册。
+``wake_router`` (voice 依赖组) 包含本机唤醒/通话控制，只有 voice 组就绪时
+由 ``optional_assembly`` 注册；组缺失时这些端点表现为 404 (#100)。
 """
 
 from fastapi import APIRouter, UploadFile, File
@@ -8,6 +12,7 @@ from voice import voice
 from asr import transcribe_audio
 
 router = APIRouter()
+wake_router = APIRouter()
 
 
 class VoiceToggle(BaseModel):
@@ -19,7 +24,7 @@ class AISpeakingNotify(BaseModel):
     speaking: bool
 
 
-@router.get("/api/voice/status")
+@wake_router.get("/api/voice/status")
 async def voice_status():
     return {
         "enabled": voice.enabled,
@@ -29,7 +34,7 @@ async def voice_status():
     }
 
 
-@router.post("/api/voice/toggle")
+@wake_router.post("/api/voice/toggle")
 async def voice_toggle(body: VoiceToggle):
     if body.enabled:
         voice.start(body.wake_word)
@@ -38,14 +43,14 @@ async def voice_toggle(body: VoiceToggle):
     return {"ok": True, "enabled": voice.enabled}
 
 
-@router.post("/api/voice/ai-speaking")
+@wake_router.post("/api/voice/ai-speaking")
 async def voice_ai_speaking(body: AISpeakingNotify):
     """前端通知：AI TTS 播放状态"""
     voice.notify_ai_speaking(body.speaking)
     return {"ok": True}
 
 
-@router.post("/api/voice/cam-check-start")
+@wake_router.post("/api/voice/cam-check-start")
 async def voice_cam_check_start():
     """前端通知：AI 触发了 CAM_CHECK"""
     voice.notify_cam_check_start()

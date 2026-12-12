@@ -35,14 +35,15 @@ class _FakeDbContext:
 
 class ChatroomWeChatSystemDisplayTests(unittest.IsolatedAsyncioTestCase):
     async def test_wechat_system_message_is_broadcast_for_realtime_frontend_display(self):
-        import routes.chatroom as chatroom_routes
+        import services.chatroom_turn_commands as chatroom_routes
+        import services.chatroom_turn_helpers as chatroom_helpers
 
         fake_db = _FakeDb()
         queue = asyncio.Queue()
         broadcast = AsyncMock()
 
-        with patch.object(chatroom_routes, "get_db", return_value=_FakeDbContext(fake_db)), \
-             patch.object(chatroom_routes.manager, "broadcast", broadcast):
+        with patch.object(chatroom_helpers, "get_db", return_value=_FakeDbContext(fake_db)), \
+             patch.object(chatroom_helpers.manager, "broadcast", broadcast):
             await chatroom_routes._chatroom_sys_msg(
                 "room-1",
                 "本条为微信消息：Companion：你看到的话回我一下",

@@ -14,7 +14,7 @@ import tabletop
 import tabletop_wallet as wallet
 from tabletop_reports import result_card, last_active_group
 from billiards.reports import save_chat_card
-from config import DATA_DIR, DEFAULT_MODEL, DB_PATH
+from config import DATA_DIR, default_model_key, DB_PATH
 from game_seeky import build_seeky_game_messages, collect_seeky_text, get_cached_seeky_name, load_seeky_profile
 from routes import doudizhu as companion
 from billiards.companionship import spoken_text, table_context_text
@@ -247,7 +247,7 @@ async def _ask_ai(state, player):
                                 f'{tabletop.KINDS[state["kind"]]}牌桌 JSON 决策')
     messages = list(messages) + [{'role': 'user', 'content': _prompt(state, player)}]
     for attempt in range(2):
-        raw = await companion._collect_ai_text(messages, player, state.get('model') or DEFAULT_MODEL)
+        raw = await companion._collect_ai_text(messages, player, state.get('model') or default_model_key())
         try:
             decision = companion._extract_json_object(raw)
             decision['speech'] = spoken_text(str(decision.get('speech') or ''))[:160]
@@ -304,7 +304,7 @@ async def _chat_reply(state, player):
         '如果牌局包含 wallet，所有金额数字都是整数分（100分=1元），对话里请换算成元。'
         f'\n真实可见牌局与最近桌边对话：{json.dumps(visible, ensure_ascii=False)}'
     )})
-    raw = await asyncio.wait_for(companion._collect_ai_text(messages, player, state.get('model') or DEFAULT_MODEL), 150)
+    raw = await asyncio.wait_for(companion._collect_ai_text(messages, player, state.get('model') or default_model_key()), 150)
     text = spoken_text(raw).strip()
     if not text:
         raise ValueError('没有收到可显示的回复')
@@ -390,7 +390,7 @@ async def new_table(kind: str, body: NewTable):
             state = wallet.open_table(DB_PATH, kind, players, body.wild, int(stake * 100))
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
-        state['model'] = companion.load_chatroom_config().get('aion_model') or DEFAULT_MODEL
+        state['model'] = companion.load_chatroom_config().get('aion_model') or default_model_key()
         _save(state)
         if state.get('wallet'):
             await _notify_wallets()

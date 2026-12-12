@@ -1,17 +1,29 @@
-"""Shared transcription for uploaded recordings and desktop voice wakeup."""
-import asyncio
-import io
-import json
+"""Shared transcription for uploaded recordings and desktop voice wakeup.
+
+The public entry point keeps its signature and visible behavior.  Provider
+selection, key resolution and the DashScope integration gate stay in this
+business module; the actual protocol work lives in ``providers.asr``.
+"""
 import re
-import shutil
-import subprocess
-import uuid
-import wave
 
 import httpx
 from websockets.asyncio.client import connect
 
-from config import SETTINGS, get_key, get_secret, integration_enabled
+import config as config_module
+from config import (
+    SETTINGS,
+    configured_fallbacks,
+    get_key,
+    get_secret,
+    integration_enabled,
+)
+from providers import AsrRequest, build_registry
+from providers.asr.base import to_pcm as _to_pcm
+from providers.errors import (
+    ConfigError as ProviderConfigError,
+    ProviderError,
+    TimeoutError as ProviderTimeoutError,
+)
 
 OPENAI_URL = 'https://api.siliconflow.cn/v1'
 OPENAI_MODEL = 'FunAudioLLM/SenseVoiceSmall'
@@ -44,118 +56,147 @@ def normalize_asr_settings(settings: dict) -> dict:
     return config
 
 
+def _asr_readiness(provider: str):
+    """Registry-backed ASR readiness; no independent key/switch logic here."""
+    snapshot = {
+        'integrations': {
+            'dashscope_asr': {
+                'enabled': bool(integration_enabled('dashscope_asr')),
+            }
+        }
+    }
+
+    def secret(name: str) -> str:
+        if name == 'asr_api_key':
+            return get_secret('asr_api_key') or get_key('siliconflow')
+        if name == 'siliconflow_key':
+            return get_key('siliconflow')
+        return get_secret(name)
+
+    return build_registry(snapshot, secret).asr_status(provider)
+
+
 def get_asr_config() -> dict:
     # The flat view intentionally has no key; only get_secret may resolve it.
     values = {**SETTINGS, 'asr_api_key': get_secret('asr_api_key')}
+    if not str(SETTINGS.get('asr_provider') or '').strip():
+        configured = config_module.configured_default('asr')
+        if configured in ('openai', 'dashscope'):
+            values['asr_provider'] = configured
     config = normalize_asr_settings(values)
-    if config['asr_provider'] == 'dashscope' and not integration_enabled('dashscope_asr'):
-        raise ValueError('DashScope 语音转写集成未开启')
+    status = _asr_readiness(config['asr_provider'])
+    if not status.enabled:
+        if config['asr_provider'] == 'dashscope':
+            raise ValueError('DashScope 语音转写集成未开启')
+        raise ValueError(status.reason or '语音转写集成未开启')
     if not config['asr_base_url']:
         config.update(asr_base_url=OPENAI_URL, asr_model=OPENAI_MODEL,
                       asr_api_key=get_key('siliconflow'))
-    if not config['asr_api_key']:
+    status = _asr_readiness(config['asr_provider'])
+    if not status.ready:
         raise ValueError('请先在设置中填写语音转文字 API Key')
     return config
 
 
-def _to_pcm(content: bytes) -> tuple[bytes, int]:
-    """Use mono PCM WAV directly; decode browser WebM/MP4 with FFmpeg."""
-    try:
-        with wave.open(io.BytesIO(content), 'rb') as audio:
-            if audio.getnchannels() == 1 and audio.getsampwidth() == 2:
-                return audio.readframes(audio.getnframes()), audio.getframerate()
-    except (wave.Error, EOFError):
-        pass
-    ffmpeg = shutil.which('ffmpeg')
-    if not ffmpeg:
-        raise RuntimeError('此录音格式需要 FFmpeg 转换，请安装 FFmpeg 并加入 PATH 后重启服务')
-    result = subprocess.run(
-        [ffmpeg, '-hide_banner', '-loglevel', 'error', '-i', 'pipe:0',
-         '-vn', '-ac', '1', '-ar', '16000', '-f', 's16le', 'pipe:1'],
-        input=content, capture_output=True, timeout=30,
-        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+def _asr_registry(config: dict):
+    """Compose the registry with the current config and the live WS factory.
+
+    ``connect`` is read at call time so tests (and callers) can inject a fake
+    connection factory through this module without touching provider code.
+    The snapshot also carries ``models.fallbacks.asr`` so explicit fallback is
+    a business decision, not an adapter-level one.
+    """
+    snapshot = dict(config)
+    snapshot['models'] = {
+        'fallbacks': {'asr': list(configured_fallbacks('asr'))}
+    }
+    return build_registry(snapshot, get_secret, transports={'ws': connect})
+
+
+def _asr_request_for(provider: str, *, content: bytes, filename: str, mime: str,
+                     timeout: float, config: dict | None = None) -> AsrRequest:
+    """Build the request for one explicit ASR attempt.
+
+    Each provider has its own endpoint/model/key defaults; the selected
+    provider keeps the legacy config resolution, while an explicit fallback
+    resolves its own defaults.
+    """
+    if config is not None and provider == config.get('asr_provider'):
+        return AsrRequest(
+            content=content,
+            model=config['asr_model'],
+            provider=provider,
+            base_url=config['asr_base_url'],
+            api_key=config['asr_api_key'],
+            filename=filename,
+            mime=mime,
+            timeout=timeout,
+        )
+    if provider == 'dashscope':
+        if not integration_enabled('dashscope_asr'):
+            raise ProviderConfigError(
+                'DashScope 语音转写集成未开启',
+                provider='dashscope',
+                capability='asr',
+            )
+        return AsrRequest(
+            content=content,
+            model=DASHSCOPE_MODEL,
+            provider='dashscope',
+            base_url=DASHSCOPE_URL,
+            api_key=get_secret('asr_api_key'),
+            filename=filename,
+            mime=mime,
+            timeout=timeout,
+        )
+    base_url = str(SETTINGS.get('asr_base_url') or '').strip()
+    model = str(SETTINGS.get('asr_model') or '').strip()
+    key = get_secret('asr_api_key')
+    if not (base_url and model and key):
+        base_url = base_url or OPENAI_URL
+        model = model or OPENAI_MODEL
+        key = key or get_key('siliconflow')
+    return AsrRequest(
+        content=content,
+        model=model,
+        provider='openai',
+        base_url=base_url,
+        api_key=key,
+        filename=filename,
+        mime=mime,
+        timeout=timeout,
     )
-    if result.returncode or not result.stdout:
-        raise ValueError('录音解码失败，请重新录音或使用 WAV 音频')
-    return result.stdout, 16000
-
-
-async def _dashscope_transcribe(content: bytes, config: dict) -> str:
-    pcm, sample_rate = await asyncio.to_thread(_to_pcm, content)
-    if not pcm:
-        raise ValueError('录音为空，请重新录音')
-    task_id = uuid.uuid4().hex
-    header = {'task_id': task_id, 'streaming': 'duplex'}
-    async with connect(config['asr_base_url'],
-                       additional_headers={'Authorization': f"Bearer {config['asr_api_key']}"},
-                       open_timeout=10, close_timeout=2) as socket:
-        await socket.send(json.dumps({
-            'header': {**header, 'action': 'run-task'},
-            'payload': {'task_group': 'audio', 'task': 'asr', 'function': 'recognition',
-                        'model': config['asr_model'], 'input': {},
-                        'parameters': {'format': 'pcm', 'sample_rate': sample_rate,
-                                       'language_hints': ['zh', 'en']}},
-        }))
-
-        async def receive():
-            event = json.loads(await socket.recv())
-            if event.get('header', {}).get('event') == 'task-failed':
-                error = event['header']
-                raise RuntimeError(f"阿里云语音识别失败：{error.get('error_code', '')} {error.get('error_message', '')}")
-            return event
-
-        while (await receive()).get('header', {}).get('event') != 'task-started':
-            pass
-
-        async def send_audio():
-            # Receive results concurrently so longer recordings cannot fill the receive queue.
-            for offset in range(0, len(pcm), 3200):
-                await socket.send(pcm[offset:offset + 3200])
-                await asyncio.sleep(0)
-            await socket.send(json.dumps({'header': {**header, 'action': 'finish-task'},
-                                          'payload': {'input': {}}}))
-
-        sender = asyncio.create_task(send_audio())
-        sentences = []
-        try:
-            while True:
-                event = await receive()
-                kind = event.get('header', {}).get('event')
-                if kind == 'task-finished':
-                    await sender
-                    return ''.join(sentences)
-                if kind == 'result-generated':
-                    sentence = event.get('payload', {}).get('output', {}).get('sentence') or {}
-                    if sentence.get('sentence_end') and not sentence.get('heartbeat'):
-                        sentences.append(sentence.get('text') or '')
-        finally:
-            if not sender.done():
-                sender.cancel()
-            await asyncio.gather(sender, return_exceptions=True)
 
 
 async def transcribe_audio(content: bytes, filename='audio.wav', mime='audio/wav', timeout=30) -> str:
     config = get_asr_config()
     if not content:
         raise ValueError('录音为空，请重新录音')
+    registry = _asr_registry(config)
+    chain = registry.fallback_chain('asr', primary=config['asr_provider'])
     try:
-        async with asyncio.timeout(timeout):
-            if config['asr_provider'] == 'dashscope':
-                text = await _dashscope_transcribe(content, config)
-            else:
-                url = config['asr_base_url']
-                if not url.endswith('/audio/transcriptions'):
-                    if httpx.URL(url).path in ('', '/'):
-                        url += '/v1'
-                    url += '/audio/transcriptions'
-                async with httpx.AsyncClient() as client:
-                    response = await client.post(
-                        url, headers={'Authorization': f"Bearer {config['asr_api_key']}"},
-                        files={'file': (filename, content, mime)},
-                        data={'model': config['asr_model'], 'language': 'zh'}, timeout=timeout,
+        if len(chain) <= 1:
+            # No explicit fallback: keep the pre-fallback call path exactly.
+            request = _asr_request_for(
+                config['asr_provider'],
+                content=content, filename=filename, mime=mime, timeout=timeout,
+                config=config,
+            )
+            result = await registry.asr(config['asr_provider']).transcribe(request)
+        else:
+            result = await registry.call_with_fallback(
+                'asr',
+                lambda name: registry.asr(name).transcribe(
+                    _asr_request_for(
+                        name,
+                        content=content, filename=filename, mime=mime, timeout=timeout,
+                        config=config,
                     )
-                    response.raise_for_status()
-                    text = response.json().get('text') or ''
-            return _EMOJI_RE.sub('', text).strip()
-    except TimeoutError:
+                ),
+                primary=config['asr_provider'],
+            )
+    except (ProviderTimeoutError, TimeoutError):
         raise RuntimeError('语音识别超时，请稍后重试') from None
+    except ProviderError as exc:
+        raise RuntimeError(str(exc)) from None
+    return _EMOJI_RE.sub('', result.text).strip()

@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
 from ai_providers import CLI_STATUS_PREFIX, stream_ai
-from config import DEFAULT_MODEL, MODELS, iter_visible_models, load_worldbook
+from config import visible_models, load_worldbook
 from database import get_db
 from date_theater import (
     DATE_THEATER_TTS_CACHE_DIR,
@@ -37,7 +37,6 @@ from date_theater import (
     scan_date_assets,
 )
 from chatroom import get_chatroom_names, load_chatroom_config
-from music import get_audio_url, search_songs
 from tts import TTSStreamer
 from ws import manager
 
@@ -109,7 +108,7 @@ def _model_rows() -> list[dict]:
             "custom": meta.get("provider") == "custom_openai",
             "route_name": meta.get("route_name", ""),
         }
-        for key, meta in iter_visible_models()
+        for key, meta in visible_models()
     ]
 
 
@@ -118,7 +117,7 @@ def _resolve_model(requested: str = "", cfg: dict | None = None) -> str:
         requested=requested,
         cfg=cfg or load_date_config(),
         chatroom_cfg=load_chatroom_config(),
-        model_keys=[key for key, _meta in iter_visible_models()],
+        model_keys=[key for key, _meta in visible_models()],
     )
 
 
@@ -193,6 +192,12 @@ def _validated_commands(commands: dict, assets: dict) -> dict:
 
 
 def _resolve_music_cards(keywords: list[str]) -> list[dict]:
+    # Call-site import: the optional music group may be missing (#102).
+    try:
+        from music import get_audio_url, search_songs
+    except Exception:
+        return []
+
     cards: list[dict] = []
     seen: set[int] = set()
     for keyword in keywords:

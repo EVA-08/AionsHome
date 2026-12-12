@@ -10,7 +10,7 @@ import aiosqlite
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
-from config import DEFAULT_MODEL
+from config import default_model_key
 from database import get_db
 from ws import manager
 from wish_pool import (
@@ -68,11 +68,11 @@ async def _get_or_create_main_conv(conv_id: str = "") -> str:
         new_conv_id = f"conv_{time.time_ns()}"
         await db.execute(
             "INSERT INTO conversations (id, title, model, created_at, updated_at) VALUES (?,?,?,?,?)",
-            (new_conv_id, "悄悄话", DEFAULT_MODEL, now, now),
+            (new_conv_id, "悄悄话", default_model_key(), now, now),
         )
         await db.commit()
 
-    conv = {"id": new_conv_id, "title": "悄悄话", "model": DEFAULT_MODEL, "created_at": now, "updated_at": now}
+    conv = {"id": new_conv_id, "title": "悄悄话", "model": default_model_key(), "created_at": now, "updated_at": now}
     await manager.broadcast({"type": "conv_created", "data": conv})
     return new_conv_id
 
@@ -220,7 +220,8 @@ async def api_announce_wish(wish_id: str, body: WishAnnounce):
         await _mark_wish_mentioned(wish["id"])
         return {"ok": True, "target": target, "message": message, "conv_id": conv_id, "url": "/chat"}
 
-    from routes.chatroom import _get_or_create_connor_private_room, _save_msg
+    from services.chatroom_ai_turns import _save_msg
+    from services.chatroom_connor import _get_or_create_connor_private_room
 
     room_id = await _get_or_create_connor_private_room() if target == "connor" else await _get_or_create_group_room()
     message = await _save_msg(room_id, "user", message_text, msg_id=f"cm_{time.time_ns()}_wish", attachments=[attachment], auto_tts=False)

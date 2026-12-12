@@ -1,0 +1,2 @@
+# google: Vertex chat provider readiness. The extra is preserved as before.
+google-auth[requests]>=2.30,<3
