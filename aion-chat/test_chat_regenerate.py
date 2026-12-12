@@ -82,7 +82,7 @@ class ChatRegenerateTests(unittest.IsolatedAsyncioTestCase):
 
         patches = [
             patch("routes.chat.legacy.get_db", new=fake_get_db),
-            patch("routes.chat.legacy.resolve_model_key", return_value="unit-model"),
+            patch("services.chat_context.resolve_model_key", return_value="unit-model"),
             patch("routes.chat.legacy.fetch_merged_timeline", new=AsyncMock(return_value=[])),
             patch("routes.chat.legacy.render_merged_timeline", return_value=list(rendered_history)),
             patch("routes.chat.legacy.load_worldbook", return_value={}),
@@ -142,7 +142,7 @@ class ChatRegenerateTests(unittest.IsolatedAsyncioTestCase):
 
         patches = [
             patch("routes.chat.legacy.get_db", new=recording_get_db),
-            patch("routes.chat.legacy.resolve_model_key", return_value="unit-model"),
+            patch("services.chat_context.resolve_model_key", return_value="unit-model"),
             patch("routes.chat.legacy.fetch_merged_timeline", new=AsyncMock(return_value=[])),
             patch("routes.chat.legacy.render_merged_timeline", return_value=list(rendered_history)),
             patch("routes.chat.legacy.load_worldbook", return_value={}),

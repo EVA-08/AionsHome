@@ -10,6 +10,7 @@ import chatroom
 import database
 from routes.chat import legacy as chat_routes
 from routes import chatroom as chatroom_routes
+from services import connor as connor_service
 
 
 class RandomModelPoolCoreTests(unittest.TestCase):
@@ -118,8 +119,9 @@ class RandomModelPoolRouteTests(unittest.IsolatedAsyncioTestCase):
             "reply_order": "random",
         }
         with (
-            patch.object(chatroom_routes, "model_catalog_entries", return_value=models),
+            patch.object(connor_service, "model_catalog_entries", return_value=models),
             patch.object(chatroom_routes, "load_chatroom_config", return_value=cfg),
+            patch.object(connor_service, "load_chatroom_config", return_value=cfg),
             patch.object(chatroom_routes, "_save_msg", new=AsyncMock(return_value={"id": "u1", "duplicate": False})),
             patch.object(chatroom_routes, "_load_room_and_messages", new=AsyncMock(return_value=({"id": "r1", "type": "group", "context_minutes": 30}, []))),
             patch.object(chatroom_routes, "record_chatroom_active", new=AsyncMock()),
@@ -150,8 +152,9 @@ class RandomModelPoolRouteTests(unittest.IsolatedAsyncioTestCase):
             "connor_random_models": ["Pool-C1"],
         }
         with (
-            patch.object(chatroom_routes, "model_catalog_entries", return_value=models),
+            patch.object(connor_service, "model_catalog_entries", return_value=models),
             patch.object(chatroom_routes, "load_chatroom_config", return_value=cfg),
+            patch.object(connor_service, "load_chatroom_config", return_value=cfg),
             patch.object(chatroom_routes, "_save_msg", new=AsyncMock(return_value={"id": "u1", "duplicate": False})),
             patch.object(chatroom_routes, "_load_room_and_messages", new=AsyncMock(return_value=({"id": "r2", "type": "connor_1v1", "context_minutes": 30}, []))),
             patch.object(chatroom_routes, "record_chatroom_active", new=AsyncMock()),
@@ -191,8 +194,9 @@ class RandomModelPoolRouteTests(unittest.IsolatedAsyncioTestCase):
         }
         seq = iter(["A1", "C1", "A2", "C2"])
         with (
-            patch.object(chatroom_routes, "model_catalog_entries", return_value=models),
+            patch.object(connor_service, "model_catalog_entries", return_value=models),
             patch.object(chatroom_routes, "load_chatroom_config", return_value=cfg),
+            patch.object(connor_service, "load_chatroom_config", return_value=cfg),
             patch.object(chatroom_routes, "_load_room_and_messages", new=AsyncMock(return_value=({"id": "r1", "type": "group", "context_minutes": 30}, [{"content": "hi"}]))),
             patch.object(chatroom_routes, "_reply_aion", new=fake_reply_aion),
             patch.object(chatroom_routes, "_reply_connor", new=fake_reply_connor),
@@ -220,8 +224,9 @@ class RandomModelPoolRouteTests(unittest.IsolatedAsyncioTestCase):
             "Pool-C2": {"provider": "codex_cli", "model": "c2"},
         }
         with (
-            patch.object(chatroom_routes, "model_catalog_entries", return_value=models),
+            patch.object(connor_service, "model_catalog_entries", return_value=models),
             patch.object(chatroom_routes, "load_chatroom_config", return_value=cfg),
+            patch.object(connor_service, "load_chatroom_config", return_value=cfg),
             patch.object(chatroom_routes, "digest_chatroom", new=AsyncMock(return_value={"ok": True})) as digest_mock,
         ):
             await chatroom_routes.trigger_digest("r1")
@@ -237,17 +242,19 @@ class RandomModelPoolRouteTests(unittest.IsolatedAsyncioTestCase):
             "aion_random_model_enabled": True,
             "aion_random_models": ["Pool-A1"],
         }
+        from services import chat_context as chat_context_service
+
         with (
-            patch.object(chat_routes, "model_catalog_entries", return_value=models),
-            patch.object(chat_routes, "resolve_model_key", side_effect=lambda k: k),
+            patch.object(chat_context_service, "model_catalog_entries", return_value=models),
+            patch.object(chat_context_service, "resolve_model_key", side_effect=lambda k: k),
             patch("chatroom.load_chatroom_config", return_value=cfg),
         ):
             self.assertEqual(
-                chat_routes._resolve_private_chat_model("Fixed-Aion", allow_random=True),
+                chat_context_service._resolve_private_chat_model("Fixed-Aion", allow_random=True),
                 ("Pool-A1", True),
             )
             self.assertEqual(
-                chat_routes._resolve_private_chat_model("Fixed-Aion", allow_random=False),
+                chat_context_service._resolve_private_chat_model("Fixed-Aion", allow_random=False),
                 ("Fixed-Aion", False),
             )
 
@@ -379,8 +386,9 @@ class PlanARandomPoolAndBadgeTests(unittest.IsolatedAsyncioTestCase):
             patch.object(chatroom, "model_catalog_entries", return_value=models),
             patch.object(chatroom, "resolve_model_key", side_effect=lambda k: k),
             patch.object(chatroom, "load_chatroom_config", return_value=cfg),
-            patch.object(chatroom_routes, "model_catalog_entries", return_value=models),
+            patch.object(connor_service, "model_catalog_entries", return_value=models),
             patch.object(chatroom_routes, "load_chatroom_config", return_value=cfg),
+            patch.object(connor_service, "load_chatroom_config", return_value=cfg),
             patch.object(doudizhu, "stream_ai", side_effect=fake_stream_ai),
             patch("config.resolve_model_key", side_effect=lambda k: k),
         ):
@@ -450,8 +458,9 @@ class PlanARandomPoolAndBadgeTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(chatroom, "model_catalog_entries", return_value=models),
                 patch.object(chatroom, "load_chatroom_config", return_value=cfg),
                 patch.object(chatroom, "resolve_model_key", side_effect=lambda k: k),
-                patch.object(chatroom_routes, "model_catalog_entries", return_value=models),
+                patch.object(connor_service, "model_catalog_entries", return_value=models),
                 patch.object(chatroom_routes, "load_chatroom_config", return_value=cfg),
+                patch.object(connor_service, "load_chatroom_config", return_value=cfg),
                 patch.object(autonomy, "stream_ai", side_effect=fake_stream_ai),
                 patch.object(chatroom_routes, "_stream_connor_model", side_effect=fake_stream_connor),
             ):
@@ -545,8 +554,9 @@ class PlanARandomPoolAndBadgeTests(unittest.IsolatedAsyncioTestCase):
             patch.object(chatroom, "model_catalog_entries", return_value=models),
             patch.object(chatroom, "load_chatroom_config", return_value=cfg),
             patch.object(chatroom, "resolve_model_key", side_effect=lambda k: k),
-            patch.object(chatroom_routes, "model_catalog_entries", return_value=models),
+            patch.object(connor_service, "model_catalog_entries", return_value=models),
             patch.object(chatroom_routes, "load_chatroom_config", return_value=cfg),
+            patch.object(connor_service, "load_chatroom_config", return_value=cfg),
             patch.object(chatroom_routes, "_stream_connor_model", side_effect=fake_stream_connor),
             patch("autonomy._actor_context", new=AsyncMock(return_value=[])),
             patch("context_builder.fetch_merged_timeline", new=AsyncMock(return_value=[])),
