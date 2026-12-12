@@ -197,9 +197,9 @@ def test_run_friend_visit_revalidates_owned_friend_before_coordinator(monkeypatc
             assert friend_id == "friend-owned-by-another-actor"
             raise KeyError("Friend not found")
 
-    monkeypatch.setattr(autonomy, "_lounge_friend_store", lambda: FakeStore())
+    monkeypatch.setattr(autonomy.planner, "_lounge_friend_store", lambda: FakeStore())
     monkeypatch.setattr(
-        autonomy,
+        autonomy.integration,
         "_choose_lounge_friend",
         AsyncMock(return_value=("friend-owned-by-another-actor", "聊聊近况")),
     )
@@ -250,30 +250,30 @@ def test_run_friend_visit_uses_autonomy_trigger_and_saves_safe_homecoming(monkey
 
     from routes import lounge_friends as lounge_routes
 
-    monkeypatch.setattr(autonomy, "_lounge_friend_store", lambda: FakeStore())
+    monkeypatch.setattr(autonomy.planner, "_lounge_friend_store", lambda: FakeStore())
     monkeypatch.setattr(
-        autonomy,
+        autonomy.integration,
         "_choose_lounge_friend",
         AsyncMock(return_value=(selected_friend.id, "聊聊近况")),
     )
     monkeypatch.setattr(
-        autonomy,
+        autonomy.integration,
         "_actor_label",
         lambda actor: "配置角色https://actor-name.example/talk_to_host",
     )
-    monkeypatch.setattr(autonomy, "append_idle_event", fake_append)
+    monkeypatch.setattr(autonomy.integration, "append_idle_event", fake_append)
     publish_report = AsyncMock(return_value=saved_message)
     status_handle = VisitStatusHandle(
         "private", "conv-1", "status-message", "status-autonomy"
     )
     create_status = AsyncMock(return_value=status_handle)
     settle_status = AsyncMock()
-    monkeypatch.setattr(autonomy, "publish_outbound_report", publish_report)
+    monkeypatch.setattr(autonomy.integration, "publish_outbound_report", publish_report)
     monkeypatch.setattr(
-        autonomy, "_create_autonomy_lounge_status", create_status, raising=False
+        autonomy.integration, "_create_autonomy_lounge_status", create_status, raising=False
     )
     monkeypatch.setattr(
-        autonomy, "_settle_autonomy_lounge_status", settle_status, raising=False
+        autonomy.integration, "_settle_autonomy_lounge_status", settle_status, raising=False
     )
     monkeypatch.setattr(lounge_routes, "lounge_repository_provider", repository_provider)
     monkeypatch.setattr(lounge_routes, "LoungeVisitCoordinator", FakeCoordinator)
@@ -315,7 +315,7 @@ def test_run_actor_once_dispatches_friend_visit(monkeypatch):
     )
     monkeypatch.setattr(autonomy, "append_idle_event", AsyncMock(return_value={"id": "select"}))
     run_friend_visit = AsyncMock(return_value={"cancelled": False})
-    monkeypatch.setattr(autonomy, "_run_friend_visit", run_friend_visit)
+    monkeypatch.setattr(autonomy.integration, "_run_friend_visit", run_friend_visit)
 
     result = asyncio.run(autonomy._run_actor_once("aion", manual=True))
 

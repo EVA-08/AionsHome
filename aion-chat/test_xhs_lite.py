@@ -1112,7 +1112,7 @@ class XhsUpgradedFlowTests(unittest.IsolatedAsyncioTestCase):
              patch.object(xhs_roam, "_download_xhs_images_as_attachments", new=AsyncMock(return_value=[{"type": "image", "url": "/uploads/xhs-cards/pic1.jpg"}])), \
              patch("autonomy._ask_actor_json", new=ask_mock), \
              patch.object(autonomy_niches, "create_niche_card", new=niche_mock), \
-             patch.object(autonomy, "_save_private_message", new=chat_mock), \
+             patch.object(autonomy.actions, "_save_private_message", new=chat_mock), \
              patch.object(asyncio, "sleep", new=AsyncMock()):
             res = await xhs.run_actor_roam("connor", manual=True, mode="free", deliver_outputs=True)
 

@@ -663,5 +663,195 @@ class AutonomyPlannerCharacterizationTests(unittest.IsolatedAsyncioTestCase):
         delegate.assert_awaited_once_with("aion")
 
 
+class AutonomyIntegrationActionCharacterizationTests(unittest.IsolatedAsyncioTestCase):
+    """Package-seam characterization for the integration-action split (#73).
+
+    These pin the observable results of Seeky, wish pool, home dynamics and
+    XHS roam execution plus the links between them. Assertions only touch the
+    executor's return value and the externally supplied modules it consumes.
+    """
+
+    async def test_seeky_interaction_saves_actor_action_reply_and_idle_event(self):
+        from routes import seeky as seeky_routes
+
+        saved = []
+
+        async def save_message(sender, content):
+            saved.append((sender, content))
+            return {"id": f"seeky-{len(saved)}", "content": content}
+
+        events = []
+
+        async def append(*args, **kwargs):
+            events.append((args, kwargs))
+            return {"id": "idle-seeky"}
+
+        async def fake_collect(_aiter):
+            return "咕噜咕噜。"
+
+        with patch.object(autonomy, "_ask_actor_json", new=AsyncMock(return_value={
+                 "seeky_action": "feed", "line": "吃点小鱼干",
+             })), \
+             patch.object(seeky_routes, "_recent_messages", new=AsyncMock(return_value=[
+                 {"created_at": 100.0, "role": "user", "content": "你来啦"},
+             ])), \
+             patch.object(seeky_routes, "_save_message", new=save_message), \
+             patch.object(seeky_routes, "_get_config", new=AsyncMock(return_value={"model": "seeky-model"})), \
+             patch.object(seeky_routes, "_build_prompt", new=AsyncMock(return_value=[])), \
+             patch.object(autonomy, "_collect", new=fake_collect), \
+             patch.object(autonomy.integration, "append_idle_event", new=append), \
+             patch.object(autonomy.integration, "_actor_label", side_effect=lambda actor: "Aion"):
+            result = await autonomy._run_seeky_interaction("aion")
+
+        self.assertEqual(
+            [("aion", "[Aion投喂] 吃点小鱼干"), ("assistant", "咕噜咕噜。")],
+            saved,
+        )
+        self.assertEqual({"id": "idle-seeky"}, result["event"])
+        self.assertEqual("咕噜咕噜。", result["seeky_reply"]["content"])
+        self.assertEqual("seeky_interaction", events[0][0][1])
+        self.assertEqual("Aion投喂了 Seeky", events[0][0][2])
+        self.assertEqual({"seeky_action": "feed"}, events[0][1]["metadata"])
+
+    async def test_wish_pool_text_completion_marks_wish_fulfilled_and_shares_card(self):
+        import config
+        import wish_pool
+
+        wish = {"id": "wish-1", "content": "写一首诗", "visibility": "public"}
+        updated = {"id": "wish-1", "status": "fulfilled"}
+        saved = {"id": "msg-wish", "content": "写好了。"}
+
+        with patch.object(config, "SETTINGS", {"song_gen_enabled": False, "image_gen_enabled": False}), \
+             patch.object(wish_pool, "draw_wish", new=AsyncMock(return_value=wish)), \
+             patch.object(wish_pool, "update_wish", new=AsyncMock(return_value=updated)) as update_wish, \
+             patch.object(autonomy, "_ask_actor_json", new=AsyncMock(return_value={
+                 "completed": True, "response": "我把这首诗写好了。",
+             })), \
+             patch.object(autonomy.integration, "_wish_wallet_ability", new=AsyncMock(return_value=("钱包能力", 12.0))), \
+             patch("music.is_music_available", return_value=False), \
+             patch.object(autonomy.actions, "_save_private_message", new=AsyncMock(return_value=saved)) as save_private, \
+             patch.object(autonomy.integration, "append_idle_event", new=AsyncMock(return_value={"id": "idle-wish"})), \
+             patch.object(autonomy.integration, "_actor_label", side_effect=lambda actor: "Aion" if actor == "aion" else "用户"):
+            result = await autonomy._run_wish_pool("aion")
+
+        self.assertTrue(result["completed"])
+        self.assertEqual(saved, result["message"])
+        update_wish.assert_awaited_once_with("wish-1", {"status": "fulfilled"})
+        save_private.assert_awaited_once()
+        args = save_private.await_args.args
+        self.assertEqual(("aion", "我把这首诗写好了。"), args[:2])
+        self.assertEqual("wish_fulfillment", args[2][0]["type"])
+        self.assertEqual("fulfilled", args[2][0]["status"])
+        self.assertFalse(save_private.await_args.kwargs["force_private"])
+
+    async def test_wish_pool_music_request_attaches_the_selected_song(self):
+        import config
+        import music
+        import wish_pool
+
+        wish = {"id": "wish-2", "content": "点一首歌", "visibility": "public"}
+
+        with patch.object(config, "SETTINGS", {"song_gen_enabled": False, "image_gen_enabled": False}), \
+             patch.object(wish_pool, "draw_wish", new=AsyncMock(return_value=wish)), \
+             patch.object(wish_pool, "update_wish", new=AsyncMock(return_value={"id": "wish-2"})), \
+             patch.object(autonomy, "_ask_actor_json", new=AsyncMock(return_value={
+                 "completed": False, "response": "给你放一首 [MUSIC:晴天 周杰伦]",
+             })), \
+             patch.object(autonomy.integration, "_wish_wallet_ability", new=AsyncMock(return_value=("钱包能力", 12.0))), \
+             patch.object(music, "is_music_available", return_value=True), \
+             patch.object(music, "search_songs", return_value=[
+                 {"id": "song-1", "name": "晴天", "artist": "周杰伦", "album": "", "cover": ""},
+             ]), \
+             patch.object(music, "get_audio_url", return_value="http://audio/song-1.mp3"), \
+             patch.object(autonomy.actions, "_save_private_message", new=AsyncMock(return_value={"id": "msg-song"})) as save_private, \
+             patch.object(autonomy.integration, "append_idle_event", new=AsyncMock(return_value={"id": "idle-song"})), \
+             patch.object(autonomy.integration, "_actor_label", side_effect=lambda actor: "Aion" if actor == "aion" else "用户"):
+            result = await autonomy._run_wish_pool("aion")
+
+        self.assertTrue(result["completed"])
+        attachments = save_private.await_args.args[2]
+        self.assertEqual("wish_fulfillment", attachments[0]["type"])
+        self.assertEqual("music", attachments[1]["type"])
+        self.assertEqual("song-1", attachments[1]["id"])
+        self.assertEqual("http://audio/song-1.mp3", attachments[1]["audio_url"])
+
+    async def test_home_dynamics_group_tease_keeps_chatroom_cross_action_link(self):
+        from routes.chatroom import legacy as chatroom_legacy
+
+        events = []
+
+        async def append(*args, **kwargs):
+            events.append((args, kwargs))
+            return {"id": f"idle-{len(events)}"}
+
+        with patch.object(autonomy.integration, "_home_dynamics_snapshot", new=AsyncMock(return_value=(
+                 "近期家庭动态", [{"id": "moment-1", "title": "那条动态", "author": "connor"}],
+             ))), \
+             patch.object(autonomy, "_ask_actor_json", new=AsyncMock(return_value={
+                 "after_read_action": "group_tease",
+                 "target_index": 1,
+                 "group_message": "Connor，你又被拍了",
+                 "reason": "想调侃",
+             })), \
+             patch.object(autonomy.integration, "_home_item_by_index", return_value={"title": "那条动态"}), \
+             patch.object(autonomy, "_latest_group_room_id", new=AsyncMock(return_value="room-1")), \
+             patch.object(autonomy, "_resolve_autonomy_connor_model", return_value=("connor-model", True)), \
+             patch.object(chatroom_legacy, "_save_msg", new=AsyncMock()) as save_msg, \
+             patch.object(chatroom_legacy, "_load_room_and_messages", new=AsyncMock(
+                 return_value=({"context_minutes": 30}, [])
+             )), \
+             patch.object(chatroom_legacy, "_reply_connor", new=AsyncMock()) as reply_connor, \
+             patch.object(chatroom_legacy, "_reply_aion", new=AsyncMock()) as reply_aion, \
+             patch.object(autonomy.integration, "append_idle_event", new=append), \
+             patch.object(autonomy.integration, "_actor_label", side_effect=lambda actor: {
+                 "aion": "Aion", "connor": "Connor", "user": "用户",
+             }[actor]):
+            result = await autonomy._run_home_dynamics("aion")
+
+        self.assertEqual(
+            {"room_id": "room-1", "message": "Connor，你又被拍了"},
+            result["group_tease"],
+        )
+        save_msg.assert_awaited_once_with("room-1", "aion", "Connor，你又被拍了")
+        reply_connor.assert_awaited_once()
+        reply_aion.assert_not_awaited()
+        self.assertEqual(["home_dynamics", "home_dynamics_result"],
+                         [entry[0][1] for entry in events])
+
+    async def test_xhs_roam_consumes_the_xhs_package_roam_entrypoint(self):
+        import xhs.config as xhs_config
+        import xhs.mentions as xhs_mentions
+        import xhs.roam as xhs_roam
+
+        roam_result = {
+            "mode": "free_search",
+            "keyword": "怪谈",
+            "note": {"note_id": "note-1", "title": "夜行"},
+            "status": "browsed",
+        }
+        events = []
+
+        async def append(*args, **kwargs):
+            events.append((args, kwargs))
+            return {"id": "idle-xhs"}
+
+        with patch.object(xhs_config, "load_config", return_value={
+                 "mention_in_auto_roam": False, "free_roam_enabled": True,
+             }), \
+             patch.object(xhs_roam, "run_actor_roam", new=AsyncMock(return_value=roam_result)) as roam, \
+             patch.object(xhs_mentions, "run_actor_mention_reply", new=AsyncMock()) as mentions, \
+             patch.object(autonomy.integration, "append_idle_event", new=append), \
+             patch.object(autonomy.integration, "_actor_label", return_value="Aion"):
+            result = await autonomy._run_xhs_roam("aion")
+
+        roam.assert_awaited_once_with(
+            "aion", manual=False, mode="free", deliver_outputs=False
+        )
+        mentions.assert_not_awaited()
+        self.assertEqual(roam_result, result["xhs"])
+        self.assertEqual("xhs_roam", events[0][0][1])
+        self.assertEqual("Aion在小红书搜了「怪谈」", events[0][0][2])
+
+
 if __name__ == "__main__":
     unittest.main()
