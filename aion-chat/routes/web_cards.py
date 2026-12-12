@@ -95,7 +95,7 @@ async def change_card(scope: Literal['private', 'chatroom'], msg_id: str, card_i
     config = load_chatroom_config()
     model = card.get('model') or (config.get('connor_model') if author == 'connor' else config.get('aion_model')) or default_model_key()
     if author == 'connor':
-        from routes.chatroom import _resolve_connor_model
+        from services.connor import _resolve_connor_model
         model = _resolve_connor_model(model)
     prompt = [{'role':'system', 'content':EDIT_PROMPT},
               {'role':'user', 'content':json.dumps({'原作品':card['html'], '要求':body.instruction},

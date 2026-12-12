@@ -135,7 +135,7 @@ def _new_background_meta() -> dict:
 def _load_connor_stream_runtime():
     """Resolve Connor's route-owned model stream without creating an import cycle."""
     from chatroom import load_chatroom_config
-    from routes.chatroom import _resolve_connor_model, _stream_connor_model
+    from services.connor import _resolve_connor_model, _stream_connor_model
 
     return _resolve_connor_model, _stream_connor_model, load_chatroom_config
 
@@ -1607,7 +1607,7 @@ async def _process_background_reply_commands(
     cleaned = strip_reaction_commands(cleaned)
     if image_prompt and source_id and is_capability_enabled("image_gen"):
         if target_type == "chatroom":
-            from routes.chatroom import _chatroom_image_gen
+            from services.chatroom_turn_followups import _chatroom_image_gen
             spawn_generation_task(_chatroom_image_gen(source_id, sender, image_prompt, is_selfie))
         else:
             from routes.chat import _do_image_gen

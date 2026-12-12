@@ -190,7 +190,7 @@ class PatTests(unittest.TestCase):
 
         async def exercise():
             with patch.object(autonomy.manager, 'get_connor_last_active', return_value='companion'), \
-                    patch.object(chatroom.legacy, '_save_msg', new_callable=AsyncMock) as save:
+                    patch("services.chatroom_ai_turns._save_msg", new_callable=AsyncMock) as save:
                 await autonomy._save_private_message('connor', text)
                 self.assertEqual(save.call_args.args[2], '早安。')
                 message = self.broadcast.call_args.args[0]['data']

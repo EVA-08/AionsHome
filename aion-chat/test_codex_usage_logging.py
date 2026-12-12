@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from routes.chatroom import legacy as chatroom_routes
+from services import connor as connor_service
 
 
 def _definition_module(fn):
@@ -30,7 +30,7 @@ class ConnorCodexUsageForwardingTests(unittest.IsolatedAsyncioTestCase):
 
         messages = [{"role": "user", "content": "hello"}]
         meta = {}
-        stream = chatroom_routes._stream_connor_model
+        stream = connor_service._stream_connor_model
         stream_module = _definition_module(stream)
 
         with (
@@ -56,7 +56,7 @@ class ConnorCodexUsageForwardingTests(unittest.IsolatedAsyncioTestCase):
             yield "custom"
 
         messages = [{"role": "user", "content": "hello"}]
-        stream = chatroom_routes._stream_connor_model
+        stream = connor_service._stream_connor_model
         stream_module = _definition_module(stream)
 
         with (

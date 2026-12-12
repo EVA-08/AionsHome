@@ -158,7 +158,7 @@ class BackgroundScheduleNoticesTests(unittest.IsolatedAsyncioTestCase):
     async def test_autonomy_chatroom_monitor_only_emits_notice_without_blank_bubble(self):
         import autonomy
         import schedule
-        import routes.chatroom.legacy as chatroom_routes
+        import services.chatroom_ai_turns as chatroom_routes
 
         tempdir = tempfile.TemporaryDirectory()
         self.addCleanup(tempdir.cleanup)

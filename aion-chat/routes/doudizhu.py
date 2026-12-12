@@ -859,7 +859,7 @@ async def _latest_group_room_id() -> str:
 
 async def _trigger_group_replies(room_id: str):
     try:
-        from routes.chatroom import _generate_group_replies, _load_room_and_messages
+        from services.chatroom_ai_turns import _generate_group_replies, _load_room_and_messages
 
         room, msgs = await _load_room_and_messages(room_id)
         if not room or not msgs:
@@ -943,7 +943,7 @@ async def _collect_ai_text(messages: list[dict], player: str, model: str) -> str
                 continue
             text += chunk
     else:
-        from routes.chatroom import _resolve_connor_chat_model
+        from services.connor import _resolve_connor_chat_model
 
         _connor_key, _ = _resolve_connor_chat_model(load_chatroom_config().get("connor_model"), allow_random=True)
         if _connor_key == "Codex":
@@ -1161,7 +1161,7 @@ async def announce_result():
     if not room_id:
         return {"ok": False, "error": "还没有可同步的群聊", "state": _public_state(state)}
 
-    from routes.chatroom import _save_msg
+    from services.chatroom_ai_turns import _save_msg
 
     msg = await _save_msg(room_id, "system", content, f"cm_{int(time.time() * 1000)}_ddz", attachments=attachments)
     asyncio.create_task(_trigger_group_replies(room_id))

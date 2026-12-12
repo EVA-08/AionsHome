@@ -10,7 +10,7 @@ import chatroom
 import database
 from routes.chat import legacy as chat_routes
 from routes.chatroom import ai_turns as chatroom_turn_routes
-from routes.chatroom import legacy as chatroom_legacy
+from services import connor as connor_service
 from routes.chatroom import memory as chatroom_memory_routes
 from services import connor as connor_service
 from services import chatroom_ai_turns as chatroom_turn_service
@@ -470,7 +470,7 @@ class PlanARandomPoolAndBadgeTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(chatroom_turn_service, "load_chatroom_config", return_value=cfg),
                 patch.object(connor_service, "load_chatroom_config", return_value=cfg),
                 patch.object(autonomy, "stream_ai", side_effect=fake_stream_ai),
-                patch.object(chatroom_legacy, "_stream_connor_model", side_effect=fake_stream_connor),
+                patch.object(connor_service, "_stream_connor_model", side_effect=fake_stream_connor),
             ):
                 reply = await autonomy._call_actor("aion", [{"role": "user", "content": "hi"}])
                 saved = await autonomy._save_private_message("aion", reply, force_private=True, auto_tts=False)
@@ -565,7 +565,7 @@ class PlanARandomPoolAndBadgeTests(unittest.IsolatedAsyncioTestCase):
             patch.object(connor_service, "model_catalog_entries", return_value=models),
             patch.object(chatroom_turn_service, "load_chatroom_config", return_value=cfg),
             patch.object(connor_service, "load_chatroom_config", return_value=cfg),
-            patch.object(chatroom_legacy, "_stream_connor_model", side_effect=fake_stream_connor),
+            patch.object(connor_service, "_stream_connor_model", side_effect=fake_stream_connor),
             patch("autonomy._actor_context", new=AsyncMock(return_value=[])),
             patch("context_builder.fetch_merged_timeline", new=AsyncMock(return_value=[])),
             patch("chatroom.recall_main_chat_memories", new=AsyncMock(return_value=[])),

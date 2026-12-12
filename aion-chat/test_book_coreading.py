@@ -66,8 +66,8 @@ class CoreadingTests(unittest.IsolatedAsyncioTestCase):
              patch.object(autonomy, '_ask_actor_json', decision), \
              patch.object(autonomy, '_latest_group_room_id', AsyncMock(return_value='group')), \
              patch.object(autonomy.actions, '_save_autonomy_chatroom_message', AsyncMock()) as group, \
-             patch('routes.chatroom.legacy._load_room_and_messages', AsyncMock(return_value=({}, []))), \
-             patch('routes.chatroom.legacy._reply_connor', AsyncMock()) as reply, \
+             patch('services.chatroom_ai_turns._load_room_and_messages', AsyncMock(return_value=({}, []))), \
+             patch('services.chatroom_ai_turns._reply_connor', AsyncMock()) as reply, \
              patch.object(autonomy, 'append_idle_event', AsyncMock()):
             result = await autonomy._run_actor_once('aion', manual=True)
             self.assertEqual(result['action'], 'book_read')

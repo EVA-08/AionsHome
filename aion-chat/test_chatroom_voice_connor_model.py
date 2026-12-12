@@ -4,7 +4,7 @@ from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import services.chatroom_ai_turns as chatroom_turn_service
 from routes.chatroom import ai_turns as chatroom_turn_routes
-from routes.chatroom import legacy as chatroom_routes
+from services import connor as chatroom_routes
 
 
 def _definition_module(fn):

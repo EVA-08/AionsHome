@@ -220,7 +220,8 @@ async def api_announce_wish(wish_id: str, body: WishAnnounce):
         await _mark_wish_mentioned(wish["id"])
         return {"ok": True, "target": target, "message": message, "conv_id": conv_id, "url": "/chat"}
 
-    from routes.chatroom import _get_or_create_connor_private_room, _save_msg
+    from services.chatroom_ai_turns import _save_msg
+    from services.chatroom_connor import _get_or_create_connor_private_room
 
     room_id = await _get_or_create_connor_private_room() if target == "connor" else await _get_or_create_group_room()
     message = await _save_msg(room_id, "user", message_text, msg_id=f"cm_{time.time_ns()}_wish", attachments=[attachment], auto_tts=False)

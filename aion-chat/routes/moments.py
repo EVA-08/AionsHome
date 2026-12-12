@@ -416,7 +416,7 @@ async def _ai_reply_to_moment(who: str, moment_id: str, target_comment_id: str =
             if result and result != "__CONNOR_STILL_PROCESSING__":
                 full_text = result
             else:
-                from routes.chatroom import _resolve_connor_chat_model
+                from services.connor import _resolve_connor_chat_model
                 cfg = load_chatroom_config()
                 _connor_key, _ = _resolve_connor_chat_model(
                     cfg.get("connor_model"),

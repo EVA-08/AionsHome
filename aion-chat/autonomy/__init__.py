@@ -241,7 +241,7 @@ async def _resolve_autonomy_aion_model(*, require_vision: bool = False) -> tuple
 
 
 def _resolve_autonomy_connor_model(*, require_vision: bool = False) -> tuple[str, bool]:
-    from routes.chatroom import _resolve_connor_chat_model
+    from services.connor import _resolve_connor_chat_model
 
     return _resolve_connor_chat_model(
         _connor_model(),
@@ -253,7 +253,7 @@ def _resolve_autonomy_connor_model(*, require_vision: bool = False) -> tuple[str
 async def _call_actor(actor: str, messages: list[dict]) -> str:
     need_vision = _messages_have_images(messages)
     if actor == "connor":
-        from routes.chatroom import _stream_connor_model
+        from services.connor import _stream_connor_model
 
         model_key, _ = _resolve_autonomy_connor_model(require_vision=need_vision)
         _record_actor_model("connor", model_key)
@@ -382,7 +382,7 @@ async def _save_autonomy_monitor_card(actor: str, monitor_context) -> dict | Non
         if target and target.startswith("chatroom:"):
             room_id = target.split(":", 1)[1]
     if room_id:
-        from routes.chatroom import _save_msg
+        from services.chatroom_ai_turns import _save_msg
         return await _save_msg(
             room_id,
             "system",

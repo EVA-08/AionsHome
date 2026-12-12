@@ -77,7 +77,7 @@ class PeerConversationTests(unittest.IsolatedAsyncioTestCase):
         with (patch("autonomy._actor_context", AsyncMock(return_value=[])),
               patch("context_builder.fetch_merged_timeline", AsyncMock(return_value=[])),
               patch("chatroom.recall_chatroom_memories", AsyncMock(return_value=[])),
-              patch.object(routes.legacy, "_stream_connor_model", model)):
+              patch("services.connor._stream_connor_model", model)):
             await peer_dm.resume_pending()
             await peer_dm.wait_for_replies()
         self.assertEqual(len(seen), 1)
