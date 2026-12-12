@@ -820,7 +820,6 @@ class AutonomyIntegrationActionCharacterizationTests(unittest.IsolatedAsyncioTes
 
     async def test_xhs_roam_consumes_the_xhs_package_roam_entrypoint(self):
         import xhs
-        import xhs_lite
 
         roam_result = {
             "mode": "free_search",
@@ -837,13 +836,8 @@ class AutonomyIntegrationActionCharacterizationTests(unittest.IsolatedAsyncioTes
         with patch.object(xhs, "load_config", return_value={
                  "mention_in_auto_roam": False, "free_roam_enabled": True,
              }), \
-             patch.object(xhs_lite, "load_config", return_value={
-                 "mention_in_auto_roam": False, "free_roam_enabled": True,
-             }), \
              patch.object(xhs, "run_actor_roam", new=AsyncMock(return_value=roam_result)) as roam, \
-             patch.object(xhs_lite, "run_actor_roam", new=AsyncMock(return_value=roam_result)), \
              patch.object(xhs, "run_actor_mention_reply", new=AsyncMock()) as mentions, \
-             patch.object(xhs_lite, "run_actor_mention_reply", new=AsyncMock()), \
              patch.object(autonomy.integration, "append_idle_event", new=append), \
              patch.object(autonomy.integration, "_actor_label", return_value="Aion"):
             result = await autonomy._run_xhs_roam("aion")
