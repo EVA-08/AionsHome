@@ -1,21 +1,22 @@
 """Package-level characterization tests for the xhs package (#67).
 
 These lock the public surface that the settings page, chat routes and the
-compatibility module rely on: ``import xhs`` and ``import xhs_lite`` must expose
-the same implementation, and the moved config / auth / parsing helpers must
-keep their behaviour. They intentionally call only package-level public names
-(no private submodule layout) so the later tickets can keep moving code.
+package root rely on, and pin the end of the migration: the ``xhs_lite``
+compatibility shim is gone, so every caller imports ``xhs``. They intentionally
+call package-level public names (no private submodule layout) wherever the
+behaviour is observable at that seam.
 """
 
 from __future__ import annotations
 
 import asyncio
+import importlib
 import json
 
 import pytest
 
 
-_IDENTITY_NAMES = (
+_PACKAGE_NAMES = (
     "load_config",
     "save_config",
     "public_config",
@@ -28,13 +29,15 @@ _IDENTITY_NAMES = (
     "strip_xhs_share_text",
     "build_xhs_note_card",
     "resolve_xhs_share_card",
-    "_call_worker",
-    "_run_worker",
-    "_pace_before_request",
-    "_classify_worker_failure",
-    "_compute_read_delay",
-    "_compute_write_delay",
-    "_worker_subprocess_env",
+    "build_xhs_share_attachments",
+    "list_followings",
+    "check_mentions",
+    "run_actor_mention_reply",
+    "load_mentions_state",
+    "save_mentions_state",
+    "mark_mention_handled",
+    "filter_mentions",
+    "MENTIONS_STATE_PATH",
     "run_actor_roam",
     "_ask_actor_roam_plan",
     "_ask_actor_decision",
@@ -51,12 +54,14 @@ _IDENTITY_NAMES = (
 )
 
 
-def test_shim_and_package_expose_one_implementation():
+def test_compatibility_shim_is_gone_and_package_exposes_migrated_names():
     import xhs
-    import xhs_lite
 
-    for name in _IDENTITY_NAMES:
-        assert getattr(xhs_lite, name) is getattr(xhs, name), name
+    with pytest.raises(ModuleNotFoundError):
+        importlib.import_module("xhs_lite")
+
+    for name in _PACKAGE_NAMES:
+        assert hasattr(xhs, name), name
 
 
 def test_package_config_round_trip_public_mask_and_readiness(isolated_data_dir):
@@ -135,7 +140,7 @@ def test_package_login_without_cookie_keeps_its_reason(isolated_data_dir):
 
 def test_run_once_route_keeps_manual_roam_contract(app_client, monkeypatch):
     """HTTP seam: /api/xhs-lite/run-once still triggers a manual roam entry."""
-    import xhs_lite
+    import xhs.roam as xhs_roam
 
     seen = {}
 
@@ -145,7 +150,8 @@ def test_run_once_route_keeps_manual_roam_contract(app_client, monkeypatch):
         )
         return {"mode": "free_search", "status": "browsed", "wrote": False}
 
-    monkeypatch.setattr(xhs_lite, "run_actor_roam", fake_roam)
+    # Patch the defining submodule, not the package-root re-export.
+    monkeypatch.setattr(xhs_roam, "run_actor_roam", fake_roam)
 
     resp = app_client.post(
         "/api/xhs-lite/run-once", json={"actor": "connor", "mode": "free"},

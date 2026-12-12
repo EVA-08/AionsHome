@@ -1,8 +1,8 @@
 """Share-card cache for Xiaohongshu links.
 
 Moved verbatim from ``xhs_lite`` in P4-T07 so free-search roam can store the
-card it browsed without importing the compatibility module. The share-card
-resolution itself stays in ``xhs_lite`` until P4-T08.
+card it browsed. The share-card resolution itself lives in :mod:`xhs.share`
+since P4-T08.
 """
 
 import json
