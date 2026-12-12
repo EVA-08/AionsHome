@@ -1,0 +1,5 @@
+# reading: bookshelf / reading routes, EPUB and DOCX handling.
+# lxml is a transitive dependency of ebooklib and is intentionally not listed.
+ebooklib>=0.18,<1
+beautifulsoup4>=4.12,<5
+python-docx>=1.2.0,<2
