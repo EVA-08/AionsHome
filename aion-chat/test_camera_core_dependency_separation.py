@@ -7,8 +7,8 @@ prompt types, sentinel decisions) must import without ``cv2`` or ``numpy``.
 Each check runs in a fresh interpreter whose ``sys.meta_path`` refuses the
 optional packages, so it observes the real missing-dependency path instead of
 whatever this test process happens to have imported already.  Importing the
-core application must not load the capture/monitor modules, which is what
-would start a capture loop.
+core application must leave the camera monitor idle: no capture loop starts
+until startup or an explicit camera action asks for one.
 """
 
 from __future__ import annotations
