@@ -232,3 +232,23 @@ def test_fund_module_has_no_top_level_optional_imports():
             top_level_imports.add(node.module.split(".")[0])
 
     assert not (top_level_imports & {"akshare", "chinese_calendar"})
+
+
+def test_importing_main_does_not_load_finance_packages():
+    """Even a full install must not import the optional packages at startup."""
+
+    process = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; import main; "
+            "print('akshare' in sys.modules, 'chinese_calendar' in sys.modules)",
+        ],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert process.returncode == 0, process.stderr
+    assert process.stdout.strip().endswith("False False"), process.stdout
