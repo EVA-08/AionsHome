@@ -236,8 +236,8 @@ async def _build_action_descriptions(
         descriptions["billiards_play"] = f"约{other_name}去台球室打一局休闲台球（算法击球，可边打边聊）"
     if "xhs_roam" in descriptions:
         try:
-            import xhs_lite
-            nick = str(xhs_lite.load_config().get("target_nickname") or "").strip()
+            from xhs.config import load_config
+            nick = str(load_config().get("target_nickname") or "").strip()
             if nick:
                 descriptions["xhs_roam"] = f"去小红书查看「{nick}」最新帖子并按人设互动"
         except Exception:
@@ -302,7 +302,7 @@ async def _select_action(actor: str, *, manual: bool = False, idle_minutes: int 
             enabled.remove("board_visit")
     if "xhs_roam" in enabled:
         try:
-            from xhs_lite import is_ready_for_auto
+            from xhs.config import is_ready_for_auto
             if not is_ready_for_auto(actor):
                 enabled.remove("xhs_roam")
         except Exception:

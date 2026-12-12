@@ -829,8 +829,8 @@ async def _run_home_dynamics(actor: str) -> dict:
 
 async def deliver_xhs_roam_outputs(actor: str, result: dict) -> dict:
     """Persist niche card and optional chat share for a free-roam XHS note."""
-    import xhs_lite
     from autonomy_niches import create_niche_card
+    from xhs.config import load_config
 
     if not isinstance(result, dict) or result.get("mode") != "free_search":
         return {}
@@ -842,7 +842,7 @@ async def deliver_xhs_roam_outputs(actor: str, result: dict) -> dict:
     note_url = str((card or {}).get("url") or note.get("url") or "").strip()
     share_msg = str(result.get("share_message") or "").strip()
     share_to_chat = bool(result.get("share_to_chat") and share_msg and card)
-    cfg = xhs_lite.load_config()
+    cfg = load_config()
     if not cfg.get("share_interesting_to_chat", True):
         share_to_chat = False
 
@@ -879,18 +879,20 @@ async def deliver_xhs_roam_outputs(actor: str, result: dict) -> dict:
 
 
 async def _run_xhs_roam(actor: str) -> dict:
-    import xhs_lite
+    from xhs.config import load_config
+    from xhs.mentions import run_actor_mention_reply
+    from xhs.roam import run_actor_roam
 
     actor_name = _actor_label(actor)
-    cfg = xhs_lite.load_config()
+    cfg = load_config()
     result = None
     if cfg.get("mention_in_auto_roam"):
-        mention_result = await xhs_lite.run_actor_mention_reply(actor, manual=False)
+        mention_result = await run_actor_mention_reply(actor, manual=False)
         if mention_result.get("status") != "no_mentions":
             result = mention_result
     if result is None:
         roam_mode = "free" if cfg.get("free_roam_enabled", True) else "profile"
-        result = await xhs_lite.run_actor_roam(
+        result = await run_actor_roam(
             actor,
             manual=False,
             mode=roam_mode,

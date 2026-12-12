@@ -51,10 +51,44 @@ async def check_login() -> dict:
         clear_circuit_breaker()
     return result
 
+
+async def list_followings() -> list[dict]:
+    cfg = load_config()
+    cookie = (cfg.get("cookie") or "").strip()
+    if not cookie:
+        raise RuntimeError("未配置小红书 cookie")
+    login = await check_login()
+    login_user_id = str(login.get("user_id") or "").strip()
+    return await _list_followings_all(cookie, cfg, login_user_id)
+
+
+async def _list_followings_all(cookie: str, cfg: dict, login_user_id: str = "") -> list[dict]:
+    # Late import keeps the client patchable on its defining submodule.
+    from xhs.client import _call_worker
+
+    users: list[dict] = []
+    cursor = ""
+    max_pages = max(1, min(10, int(cfg.get("max_following_pages") or 3)))
+    for _ in range(max_pages):
+        data = await _call_worker(
+            "list-followings",
+            {"user_id": login_user_id, "cursor": cursor, "num": 50},
+            cookie=cookie,
+            cfg=cfg,
+            timeout=90,
+            kind="read",
+        )
+        page_users = data.get("users") if isinstance(data, dict) else []
+        if isinstance(page_users, list):
+            users.extend(page_users)
+        cursor = str((data or {}).get("cursor") or "")
+        if not cursor or not (data or {}).get("has_more"):
+            break
+    return users
+
 def _infer_target_user_id_from_logs(target_nickname: str = "") -> str:
-    # Late import keeps the log path patchable on the compatibility module
-    # until P4-T06/P4-T07 move logging out of xhs_lite.
-    from xhs_lite import LOG_PATH
+    # Late import keeps the log path patchable on its defining submodule.
+    from xhs.logs import LOG_PATH
 
     if not LOG_PATH.exists():
         return ""
