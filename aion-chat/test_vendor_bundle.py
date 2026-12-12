@@ -13,6 +13,7 @@ structural only (no sha256 pass), so the default suite stays offline and fast.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -28,6 +29,10 @@ VENDOR = REPO_ROOT / "vendor"
 MANIFEST = VENDOR / "manifest.json"
 VALIDATOR = REPO_ROOT / "scripts" / "validate_vendor.py"
 TARGET_PYTHON = f"{sys.version_info.major}.{sys.version_info.minor}"
+
+# Decode child output deterministically regardless of the Windows console code
+# page (harnesses may preset PYTHONIOENCODING to utf-8:surrogateescape).
+_SUBPROCESS_ENV = {**os.environ, "PYTHONIOENCODING": "utf-8"}
 
 
 def _manifest_target() -> str | None:
@@ -60,6 +65,9 @@ def test_committed_vendor_bundle_covers_full_and_dev_closure():
         cwd=str(REPO_ROOT),
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_SUBPROCESS_ENV,
         timeout=60,
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr

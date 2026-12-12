@@ -14,7 +14,9 @@ installed.  This module is the shared seam for *what* to assemble when it is:
   groups that were assembled.
 * :func:`report_missing_groups` prints one Chinese line per missing group per
   process (shared reason text plus install command).  Later requests never
-  call it, so the startup line cannot repeat.
+  call it, so the startup line cannot repeat.  Every optional group in the
+  single table is reported, including groups that keep their routes
+  (``mcp`` / ``google``) and therefore have no assembly hooks.
 
 Hooks import their optional modules *inside the hook body*.  Importing ``main``
 therefore never pulls ``akshare`` / ``chinese_calendar`` (or later groups'
@@ -25,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import weakref
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -170,29 +173,51 @@ GROUP_ASSEMBLIES: dict[str, GroupAssembly] = {
 }
 
 
+def _missing_optional_groups(
+    find_spec: Callable[[str], Any] | None = None,
+) -> dict[str, tuple[str, ...]]:
+    """Every optional group whose modules are not all present.
+
+    ``core`` is excluded (a broken core cannot reach this module).  Groups
+    without assembly hooks (``mcp`` / ``google``) are included because they are
+    still missing dependency groups and must be reported at startup.
+    """
+    missing: dict[str, tuple[str, ...]] = {}
+    for group in dependency_groups.DEPENDENCY_GROUPS:
+        if group.group_id == "core":
+            continue
+        absent = dependency_groups.missing_modules(group, find_spec)
+        if absent:
+            missing[group.group_id] = absent
+    return missing
+
+
 def select_group_assemblies(
     find_spec: Callable[[str], Any] | None = None,
 ) -> tuple[tuple[GroupAssembly, ...], dict[str, tuple[str, ...]]]:
-    """Split the assembly mapping into installed and missing groups.
+    """Split the optional groups into assembled and missing.
 
     Readiness comes from :mod:`dependency_groups` (same probe and same reason
-    text as the settings endpoint); this function only decides which hooks
-    belong to the installed set.
+    text as the settings endpoint).  ``missing`` includes every missing
+    optional group; the returned hooks only contain groups that have an
+    assembly entry and are installed.
     """
-    active: list[GroupAssembly] = []
-    missing: dict[str, tuple[str, ...]] = {}
-    for group_id, hooks in GROUP_ASSEMBLIES.items():
-        group = dependency_groups.GROUPS_BY_ID[group_id]
-        absent = dependency_groups.missing_modules(group, find_spec)
-        if absent:
-            missing[group_id] = absent
-        else:
-            active.append(hooks)
-    return tuple(active), missing
+    missing = _missing_optional_groups(find_spec)
+    active = tuple(
+        hooks
+        for group_id, hooks in GROUP_ASSEMBLIES.items()
+        if group_id not in missing
+    )
+    return active, missing
 
 
-#: Groups already reported in this process; makes the startup line one-shot.
-_reported_missing: set[str] = set()
+#: Groups already reported per logger, making the startup line one-shot.
+#: Production always passes the same module logger, so this is "once per
+#: process"; tests that inject a recording logger stay isolated from one
+#: another instead of leaking the one-shot state across the suite.
+_reported_missing: "weakref.WeakKeyDictionary[Any, set[str]]" = (
+    weakref.WeakKeyDictionary()
+)
 
 
 def report_missing_groups(
@@ -202,11 +227,12 @@ def report_missing_groups(
 ) -> tuple[str, ...]:
     """Log one line per newly missing group and return the ids just logged."""
     target = logger or _assembly_log
+    already_reported = _reported_missing.setdefault(target, set())
     reported: list[str] = []
     for group_id, absent in missing.items():
-        if group_id in _reported_missing:
+        if group_id in already_reported:
             continue
-        _reported_missing.add(group_id)
+        already_reported.add(group_id)
         group = dependency_groups.GROUPS_BY_ID[group_id]
         target.warning(
             "%s；安装命令：%s",

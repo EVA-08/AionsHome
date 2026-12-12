@@ -17,6 +17,7 @@ import ast
 import asyncio
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import textwrap
@@ -27,6 +28,10 @@ import pytest
 pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parent
+
+# Decode child output deterministically regardless of the Windows console code
+# page (harnesses may preset PYTHONIOENCODING to utf-8:surrogateescape).
+_SUBPROCESS_ENV = {**os.environ, "PYTHONIOENCODING": "utf-8"}
 
 MUSIC_MODULES = ("pyncm",)
 
@@ -60,6 +65,9 @@ def _run_blocked(blocked: tuple[str, ...], body: str) -> subprocess.CompletedPro
         cwd=str(ROOT),
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_SUBPROCESS_ENV,
         timeout=60,
     )
 
@@ -305,6 +313,9 @@ def test_importing_main_does_not_load_pyncm():
         cwd=str(ROOT),
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_SUBPROCESS_ENV,
         timeout=60,
     )
 

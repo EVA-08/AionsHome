@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import zipfile
@@ -21,6 +22,10 @@ pytestmark = pytest.mark.unit
 REPO_ROOT = Path(__file__).resolve().parents[1]
 GENERATOR = REPO_ROOT / "scripts" / "generate_vendor_manifest.py"
 VALIDATOR = REPO_ROOT / "scripts" / "validate_vendor.py"
+
+# Decode child output deterministically regardless of the Windows console code
+# page (harnesses may preset PYTHONIOENCODING to utf-8:surrogateescape).
+_SUBPROCESS_ENV = {**os.environ, "PYTHONIOENCODING": "utf-8"}
 
 
 def _write_wheel(
@@ -116,6 +121,9 @@ def _run(script: Path, *args: str) -> subprocess.CompletedProcess[str]:
         cwd=str(REPO_ROOT),
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_SUBPROCESS_ENV,
         timeout=60,
     )
 
