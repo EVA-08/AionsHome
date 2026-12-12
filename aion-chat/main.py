@@ -45,7 +45,6 @@ from codex_app_server import query_codex_quota
 from ws import manager
 from system_logs import router as system_logs_router
 from security_access import SecurityAccessMiddleware, SecurityAccessService
-from camera import cam
 from voice import voice
 from schedule import schedule_mgr
 
@@ -177,6 +176,9 @@ async def _auto_digest_loop():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # The camera group is optional: importing it is deferred until startup (#94).
+    from camera import cam
+
     await init_db()
     from routine_schedule import init_routine_storage
     await init_routine_storage()
