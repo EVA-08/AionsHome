@@ -1,8 +1,10 @@
 """Pure-local readiness registry for the optional integrations (#40).
 
 Every entry declares its enable switch, required secrets/config, optional
-local dependencies (file / directory / Python module / binary) and the Chinese
-reason shown when a requirement is missing. ``integration_statuses`` only
+local dependencies (file / directory / binary) and the Chinese reason shown
+when a requirement is missing. Python modules come from the shared dependency
+table (``dependency_groups``): an incomplete optional group is reported before
+the integration's own requirements. ``integration_statuses`` only
 reads the effective config snapshot, the secret accessor, and filesystem /
 module / PATH metadata: no sockets, no subprocesses, no optional imports.
 
