@@ -179,11 +179,6 @@ def _requires_python_ok(wheel: WheelInfo) -> bool:
         return True
 
 
-def _format_need(name: str, specifiers: Sequence[SpecifierSet]) -> str:
-    rendered = ",".join(str(specifier) for specifier in specifiers if str(specifier))
-    return f"{name}{rendered}"
-
-
 def _group_rank(group: str) -> tuple[int, str]:
     if group == "core":
         return (0, group)
@@ -222,7 +217,7 @@ class ResolutionIssue:
 
 @dataclass
 class Resolution:
-    selected: dict[str, Version]
+    selected: dict[str, Version | None]
     groups: dict[str, str]
     constraints: dict[str, list[SpecifierSet]]
     wheels: dict[str, list[WheelInfo]]
@@ -267,7 +262,6 @@ def _collect_direct(
     if requirements_core is not None and requirements_core.is_file():
         for requirement in read_requirements(requirements_core):
             group_by_name[canonicalize_name(requirement.name)] = "core"
-    optional_groups: dict[str, list[Requirement]] = {}
     if optional_dir is not None and optional_dir.is_dir():
         for path in sorted(optional_dir.glob("*.txt")):
             group = path.stem
