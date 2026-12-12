@@ -56,6 +56,15 @@ class GroupAssembly:
     stop: StopHook | None = None
 
 
+# ── voice (#100) ─────────────────────────────────────────────────────────────
+# Core routes keep the upload/ASR endpoints; only the local wake/call controls
+# live in ``wake_router`` and are registered with the voice group.
+def _register_voice(app: Any) -> None:
+    from routes import voice as voice_routes
+
+    app.include_router(voice_routes.wake_router)
+
+
 # ── finance (#97) ────────────────────────────────────────────────────────────
 # Deferred imports: these hooks run only after the group is known to be
 # installed, so the core import path stays free of akshare / chinese_calendar.
@@ -79,6 +88,10 @@ def _stop_finance() -> None:
 
 
 GROUP_ASSEMBLIES: dict[str, GroupAssembly] = {
+    "voice": GroupAssembly(
+        group_id="voice",
+        register=_register_voice,
+    ),
     "finance": GroupAssembly(
         group_id="finance",
         register=_register_finance,
