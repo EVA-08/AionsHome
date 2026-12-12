@@ -122,6 +122,15 @@ def test_every_optional_group_has_a_file_with_its_packages():
         assert _by_name(path).keys() == OPTIONAL_PACKAGES[group_id], group_id
 
 
+def test_dependency_group_table_points_at_existing_files():
+    """The #93 table is the single source of truth for group paths."""
+    import dependency_groups
+
+    for group in dependency_groups.DEPENDENCY_GROUPS:
+        path = ROOT / group.requirement_file
+        assert path.is_file(), f"{group.group_id}: missing {group.requirement_file}"
+
+
 def test_full_manifest_is_core_union_optional_deduplicated():
     union = {_signature(requirement) for requirement in _requirements(CORE_FILE)}
     for group_id in GROUP_IDS:
