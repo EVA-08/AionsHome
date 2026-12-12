@@ -5,9 +5,9 @@ Parsing, validation and SSE wrapping live here; orchestration lives in
 ``services.chatroom_replies``.  This submodule contains no SQL.
 """
 
-from typing import Optional
+from typing import Dict, List, Optional
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -52,6 +52,33 @@ class ReplyOnceTrigger(BaseModel):
     tts_aion_voice: str = ""
     tts_connor_voice: str = ""
     whisper_mode: bool = False
+
+
+class AmbientVoiceEvaluate(BaseModel):
+    transcript: str = ""
+    events: List[Dict] = Field(default_factory=list, max_length=300)
+    utc_offset_minutes: int = Field(default=480, ge=-720, le=840)
+    forced: bool = False
+    listener_client_id: str = ""
+    listener_source: str = ""
+    listener_label: str = ""
+    model: str = Field(default_factory=default_model_key)
+    connor_model: str = "Codex"
+    tts_enabled: bool = False
+    tts_aion_voice: str = ""
+    tts_connor_voice: str = ""
+
+
+class AmbientVoiceListenerClaim(BaseModel):
+    client_id: str
+    room_id: Optional[str] = None
+    source: str = "browser"
+    label: str = ""
+    takeover: bool = False
+
+
+class AmbientVoiceListenerRelease(BaseModel):
+    client_id: str
 
 
 def _done_streaming_response() -> StreamingResponse:
@@ -102,3 +129,27 @@ async def reply_once(room_id: str, body: ReplyOnceTrigger):
 async def trigger_ai_chat(room_id: str, body: AiChatTrigger):
     """触发 AI 互聊（Aion 和 Connor 轮流对话）"""
     return _turn_response(await chatroom_ai_turns.trigger_ai_chat(room_id, body))
+
+
+@router.get("/ambient-voice/listener")
+async def ambient_voice_listener_state():
+    return {"ok": True, "listener": chatroom_ai_turns._ambient_listener_state()}
+
+
+@router.post("/ambient-voice/claim")
+async def ambient_voice_listener_claim(body: AmbientVoiceListenerClaim):
+    try:
+        return await chatroom_ai_turns.claim_ambient_listener(body)
+    except chatroom_ai_turns.ChatroomAIError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+
+
+@router.post("/ambient-voice/release")
+async def ambient_voice_listener_release(body: AmbientVoiceListenerRelease):
+    return await chatroom_ai_turns.release_ambient_listener(body.client_id)
+
+
+@router.post("/rooms/{room_id}/ambient-voice/evaluate")
+async def ambient_voice_evaluate(room_id: str, body: AmbientVoiceEvaluate):
+    """当前前端环境侦听：ASR 文本先经哨兵筛选，必要时随机唤醒一位群聊 AI。"""
+    return await chatroom_ai_turns.evaluate_ambient_voice(room_id, body)
