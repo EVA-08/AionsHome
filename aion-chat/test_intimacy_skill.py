@@ -115,15 +115,15 @@ class IntimacySkillTests(unittest.TestCase):
 
 class PrivateIntimacyInjectionTests(unittest.TestCase):
     def test_private_context_injects_nothing_when_play_prompt_is_empty(self):
-        from routes.chat import legacy as chat_routes
+        import services.chat_stream as chat_stream
 
         history = [{"role": "user", "content": "hello"}]
         with (
-            patch.object(chat_routes, "build_ability_block", new=AsyncMock(return_value="")),
-            patch.object(chat_routes, "build_play_prompt", return_value=""),
-            patch.object(chat_routes, "with_current_device_context", side_effect=lambda items, **_: items),
+            patch.object(chat_stream, "build_ability_block", new=AsyncMock(return_value="")),
+            patch.object(chat_stream, "build_play_prompt", return_value=""),
+            patch.object(chat_stream, "with_current_device_context", side_effect=lambda items, **_: items),
         ):
-            result = asyncio.run(chat_routes._insert_private_ability_block(
+            result = asyncio.run(chat_stream._insert_private_ability_block(
                 history,
                 0,
                 0,
@@ -137,15 +137,15 @@ class PrivateIntimacyInjectionTests(unittest.TestCase):
         self.assertEqual(history, [{"role": "user", "content": "hello"}])
 
     def test_private_context_adds_active_play_prompt_as_a_message_pair(self):
-        from routes.chat import legacy as chat_routes
+        import services.chat_stream as chat_stream
 
         history = [{"role": "user", "content": "hello"}]
         with (
-            patch.object(chat_routes, "build_ability_block", new=AsyncMock(return_value="")),
-            patch.object(chat_routes, "build_play_prompt", return_value="hidden-card"),
-            patch.object(chat_routes, "with_current_device_context", side_effect=lambda items, **_: items),
+            patch.object(chat_stream, "build_ability_block", new=AsyncMock(return_value="")),
+            patch.object(chat_stream, "build_play_prompt", return_value="hidden-card"),
+            patch.object(chat_stream, "with_current_device_context", side_effect=lambda items, **_: items),
         ):
-            result = asyncio.run(chat_routes._insert_private_ability_block(
+            result = asyncio.run(chat_stream._insert_private_ability_block(
                 history,
                 0,
                 0,

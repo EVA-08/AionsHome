@@ -136,3 +136,138 @@ async def get_conversation_model(db, conv_id: str):
     _rows(db)
     cursor = await db.execute("SELECT model FROM conversations WHERE id=?", (conv_id,))
     return await cursor.fetchone()
+
+
+# ── Send-path writes ─────────────────────────────────────────────────────────
+
+
+async def insert_user_message(
+    db,
+    *,
+    msg_id: str,
+    conv_id: str,
+    content: str,
+    created_at: float,
+    attachments_json: str,
+) -> None:
+    await db.execute(
+        "INSERT INTO messages (id, conv_id, role, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
+        (msg_id, conv_id, "user", content, created_at, attachments_json),
+    )
+
+
+async def insert_assistant_message(
+    db,
+    *,
+    msg_id: str,
+    conv_id: str,
+    content: str,
+    created_at: float,
+    attachments_json: str,
+) -> None:
+    await db.execute(
+        "INSERT INTO messages (id, conv_id, role, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
+        (msg_id, conv_id, "assistant", content, created_at, attachments_json),
+    )
+
+
+async def insert_stopped_message(
+    db,
+    *,
+    msg_id: str,
+    conv_id: str,
+    content: str,
+    created_at: float,
+) -> None:
+    await db.execute(
+        "INSERT INTO messages (id, conv_id, role, content, created_at) VALUES (?,?,?,?,?)",
+        (msg_id, conv_id, "assistant", content, created_at),
+    )
+
+
+async def insert_private_assistant_message(
+    db,
+    *,
+    msg_id: str,
+    conv_id: str,
+    content: str,
+    created_at: float,
+    attachments_json: str,
+    reasoning_content: str,
+    model_key: str = "",
+) -> None:
+    col_cur = await db.execute("PRAGMA table_info(messages)")
+    cols = {r[1] for r in await col_cur.fetchall()}
+    if "model_key" in cols:
+        await db.execute(
+            "INSERT INTO messages (id, conv_id, role, content, created_at, attachments, reasoning_content, model_key) VALUES (?,?,?,?,?,?,?,?)",
+            (msg_id, conv_id, "assistant", content, created_at, attachments_json, reasoning_content, model_key or ""),
+        )
+    else:
+        await db.execute(
+            "INSERT INTO messages (id, conv_id, role, content, created_at, attachments, reasoning_content) VALUES (?,?,?,?,?,?,?)",
+            (msg_id, conv_id, "assistant", content, created_at, attachments_json, reasoning_content),
+        )
+
+
+async def touch_conversation(db, conv_id: str, now: float) -> None:
+    await db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now, conv_id))
+
+
+async def delete_message_ingress_dedupe(db, dedupe_key: str) -> None:
+    await db.execute("DELETE FROM message_ingress_dedupe WHERE dedupe_key=?", (dedupe_key,))
+
+
+async def insert_bookkeeping_record(
+    db,
+    *,
+    record_id: str,
+    record_type: str,
+    amount: float,
+    description: str,
+    created_at: float,
+) -> None:
+    await db.execute(
+        "INSERT INTO bookkeeping (id, record_type, amount, description, created_at) VALUES (?,?,?,?,?)",
+        (record_id, record_type, amount, description, created_at),
+    )
+
+
+async def insert_moment(
+    db,
+    *,
+    moment_id: str,
+    author: str,
+    content: str,
+    source_conv: str,
+    source_msg_id: str,
+    expect_reply: int,
+    created_at: float,
+) -> None:
+    await db.execute(
+        "INSERT INTO moments (id, author, content, source_conv, source_msg_id, expect_reply, created_at) VALUES (?,?,?,?,?,?,?)",
+        (moment_id, author, content, source_conv, source_msg_id, expect_reply, created_at),
+    )
+
+
+async def insert_memory(
+    db,
+    *,
+    memory_id: str,
+    content: str,
+    memory_type: str,
+    created_at: float,
+    source_conv: str,
+    embedding,
+    keywords: str,
+    importance: float,
+    source_start_ts,
+    source_end_ts,
+    unresolved: int,
+) -> None:
+    await db.execute(
+        "INSERT INTO memories (id, content, type, created_at, source_conv, embedding, keywords, importance, source_start_ts, source_end_ts, unresolved) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        (memory_id, content, memory_type, created_at, source_conv,
+         embedding, keywords, importance, source_start_ts, source_end_ts, unresolved),
+    )

@@ -32,6 +32,16 @@ _BARE_HTTP_IMAGE_PATTERN = re.compile(r'(?<!["\'(])https?://[^\s<>"\']+\.(?:png|
 _BARE_LOCAL_IMAGE_PATTERN = re.compile(r'(?<![\w/])(?:[A-Za-z]:[\\/][^\s<>"\']+\.(?:png|jpe?g|gif|webp))', re.I)
 
 
+def parse_request_attachments(value: Any) -> list:
+    """Return the request's ``attachments`` field as a plain list.
+
+    Entries are deliberately left untouched: the external contract accepts
+    both URL strings and attachment objects, and de-duplication is owned by
+    this module.
+    """
+    return list(value) if isinstance(value, list) else []
+
+
 def process_voice_attachments_in_history(history: list, keep_idx: int = -1):
     """处理历史消息中的语音/视频附件：
     - 所有语音/视频消息的转写文本注入 content

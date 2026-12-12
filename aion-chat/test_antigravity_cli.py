@@ -302,7 +302,7 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
     async def test_chat_waits_for_agy_retry_in_both_stream_modes_only(self):
         import ai_providers
         from dataclasses import replace
-        from routes.chat import legacy as chat
+        import services.chat_stream as chat
         from routes.chatroom import legacy as chatroom
         import safe_live_stream
         from stream_safety import StreamActivity
