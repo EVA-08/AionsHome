@@ -59,6 +59,8 @@ class ChatStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
             Path(__file__).parent / 'routes' / 'chat' / 'legacy.py',
             Path(__file__).parent / 'routes' / 'chat' / 'history.py',
             Path(__file__).parent / 'services' / 'chat_send.py',
+            Path(__file__).parent / 'services' / 'chat_generation.py',
+            Path(__file__).parent / 'services' / 'chat_edit_resend.py',
             Path(__file__).parent / 'routes' / 'chatroom' / 'legacy.py',
         ):
             filename = path.name

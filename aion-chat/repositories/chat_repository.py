@@ -138,6 +138,34 @@ async def get_conversation_model(db, conv_id: str):
     return await cursor.fetchone()
 
 
+# ── Edit-resend writes ───────────────────────────────────────────────────────
+
+
+async def list_message_ids_after(db, conv_id: str, created_at: float):
+    _rows(db)
+    cursor = await db.execute(
+        "SELECT id FROM messages WHERE conv_id=? AND created_at>?",
+        (conv_id, created_at),
+    )
+    return await cursor.fetchall()
+
+
+async def delete_messages_after(db, conv_id: str, created_at: float) -> None:
+    await db.execute(
+        "DELETE FROM messages WHERE conv_id=? AND created_at>?",
+        (conv_id, created_at),
+    )
+
+
+async def set_message_content_and_created_at(
+    db, msg_id: str, content: str, created_at: float
+) -> None:
+    await db.execute(
+        "UPDATE messages SET content=?, created_at=? WHERE id=?",
+        (content, created_at, msg_id),
+    )
+
+
 # ── Send-path writes ─────────────────────────────────────────────────────────
 
 
