@@ -2,12 +2,12 @@
 
 The P4 refactor is moving ``xhs_lite`` into focused submodules. This package
 root re-exports the public names from ``xhs.config`` / ``xhs.auth`` /
-``xhs.types``. Names that have not moved yet are served lazily from the
-``xhs_lite`` compatibility module until the later P4 tickets finish splitting
-client / roam / mentions / publish.
+``xhs.types`` and exposes the worker client at ``xhs.client``. Names that have
+not moved yet are served lazily from the ``xhs_lite`` compatibility module until
+the later P4 tickets finish splitting roam / mentions / publish.
 """
 
-from . import auth, config, types
+from . import auth, client, config, types
 from .auth import (
     _infer_target_user_id_from_logs,
     _resolve_allowed_sender_ids,
