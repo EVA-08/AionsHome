@@ -161,10 +161,10 @@ class SharedMonitorContextTests(unittest.IsolatedAsyncioTestCase):
         )
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            with patch.object(camera, "SCREENSHOTS_DIR", root / "screenshots"), \
+            with patch.object(camera.capture, "SCREENSHOTS_DIR", root / "screenshots"), \
                  patch.dict(camera.cam.cfg, {"active_source": "phone"}), \
-                 patch.object(camera.manager, "broadcast", new=AsyncMock()) as broadcast, \
-                 patch.object(camera, "acquire_monitor_image", new=AsyncMock(return_value=image_result)) as acquire:
+                 patch.object(camera.legacy.manager, "broadcast", new=AsyncMock()) as broadcast, \
+                 patch.object(camera.legacy, "acquire_monitor_image", new=AsyncMock(return_value=image_result)) as acquire:
                 context = await camera.acquire_prompt_monitor_context(
                     "autonomy_wake",
                     alert_content="自主唤醒查看",
@@ -203,10 +203,10 @@ class SharedMonitorContextTests(unittest.IsolatedAsyncioTestCase):
                 old = screenshots / filename
                 old.write_bytes(b"old")
                 old.touch()
-            with patch.object(camera, "SCREENSHOTS_DIR", screenshots), \
+            with patch.object(camera.capture, "SCREENSHOTS_DIR", screenshots), \
                  patch.dict(camera.cam.cfg, {"active_source": "phone", "max_screenshots": 3}), \
-                 patch.object(camera.manager, "broadcast", new=AsyncMock()), \
-                 patch.object(camera, "acquire_monitor_image", new=AsyncMock(return_value=image_result)):
+                 patch.object(camera.legacy.manager, "broadcast", new=AsyncMock()), \
+                 patch.object(camera.legacy, "acquire_monitor_image", new=AsyncMock(return_value=image_result)):
                 await camera.acquire_prompt_monitor_context(
                     "autonomy_wake", alert_content="自主唤醒查看"
                 )
