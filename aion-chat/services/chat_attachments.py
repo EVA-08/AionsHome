@@ -3,8 +3,8 @@
 Decoding stored attachment JSON, voice/video transcript handling, local image
 path and URL resolution, attachment de-duplication and link previews live here
 so both generation links reuse one implementation.  No FastAPI types are
-imported: HTTP parsing and validation stay in ``routes.chat.attachments`` and
-its callers.
+imported: request validation stays in the private-chat route modules and the
+service receives already-parsed request data.
 """
 
 from __future__ import annotations
