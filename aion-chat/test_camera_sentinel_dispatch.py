@@ -197,15 +197,15 @@ class CameraActorRouteTests(unittest.IsolatedAsyncioTestCase):
             await db.execute("INSERT INTO chatroom_rooms VALUES ('peer-room', 'peer_dm', 60)")
             await db.commit()
         with (
-            patch.object(camera.legacy, "get_db", side_effect=self._get_db),
-            patch.object(camera.legacy.manager, "get_aion_last_active", return_value="private"),
+            patch.object(camera.wake, "get_db", side_effect=self._get_db),
+            patch.object(camera.wake.manager, "get_aion_last_active", return_value="private"),
         ):
             private_target = await monitor._resolve_actor_target("aion")
 
         with (
-            patch.object(camera.legacy, "get_db", side_effect=self._get_db),
+            patch.object(camera.wake, "get_db", side_effect=self._get_db),
             patch.object(
-                camera.legacy.manager,
+                camera.wake.manager,
                 "get_aion_last_active",
                 return_value="chatroom:group-1",
             ),
@@ -221,7 +221,7 @@ class CameraActorRouteTests(unittest.IsolatedAsyncioTestCase):
             group_target,
         )
         from schedule import ScheduleManager
-        with patch.object(camera.legacy.manager, "get_aion_last_active", return_value="private"):
+        with patch.object(camera.wake.manager, "get_aion_last_active", return_value="private"):
             self.assertEqual(
                 {"type": "private"},
                 ScheduleManager()._resolve_target({"origin": "aion", "origin_room_id": "group-1"}),
@@ -230,9 +230,9 @@ class CameraActorRouteTests(unittest.IsolatedAsyncioTestCase):
     async def test_connor_uses_active_room_and_falls_back_to_private_room(self):
         monitor = camera.CameraMonitor()
         with (
-            patch.object(camera.legacy, "get_db", side_effect=self._get_db),
+            patch.object(camera.wake, "get_db", side_effect=self._get_db),
             patch.object(
-                camera.legacy.manager,
+                camera.wake.manager,
                 "get_connor_last_active",
                 return_value="group-1",
             ),
@@ -240,9 +240,9 @@ class CameraActorRouteTests(unittest.IsolatedAsyncioTestCase):
             group_target = await monitor._resolve_actor_target("connor")
 
         with (
-            patch.object(camera.legacy, "get_db", side_effect=self._get_db),
+            patch.object(camera.wake, "get_db", side_effect=self._get_db),
             patch.object(
-                camera.legacy.manager,
+                camera.wake.manager,
                 "get_connor_last_active",
                 return_value="deleted-room",
             ),

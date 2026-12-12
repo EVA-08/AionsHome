@@ -1,8 +1,8 @@
 """
 摄像头监控循环：采集线程、自动间隔、安静时段与启停生命周期。
 
-``MonitorLoopMixin`` 只承载监控循环本身；哨兵分析、Core/Connor 唤醒与
-``[CAM_CHECK]`` 取图仍留在 ``legacy`` 的 ``CameraMonitor`` 中（#66）。
+``MonitorLoopMixin`` 承载监控循环本身；``CameraMonitor`` 组合采集、哨兵与
+唤醒 mixin，包根仍导出同一个 ``cam`` 单例。
 """
 
 import asyncio
@@ -12,13 +12,12 @@ import time
 
 import cv2
 
-from config import save_cam_config
+from config import load_cam_config, save_cam_config
 from ws import manager
 
-from .capture import (
-    _is_readable_camera_frame,
-    save_monitor_screenshot,
-)
+from .capture import CaptureMixin, _is_readable_camera_frame, save_monitor_screenshot
+from .sentinel import SentinelMixin
+from .wake import WakeMixin
 
 
 class MonitorLoopMixin:
@@ -134,7 +133,8 @@ class MonitorLoopMixin:
             return cur >= start or cur < end
 
     def _monitor_loop(self):
-        from .legacy import acquire_monitor_image_sync, build_monitor_alert_data
+        from .sentinel import build_monitor_alert_data
+        from .wake import acquire_monitor_image_sync
 
         print("[Monitor] 监控线程已启动")
         while self.monitoring:
@@ -211,3 +211,56 @@ class MonitorLoopMixin:
                         self._loop,
                     )
         print(f"[Monitor] 监控线程退出 (monitoring={self.monitoring})")
+
+
+class CameraMonitor(MonitorLoopMixin, CaptureMixin, SentinelMixin, WakeMixin):
+    def __init__(self):
+        self.cfg = load_cam_config()
+        self.cap = None
+        self.running = False
+        self.monitoring = False
+        self._thread = None
+        self._monitor_thread = None
+        self._latest_frame = None
+        self._lock = threading.Lock()
+        self._cam_op_lock = threading.Lock()   # 防止 open/close 并发
+        self._cancel_verify = False            # 允许取消验证
+        self._loop = None
+        self._next_capture_at = 0
+        # 画面裁剪状态：zoom=放大倍数, cx/cy=裁剪中心(0~1)
+        self.crop_zoom = 1.0
+        self.crop_cx = 0.5
+        self.crop_cy = 0.5
+        # ESP32-CAM 状态
+        self._esp32_thread = None
+        self._esp32_running = False
+        self._esp32_bridge_active = False  # App 桥接模式
+        self._frame_ts = 0                 # 最新帧的时间戳
+
+    def set_event_loop(self, loop):
+        self._loop = loop
+
+    def set_crop(self, zoom: float, cx: float, cy: float):
+        self.crop_zoom = max(1.0, min(10.0, zoom))
+        self.crop_cx = max(0.0, min(1.0, cx))
+        self.crop_cy = max(0.0, min(1.0, cy))
+
+    def get_crop(self) -> dict:
+        return {"zoom": self.crop_zoom, "cx": self.crop_cx, "cy": self.crop_cy}
+
+    def _apply_crop(self, frame):
+        """根据 zoom/cx/cy 裁剪帧，zoom=1 时返回原图"""
+        if self.crop_zoom <= 1.0:
+            return frame
+        h, w = frame.shape[:2]
+        crop_w = int(w / self.crop_zoom)
+        crop_h = int(h / self.crop_zoom)
+        # 根据 cx/cy 计算裁剪区域中心，并 clamp 到合法范围
+        center_x = int(self.crop_cx * w)
+        center_y = int(self.crop_cy * h)
+        x1 = max(0, min(center_x - crop_w // 2, w - crop_w))
+        y1 = max(0, min(center_y - crop_h // 2, h - crop_h))
+        return frame[y1:y1 + crop_h, x1:x1 + crop_w]
+
+
+cam = CameraMonitor()

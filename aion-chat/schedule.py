@@ -958,7 +958,7 @@ class ScheduleManager:
         sender = "connor" if origin == "connor" else "aion"
 
         # 尝试截图。手机源必须等待本轮 request_id 对应的新照片。
-        from camera import (
+        from camera.wake import (
             acquire_prompt_monitor_context,
         )
         monitor_context = await acquire_prompt_monitor_context(

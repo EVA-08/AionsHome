@@ -1,7 +1,7 @@
 """Characterization tests for the camera monitor loop public seams.
 
 These lock the externally observable behavior of the monitor lifecycle before
-the code moves from ``camera.legacy`` into ``camera.monitor``: automatic
+the code moves from ``camera.legacy`` into ``camera.monitor`` / ``camera.capture``: automatic
 interval, quiet-hours gating, start/stop/reset semantics, capture cadence per
 source, and the bounded screenshot pool. They go through the package root
 (``camera.CameraMonitor`` / ``camera.cam``) so they stay valid across the move.
@@ -255,7 +255,7 @@ class MonitorLoopCadenceTests(unittest.TestCase):
         with (
             patch.object(self.monitor, "_random_interval_seconds", return_value=600),
             patch.object(self.monitor, "_is_quiet_hours", return_value=False),
-            patch.object(camera.legacy, "acquire_monitor_image_sync", side_effect=acquire) as acquire_mock,
+            patch.object(camera.wake, "acquire_monitor_image_sync", side_effect=acquire) as acquire_mock,
             patch.object(
                 self.monitor,
                 "get_capture_jpegs",
@@ -312,7 +312,7 @@ class ScreenshotPoolTests(unittest.TestCase):
 
 class MonitorSingletonTests(unittest.TestCase):
     def test_package_root_and_legacy_share_one_monitor(self):
-        self.assertIs(camera.cam, camera.legacy.cam)
+        self.assertIs(camera.cam, camera.monitor.cam)
         self.assertIsInstance(camera.cam, camera.CameraMonitor)
 
 
