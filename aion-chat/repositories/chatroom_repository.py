@@ -231,3 +231,59 @@ async def set_message_feedback(
 
 async def delete_dedupe_key(db, dedupe_key: str) -> None:
     await db.execute("DELETE FROM message_ingress_dedupe WHERE dedupe_key=?", (dedupe_key,))
+
+
+# ── Image retries ────────────────────────────────────────────────────────────
+
+async def begin_immediate(db) -> None:
+    await db.execute("BEGIN IMMEDIATE")
+
+
+async def get_image_retry_snapshot(db, message_id: str):
+    _rows(db)
+    cursor = await db.execute(
+        "SELECT snapshot FROM chatroom_image_retries WHERE message_id=?",
+        (message_id,),
+    )
+    return await cursor.fetchone()
+
+
+async def update_image_retry_snapshot(db, message_id: str, snapshot) -> None:
+    await db.execute(
+        "UPDATE chatroom_image_retries SET snapshot=? WHERE message_id=?",
+        (snapshot, message_id),
+    )
+
+
+async def update_message_content_and_attachments(
+    db, msg_id: str, *, content: str, attachments_json: str
+) -> None:
+    await db.execute(
+        "UPDATE chatroom_messages SET content=?,attachments=? WHERE id=?",
+        (content, attachments_json, msg_id),
+    )
+
+
+async def claim_image_retry(
+    db,
+    msg_id: str,
+    room_id: str,
+    *,
+    attempt: int,
+    content: str,
+    attachments_json: str,
+) -> int:
+    """Move a failed image message into the running state exactly once."""
+    cursor = await db.execute(
+        """UPDATE chatroom_messages SET content=?,attachments=?
+        WHERE id=? AND room_id=? AND json_extract(attachments,'$[0].running')=1
+        AND json_extract(attachments,'$[0].attempt')=?""",
+        (content, attachments_json, msg_id, room_id, attempt),
+    )
+    return cursor.rowcount
+
+
+async def delete_image_retry(db, message_id: str) -> None:
+    await db.execute(
+        "DELETE FROM chatroom_image_retries WHERE message_id=?", (message_id,)
+    )
