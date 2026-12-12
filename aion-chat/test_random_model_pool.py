@@ -448,9 +448,9 @@ class PlanARandomPoolAndBadgeTests(unittest.IsolatedAsyncioTestCase):
                 yield db
 
             with (
-                patch.object(autonomy, "get_db", fake_db),
+                patch.object(autonomy.actions, "get_db", fake_db),
                 patch.object(autonomy, "_latest_conversation", new=AsyncMock(return_value=("c1", "Fixed-Aion"))),
-                patch.object(autonomy, "_with_link_previews", new=AsyncMock(side_effect=lambda _t, a: a)),
+                patch.object(autonomy.actions, "_with_link_previews", new=AsyncMock(side_effect=lambda _t, a: a)),
                 patch("routes.files.export_conversation", new=AsyncMock()),
                 patch.object(autonomy.manager, "get_aion_last_active", return_value="private"),
                 patch.object(autonomy.manager, "any_tts_enabled", return_value=False),

@@ -36,7 +36,7 @@ class WebSearchReplyPromptTests(unittest.TestCase):
         prompt_markers = {
             "services/chat_context.py": ("web_prompt = (", "messages ="),
             "routes/chatroom.py": ("web_prompt = (", "messages ="),
-            "autonomy/__init__.py": ("[上网冲浪搜索完成]", "reply = clean_web_command_text"),
+            "autonomy/actions.py": ("[上网冲浪搜索完成]", "reply = clean_web_command_text"),
         }
 
         for relative_path, markers in prompt_markers.items():

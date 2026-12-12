@@ -59,12 +59,13 @@ class CoreadingTests(unittest.IsolatedAsyncioTestCase):
             {'annotations': [{'p': 0, 'text': '这句有意思'}], 'summary': '留在书页里',
              'share': 'group', 'message': '开场就埋伏笔？', 'quotes': ['x' * 55]},
         ])
-        with patch.object(autonomy, 'get_actor_config', AsyncMock(return_value={'actions': {'book_read': True}})), \
-             patch.object(autonomy, 'recent_niche_index', AsyncMock(return_value=[])), \
-             patch.object(autonomy, '_recent_actor_actions', AsyncMock(return_value=[])), \
+        with patch.object(autonomy.planner, 'get_actor_config', AsyncMock(return_value={'actions': {'book_read': True}})), \
+             patch.object(autonomy, 'get_actor_config', AsyncMock(return_value={'actions': {'book_read': True}})), \
+             patch.object(autonomy.planner, 'recent_niche_index', AsyncMock(return_value=[])), \
+             patch.object(autonomy.planner, '_recent_actor_actions', AsyncMock(return_value=[])), \
              patch.object(autonomy, '_ask_actor_json', decision), \
              patch.object(autonomy, '_latest_group_room_id', AsyncMock(return_value='group')), \
-             patch.object(autonomy, '_save_autonomy_chatroom_message', AsyncMock()) as group, \
+             patch.object(autonomy.actions, '_save_autonomy_chatroom_message', AsyncMock()) as group, \
              patch('routes.chatroom._load_room_and_messages', AsyncMock(return_value=({}, []))), \
              patch('routes.chatroom._reply_connor', AsyncMock()) as reply, \
              patch.object(autonomy, 'append_idle_event', AsyncMock()):
@@ -112,9 +113,10 @@ class CoreadingTests(unittest.IsolatedAsyncioTestCase):
             {'book': 2, 'reason': '挑第二本'},
             {'annotations': [], 'summary': '读完了第二本', 'share': 'none'},
         ])
-        with patch.object(autonomy, 'get_actor_config', AsyncMock(return_value={'actions': {'book_read': True}})), \
-             patch.object(autonomy, 'recent_niche_index', AsyncMock(return_value=[])), \
-             patch.object(autonomy, '_recent_actor_actions', AsyncMock(return_value=[])), \
+        with patch.object(autonomy.planner, 'get_actor_config', AsyncMock(return_value={'actions': {'book_read': True}})), \
+             patch.object(autonomy, 'get_actor_config', AsyncMock(return_value={'actions': {'book_read': True}})), \
+             patch.object(autonomy.planner, 'recent_niche_index', AsyncMock(return_value=[])), \
+             patch.object(autonomy.planner, '_recent_actor_actions', AsyncMock(return_value=[])), \
              patch.object(autonomy, '_ask_actor_json', decision), \
              patch.object(autonomy, '_latest_group_room_id', AsyncMock(return_value=None)), \
              patch.object(autonomy, 'append_idle_event', AsyncMock()):
@@ -169,7 +171,8 @@ class CoreadingTests(unittest.IsolatedAsyncioTestCase):
                 INSERT INTO messages VALUES('user1','active','user','在这里聊天',2,'[]');
                 INSERT INTO chatroom_rooms VALUES('group1','group',3),('solo','connor_1v1',1);
             """)
-        with patch.object(autonomy, 'get_db', db_factory), patch.object(chatroom, 'get_db', db_factory), \
+        with patch.object(autonomy, 'get_db', db_factory), patch.object(autonomy.actions, 'get_db', db_factory), \
+             patch.object(chatroom, 'get_db', db_factory), \
              patch.object(context_builder, 'get_db', db_factory), patch('routes.files.export_conversation', AsyncMock()), \
              patch.object(chatroom, 'with_band_vibration_attachment', AsyncMock(return_value=[])), \
              patch.object(chatroom, 'connor_1v1_on_message'), patch.object(chatroom, 'broadcast_synced', AsyncMock()), \
