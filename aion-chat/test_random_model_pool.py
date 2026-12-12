@@ -10,7 +10,9 @@ import chatroom
 import database
 from routes.chat import legacy as chat_routes
 from routes.chatroom import legacy as chatroom_routes
+from routes.chatroom import memory as chatroom_memory_routes
 from services import connor as connor_service
+from services import chatroom_memory as chatroom_memory_service
 from services import chatroom_messages as chatroom_message_service
 
 
@@ -226,11 +228,10 @@ class RandomModelPoolRouteTests(unittest.IsolatedAsyncioTestCase):
         }
         with (
             patch.object(connor_service, "model_catalog_entries", return_value=models),
-            patch.object(chatroom_routes, "load_chatroom_config", return_value=cfg),
             patch.object(connor_service, "load_chatroom_config", return_value=cfg),
-            patch.object(chatroom_routes, "digest_chatroom", new=AsyncMock(return_value={"ok": True})) as digest_mock,
+            patch.object(chatroom_memory_service, "digest_chatroom", new=AsyncMock(return_value={"ok": True})) as digest_mock,
         ):
-            await chatroom_routes.trigger_digest("r1")
+            await chatroom_memory_routes.trigger_digest("r1")
 
         digest_mock.assert_awaited_once_with(model_key="Fixed-Connor")
 

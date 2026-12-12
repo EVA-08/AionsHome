@@ -248,6 +248,74 @@ async def get_image_retry_snapshot(db, message_id: str):
     return await cursor.fetchone()
 
 
+# ── Memories ─────────────────────────────────────────────────────────────────
+
+async def ensure_memory_source_columns(db) -> None:
+    try:
+        await db.execute("ALTER TABLE chatroom_memories ADD COLUMN source_msg_id TEXT")
+    except Exception:
+        pass
+    try:
+        await db.execute("ALTER TABLE chatroom_memories ADD COLUMN memory_kind TEXT DEFAULT 'long_term'")
+    except Exception:
+        pass
+    try:
+        await db.execute("ALTER TABLE chatroom_memories ADD COLUMN evidence_summary TEXT DEFAULT ''")
+    except Exception:
+        pass
+    try:
+        await db.execute("ALTER TABLE chatroom_memories ADD COLUMN evidence_detail_level TEXT DEFAULT 'summary'")
+    except Exception:
+        pass
+    await db.execute(
+        "UPDATE chatroom_memories SET memory_kind='daily' "
+        "WHERE (memory_kind IS NULL OR memory_kind='' OR memory_kind='long_term') "
+        "AND source_start_ts IS NOT NULL AND source_end_ts IS NOT NULL "
+        "AND (source_msg_id IS NULL OR TRIM(source_msg_id)='')"
+    )
+    await db.commit()
+
+
+async def list_memories(db):
+    _rows(db)
+    cursor = await db.execute(
+        "SELECT id, room_id, scope, content, keywords, importance, created_at, unresolved, "
+        "source_start_ts, source_end_ts, source_msg_id, memory_kind, evidence_summary, evidence_detail_level "
+        "FROM chatroom_memories WHERE COALESCE(archive_state,'active')='active' "
+        "ORDER BY COALESCE(source_end_ts, source_start_ts, created_at) DESC",
+    )
+    return await cursor.fetchall()
+
+
+async def count_source_messages(db, start_ts: float, end_ts: float) -> int:
+    cursor = await db.execute(
+        "SELECT COUNT(*) FROM chatroom_messages "
+        "WHERE sender != 'system' AND created_at >= ? AND created_at <= ?",
+        (start_ts, end_ts),
+    )
+    return (await cursor.fetchone())[0]
+
+
+async def update_memory_fields(db, mem_id: str, *, sets: list[str], values: list) -> None:
+    await db.execute(
+        f"UPDATE chatroom_memories SET {', '.join(sets)} WHERE id=?", [*values, mem_id]
+    )
+
+
+async def update_memory_embedding(db, mem_id: str, embedding_blob) -> None:
+    await db.execute(
+        "UPDATE chatroom_memories SET embedding=? WHERE id=?", (embedding_blob, mem_id)
+    )
+
+
+async def get_memory_unresolved(db, mem_id: str):
+    _rows(db)
+    cursor = await db.execute(
+        "SELECT unresolved FROM chatroom_memories WHERE id=?", (mem_id,)
+    )
+    return await cursor.fetchone()
+
+
 async def update_image_retry_snapshot(db, message_id: str, snapshot) -> None:
     await db.execute(
         "UPDATE chatroom_image_retries SET snapshot=? WHERE message_id=?",
@@ -287,3 +355,113 @@ async def delete_image_retry(db, message_id: str) -> None:
     await db.execute(
         "DELETE FROM chatroom_image_retries WHERE message_id=?", (message_id,)
     )
+
+
+async def set_memory_unresolved(db, mem_id: str, value: int) -> None:
+    await db.execute(
+        "UPDATE chatroom_memories SET unresolved=? WHERE id=?", (value, mem_id)
+    )
+
+
+async def get_memory_source_window(db, mem_id: str):
+    _rows(db)
+    cursor = await db.execute(
+        "SELECT source_start_ts, source_end_ts FROM chatroom_memories WHERE id=?",
+        (mem_id,),
+    )
+    return await cursor.fetchone()
+
+
+async def list_source_legacy_messages(db, start_ts: float, end_ts: float):
+    _rows(db)
+    cursor = await db.execute(
+        "SELECT sender, content, created_at FROM chatroom_messages "
+        "WHERE sender != 'system' AND created_at >= ? AND created_at <= ? "
+        "ORDER BY created_at ASC",
+        (start_ts, end_ts),
+    )
+    return await cursor.fetchall()
+
+
+async def get_memory_source_row(db, mem_id: str):
+    _rows(db)
+    cursor = await db.execute(
+        "SELECT id, content, keywords, source_start_ts, source_end_ts, source_msg_id, "
+        "compression_batch_id "
+        "FROM chatroom_memories WHERE id=?",
+        (mem_id,),
+    )
+    return await cursor.fetchone()
+
+
+async def list_source_messages_between(db, start_ts: float, end_ts: float):
+    _rows(db)
+    cursor = await db.execute(
+        "SELECT m.id, m.sender, m.content, m.created_at, r.type AS source FROM chatroom_messages m "
+        "JOIN chatroom_rooms r ON r.id=m.room_id WHERE m.sender != 'system' AND m.created_at BETWEEN ? AND ? "
+        "ORDER BY m.created_at ASC",
+        (start_ts, end_ts),
+    )
+    return await cursor.fetchall()
+
+
+async def source_rows_by_ids(db, source_ids: list[str]):
+    _rows(db)
+    rows = []
+    for source_id in source_ids:
+        if ":" not in source_id:
+            continue
+        prefix, raw_id = source_id.split(":", 1)
+        if prefix != "chatroom":
+            continue
+        cursor = await db.execute(
+            "SELECT m.id, m.sender, m.content, m.created_at, r.type AS source FROM chatroom_messages m "
+            "JOIN chatroom_rooms r ON r.id=m.room_id WHERE m.id=? AND m.sender != 'system'",
+            (raw_id,),
+        )
+        row = await cursor.fetchone()
+        if row:
+            rows.append(row)
+    return rows
+
+
+async def get_memory_source_snapshot(db, mem_id: str):
+    _rows(db)
+    cursor = await db.execute(
+        "SELECT id, source_msg_id, source_start_ts, source_end_ts FROM chatroom_memories WHERE id=?",
+        (mem_id,),
+    )
+    return await cursor.fetchone()
+
+
+async def ensure_memory_source_edit_log(db) -> None:
+    await db.execute(
+        "CREATE TABLE IF NOT EXISTS chatroom_memory_source_edit_log ("
+        "id TEXT PRIMARY KEY, mem_id TEXT NOT NULL, before_json TEXT, after_json TEXT, created_at REAL NOT NULL)"
+    )
+
+
+async def insert_memory_source_edit_log(
+    db,
+    *,
+    log_id: str,
+    mem_id: str,
+    before_json: str,
+    after_json: str,
+    created_at: float,
+) -> None:
+    await db.execute(
+        "INSERT INTO chatroom_memory_source_edit_log (id, mem_id, before_json, after_json, created_at) VALUES (?,?,?,?,?)",
+        (log_id, mem_id, before_json, after_json, created_at),
+    )
+
+
+async def set_memory_source(db, mem_id: str, *, source_msg_id: str, source_start_ts, source_end_ts) -> None:
+    await db.execute(
+        "UPDATE chatroom_memories SET source_msg_id=?, source_start_ts=?, source_end_ts=? WHERE id=?",
+        (source_msg_id, source_start_ts, source_end_ts, mem_id),
+    )
+
+
+async def delete_memory(db, mem_id: str) -> None:
+    await db.execute("DELETE FROM chatroom_memories WHERE id=?", (mem_id,))
