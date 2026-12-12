@@ -613,7 +613,7 @@ class AutonomyPlannerCharacterizationTests(unittest.IsolatedAsyncioTestCase):
             autonomy.planner,
             "_home_dynamics_snapshot",
             new=AsyncMock(return_value=("text", [{"id": 1}, {"id": 2}])),
-        ), patch("xhs_lite.load_config", return_value={"target_nickname": "小鱼"}):
+        ), patch("xhs.config.load_config", return_value={"target_nickname": "小鱼"}):
             descriptions = await autonomy._build_action_descriptions(
                 "aion", offered, reading_choices=[{}, {}], unseen_photos=3
             )

@@ -1120,8 +1120,8 @@ async def send_message(conv_id: str, body: MsgCreate):
     else:
         request_atts = attachment_routes.parse_request_attachments(body.attachments)
         user_atts = await _with_link_previews(body.content, request_atts, resolve_xhs=True)
-        import xhs_lite
-        saved_user_content = xhs_lite.strip_xhs_share_text(body.content, user_atts)
+        from xhs.types import strip_xhs_share_text
+        saved_user_content = strip_xhs_share_text(body.content, user_atts)
         if body.theater_session_id:
             user_atts.append({'type':'kitchen_excluded'})
         att_json = json.dumps(user_atts, ensure_ascii=False) if user_atts else "[]"
