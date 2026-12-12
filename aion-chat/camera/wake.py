@@ -11,8 +11,6 @@ import re
 import time
 
 import aiosqlite
-import cv2
-import numpy as np
 
 from active_window_state import last_user_private_conversation
 from ai_providers import CLI_STATUS_PREFIX, stream_ai
@@ -214,6 +212,9 @@ def _phone_result_to_monitor(
     force_pc_screen: bool = False,
     phone_screen_after: float | None = None,
 ) -> MonitorImageResult:
+    import cv2
+    import numpy as np
+
     if result.status == "ready" and result.path and result.path.is_file():
         try:
             payload = result.path.read_bytes()

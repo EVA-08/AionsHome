@@ -2,6 +2,9 @@
 
 包根仅做兼容 re-export；实现按职责分布在 types / capture / logs / monitor / sentinel / wake。
 测试与内部代码的 patch 点应指向真正定义名字的子模块，而非本包根。
+
+未安装 ``cv2`` / ``numpy`` 时包根仍可 import：纯常量、类型与哨兵决策位于
+``types`` / ``decisions``，其余实现把可选依赖延迟到真正使用它们的函数内部。
 """
 
 from .capture import (
