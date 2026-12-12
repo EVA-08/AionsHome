@@ -3,18 +3,26 @@ from toy_profiles import allow_legacy as allow_legacy_toy
 聊天核心路由：对话 CRUD、消息 CRUD、send_message、regenerate
 """
 
-import json, time, asyncio, re, shutil
+import json, time, asyncio, re
 from datetime import datetime
 from dataclasses import replace
-from pathlib import Path
-from urllib.parse import unquote, urlparse
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from typing import Optional, List, Any
 
-from config import default_model_key, load_worldbook, SETTINGS, UPLOADS_DIR, ALBUM_IMAGES_DIR, CODEX_UPLOADS_DIR, PUBLIC_DIR, resolve_model_transport_mode
+from config import default_model_key, load_worldbook, SETTINGS, resolve_model_transport_mode
+from services.chat_attachments import (
+    clean_image_ref as _clean_image_ref,
+    decode_message_attachments as _decode_message_attachments,
+    dedupe_attachments as _dedupe_attachments,
+    extract_reply_image_attachments as _extract_reply_image_attachments,
+    path_url_for_local_image as _path_url_for_local_image,
+    process_voice_attachments_in_history as _process_voice_attachments_in_history,
+    with_link_previews as _with_link_previews,
+)
+from routes.chat import attachments as attachment_routes
 from capabilities import is_capability_enabled
 from message_reactions import (
     AUTONOMOUS_NO_REPLY_CAPABILITY_KEY,
@@ -127,7 +135,7 @@ from luckin import (
     luckin_payment_attachments,
     query_luckin_order_detail,
 )
-from link_preview import build_link_preview_attachments, strip_urls_for_message
+from link_preview import strip_urls_for_message
 from web_search import (
     WEB_EXTRACT_CMD_PATTERN,
     WEB_SEARCH_CMD_PATTERN,
@@ -152,48 +160,6 @@ from .commands import (
     strip_toy_commands,
     strip_video_call_command,
 )
-
-
-def _process_voice_attachments_in_history(history: list, keep_idx: int = -1):
-    """处理历史消息中的语音/视频附件：
-    - 所有语音/视频消息的转写文本注入 content
-    - keep_idx 位置的消息保留媒体 URL（-1 表示最新一条用户消息）
-    - 其他消息移除所有附件
-    """
-    if keep_idx < 0:
-        for i in range(len(history) - 1, -1, -1):
-            if history[i].get("role") == "user":
-                keep_idx = i
-                break
-    for i, msg in enumerate(history):
-        atts = msg.get("attachments", [])
-        if not atts:
-            if i != keep_idx:
-                msg["attachments"] = []
-            continue
-        is_kept = (i == keep_idx)
-        media_transcripts = []
-        non_media_atts = []
-        for att in atts:
-            if isinstance(att, dict) and att.get("type") == "voice":
-                transcript = att.get("transcript", "")
-                if transcript:
-                    media_transcripts.append(f"[语音消息] {transcript}")
-                if is_kept:
-                    non_media_atts.append(att)  # Preserve voice type for WebM/MP4 audio containers.
-            elif isinstance(att, dict) and att.get("type") == "video_clip":
-                transcript = att.get("transcript", "")
-                if transcript:
-                    media_transcripts.append(f"[视频通话] {transcript}")
-                if is_kept:
-                    non_media_atts.append(att.get("url", ""))
-            else:
-                non_media_atts.append(att)
-        if media_transcripts:
-            vt = "\n".join(media_transcripts)
-            orig = msg["content"].strip() if msg["content"] else ""
-            msg["content"] = vt + (f"\n{orig}" if orig else "")
-        msg["attachments"] = non_media_atts
 
 
 async def _insert_private_ability_block(
@@ -284,11 +250,6 @@ async def _finalize_private_reactions(
 router = APIRouter()
 
 POI_SEARCH_PATTERN = re.compile(r'\[POI_SEARCH:([^\]]+)\]')
-_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
-_MD_IMAGE_PATTERN = re.compile(r'!\[[^\]]*\]\(([^)]+)\)')
-_MD_LINK_PATTERN = re.compile(r'(?<!!)\[[^\]]+\]\(([^)]+)\)')
-_BARE_HTTP_IMAGE_PATTERN = re.compile(r'(?<!["\'(])https?://[^\s<>"\']+\.(?:png|jpe?g|gif|webp)(?:\?[^\s<>"\']*)?', re.I)
-_BARE_LOCAL_IMAGE_PATTERN = re.compile(r'(?<![\w/])(?:[A-Za-z]:[\\/][^\s<>"\']+\.(?:png|jpe?g|gif|webp))', re.I)
 
 
 def _extract_mi_band_commands(text: str) -> tuple[str, list[str]]:
@@ -493,13 +454,6 @@ def _is_ai_error_text(text: str) -> bool:
 
 
 
-def _decode_message_attachments(raw: Any) -> list:
-    try:
-        return json.loads(raw or "[]") if raw else []
-    except Exception:
-        return []
-
-
 def _message_dict_from_row(row) -> dict:
     data = dict(row)
     data["attachments"] = _decode_message_attachments(data.get("attachments"))
@@ -512,129 +466,6 @@ def _done_streaming_response() -> StreamingResponse:
             yield ""
 
     return StreamingResponse(generate(), media_type="text/event-stream")
-
-
-def _dedupe_attachments(items: list) -> list:
-    seen = set()
-    out = []
-    for item in items:
-        key = json.dumps(item, ensure_ascii=False, sort_keys=True) if isinstance(item, dict) else str(item)
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(item)
-    return out
-
-
-async def _with_link_previews(content: str, attachments: list | None, *, resolve_xhs: bool = False) -> list:
-    att_list = _dedupe_attachments(list(attachments or []))
-    if resolve_xhs:
-        try:
-            import xhs_lite
-            xhs_cards = await xhs_lite.build_xhs_share_attachments(content, att_list, shared_by="user")
-            if xhs_cards:
-                att_list = _dedupe_attachments(att_list + xhs_cards)
-        except Exception as exc:
-            print(f"[xhs_lite] private share resolve failed: {exc}")
-    previews = await build_link_preview_attachments(content, att_list)
-    return _dedupe_attachments(att_list + previews)
-
-def _clean_image_ref(ref: str) -> str:
-    ref = (ref or "").strip().strip("<>").strip()
-    if (ref.startswith('"') and ref.endswith('"')) or (ref.startswith("'") and ref.endswith("'")):
-        ref = ref[1:-1].strip()
-    if " " in ref and not ref.lower().startswith(("http://", "https://", "file://")):
-        first, rest = ref.split(" ", 1)
-        if rest.lstrip().startswith(('"', "'")):
-            ref = first
-    return ref
-
-def _path_url_for_local_image(ref: str) -> str | None:
-    raw = _clean_image_ref(ref).replace("\\", "/")
-    lower = raw.lower()
-    if lower.startswith(("http://", "https://")):
-        path = urlparse(raw).path
-        return raw if Path(path).suffix.lower() in _IMAGE_EXTS else None
-    if raw.startswith("/uploads/") or raw.startswith("/cr-uploads/") or raw.startswith("/public/"):
-        return raw
-    if lower.startswith("file://"):
-        parsed = urlparse(raw)
-        local = unquote(parsed.path)
-        if re.match(r"^/[A-Za-z]:/", local):
-            local = local[1:]
-        src = Path(local)
-    else:
-        src = Path(raw)
-    if not src.exists() or src.suffix.lower() not in _IMAGE_EXTS:
-        return None
-    try:
-        resolved = src.resolve()
-    except Exception:
-        resolved = src
-    try:
-        rel = resolved.relative_to(ALBUM_IMAGES_DIR.resolve())
-        return "/uploads/album/" + rel.as_posix()
-    except Exception:
-        pass
-    try:
-        rel = resolved.relative_to(UPLOADS_DIR.resolve())
-        return "/uploads/" + rel.as_posix()
-    except Exception:
-        pass
-    try:
-        rel = resolved.relative_to(CODEX_UPLOADS_DIR.resolve())
-        return "/cr-uploads/" + rel.as_posix()
-    except Exception:
-        pass
-    try:
-        rel = resolved.relative_to(PUBLIC_DIR.resolve())
-        return "/public/" + rel.as_posix()
-    except Exception:
-        pass
-    dest_name = f"inline_{int(time.time()*1000)}_{src.name}"
-    dest = UPLOADS_DIR / dest_name
-    counter = 1
-    while dest.exists():
-        dest = UPLOADS_DIR / f"inline_{int(time.time()*1000)}_{counter}_{src.name}"
-        counter += 1
-    shutil.copy2(resolved, dest)
-    return f"/uploads/{dest.name}"
-
-def _extract_reply_image_attachments(text: str) -> tuple[str, list]:
-    """Turn image refs in AI text into message attachments so mobile clients render them."""
-    attachments = []
-    ref_cache = {}
-
-    def collect(ref: str):
-        key = _clean_image_ref(ref).replace("\\", "/")
-        if key in ref_cache:
-            url = ref_cache[key]
-        else:
-            url = _path_url_for_local_image(ref)
-            ref_cache[key] = url
-        if url:
-            attachments.append(url)
-
-    def strip_md_image(match):
-        collect(match.group(1))
-        return ""
-
-    def strip_md_link(match):
-        ref = match.group(1)
-        before = len(attachments)
-        collect(ref)
-        return "" if len(attachments) > before else match.group(0)
-
-    cleaned = _MD_IMAGE_PATTERN.sub(strip_md_image, text or "")
-    cleaned = _MD_LINK_PATTERN.sub(strip_md_link, cleaned)
-    for match in _BARE_HTTP_IMAGE_PATTERN.finditer(cleaned):
-        collect(match.group(0))
-    for match in _BARE_LOCAL_IMAGE_PATTERN.finditer(cleaned):
-        collect(match.group(0))
-    cleaned = _BARE_HTTP_IMAGE_PATTERN.sub("", cleaned)
-    cleaned = _BARE_LOCAL_IMAGE_PATTERN.sub("", cleaned)
-    cleaned = re.sub(r'\n{3,}', '\n\n', cleaned).strip()
-    return cleaned, _dedupe_attachments(attachments)
 
 
 def _extract_song_gen_prompt(text: str) -> tuple[str, str | None]:
@@ -1339,7 +1170,8 @@ async def send_message(conv_id: str, body: MsgCreate):
         body.content = user_msg["content"]
         duplicate_msg = None
     else:
-        user_atts = await _with_link_previews(body.content, body.attachments, resolve_xhs=True)
+        request_atts = attachment_routes.parse_request_attachments(body.attachments)
+        user_atts = await _with_link_previews(body.content, request_atts, resolve_xhs=True)
         import xhs_lite
         saved_user_content = xhs_lite.strip_xhs_share_text(body.content, user_atts)
         if body.theater_session_id:
@@ -1350,7 +1182,7 @@ async def send_message(conv_id: str, body: MsgCreate):
             target_id=conv_id,
             sender="user",
             content=body.content,
-            attachments=body.attachments + ([{'type': 'rps_dedupe', 'round_id': body.rps_round_id}] if body.rps_round_id else []),
+            attachments=request_atts + ([{'type': 'rps_dedupe', 'round_id': body.rps_round_id}] if body.rps_round_id else []),
         )
         duplicate_msg = None
         async with get_db() as db:
