@@ -353,8 +353,16 @@ class IdleAutonomyPrivateChatTests(unittest.IsolatedAsyncioTestCase):
             return_value=_DbContext(self.db),
         )
         self.get_db_patch.start()
+        # Event writes now live in autonomy.reports and read get_db there.
+        self.reports_get_db_patch = patch.object(
+            autonomy.reports,
+            "get_db",
+            return_value=_DbContext(self.db),
+        )
+        self.reports_get_db_patch.start()
 
     def tearDown(self):
+        self.reports_get_db_patch.stop()
         self.get_db_patch.stop()
 
     async def test_action_selection_returns_complete_chat_text_without_clipping(self):

@@ -65,8 +65,8 @@ from .types import (
 
 
 def _load_connor_model_resolver():
-    """Load the route-owned Connor model resolver without a startup import cycle."""
-    from routes.chatroom import _resolve_connor_model
+    """Load the stable service-owned Connor model resolver without a startup cycle."""
+    from services.connor import _resolve_connor_model
 
     return _resolve_connor_model
 
