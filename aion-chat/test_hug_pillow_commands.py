@@ -164,7 +164,7 @@ class HugPillowProcessingTests(unittest.IsolatedAsyncioTestCase):
 class HugPillowSystemContextTests(unittest.IsolatedAsyncioTestCase):
     async def test_private_system_notice_is_persisted_as_model_visible(self):
         from context_builder import _is_model_visible_timeline_message
-        from routes.chat import legacy as chat
+        from services import chat_commands as chat
 
         with tempfile.TemporaryDirectory() as temp_dir:
             db_path = pathlib.Path(temp_dir) / "messages.db"
@@ -188,7 +188,7 @@ class HugPillowSystemContextTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(chat, "get_db", test_db),
                 patch.object(chat.manager, "broadcast", AsyncMock()),
             ):
-                await chat._hug_pillow_sys_msg(
+                await chat.hug_pillow_sys_msg(
                     "conv-1",
                     "Connor按下了拍拍抱枕的“拍打开关”。",
                     after_msg_id="msg-1",

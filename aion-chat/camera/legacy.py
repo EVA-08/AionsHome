@@ -1,41 +1,72 @@
 """
-摄像头监控：CameraMonitor 类、Sentinel 分析、Core 唤醒、监控日志读写
+摄像头监控遗留模块：CameraMonitor 采集循环、哨兵分析、
+Core/Connor 唤醒与 [CAM_CHECK] 取图。待 #65/#66 拆分为 monitor/sentinel/wake。
 """
 
-import json, time, re, base64, asyncio, threading, sqlite3, random, urllib.request
-from dataclasses import dataclass
+import asyncio
+import base64
+import json
+import random
+import re
+import threading
+import time
+import urllib.request
 from pathlib import Path
 
-import cv2, httpx, numpy as np, aiosqlite
+import aiosqlite
+import cv2
+import numpy as np
 
+from active_window_state import last_user_private_conversation
+from ai_providers import CLI_STATUS_PREFIX, stream_ai
 from config import (
-    DB_PATH, SCREENSHOTS_DIR, MONITOR_LOGS_DIR,
-    get_key, get_sentinel_config, load_worldbook, load_cam_config,
-    normalize_camera_wake_mode, save_cam_config, default_model_key,
-    model_catalog_entries, SETTINGS, resolve_model_transport_mode,
+    SCREENSHOTS_DIR,
+    SETTINGS,
+    default_model_key,
+    get_sentinel_config,
+    load_cam_config,
+    load_worldbook,
+    model_catalog_entries,
+    normalize_camera_wake_mode,
+    resolve_model_transport_mode,
+    save_cam_config,
 )
 from database import get_db
-from active_window_state import last_user_private_conversation
-from ws import manager
-from ai_providers import stream_ai, CLI_STATUS_PREFIX
-from memory import recall_memories, format_recalled_memories_for_prompt
-from tts import TTSStreamer
-from web_search import WebCommandStreamFilter
-from phone_camera import phone_camera
+from memory import format_recalled_memories_for_prompt, recall_memories
 from peer_dm import PEER_DM_HINT
 from peer_dm_wake import WakePeerReply
+from phone_camera import phone_camera
+from tts import TTSStreamer
+from web_search import WebCommandStreamFilter
+from ws import manager
 
-
-SENTINEL_WAKE_TARGETS = {"main_ai", "second_ai", "both"}
-SENTINEL_LEGACY_WAKE_TARGETS = {
-    "aion": "main_ai",
-    "connor": "second_ai",
-}
+from .capture import (
+    _is_readable_camera_frame,
+    cleanup_monitor_screenshots,
+    save_monitor_camera_snapshot,
+    save_monitor_screenshot,
+)
+from .logs import (
+    _strip_leading_cli_role_header,
+    append_monitor_log,
+    async_get_last_aion_timeline_user_msg_time,
+    async_get_recent_aion_timeline_text,
+    cleanup_old_logs,
+    read_logs_since,
+)
+from .types import (
+    CAM_CHECK_CMD,
+    MonitorImageResult,
+    MonitorPromptContext,
+    PHONE_CAMERA_NO_IMAGE_CONTEXT,
+    SENTINEL_LEGACY_WAKE_TARGETS,
+    SENTINEL_WAKE_TARGETS,
+)
 
 
 def _load_connor_model_resolver():
-    """Load the route-owned Connor model resolver without a startup import cycle."""
-    from routes.chatroom import _resolve_connor_model
+    """Load the stable service-owned Connor model resolver without a startup cycle."""
+    from services.connor import _resolve_connor_model
 
     return _resolve_connor_model
 
@@ -113,265 +144,6 @@ def build_sentinel_dispatch_policy(
 - 普通的不确定或低置信度不能成为选择 both 的理由；仍要先判断更匹配的一位。
 - 最近处理同一事件的人优先保持上下文；同类事件连续发生时避免机械地总派同一位，但上下文连续性高于轮换。
 - wake_reason 用一句话说明派单依据；wake_confidence 只能是 high、medium、low。"""
-
-
-# ── 监控日志文件读写 ──────────────────────────────
-def _today_log_path() -> Path:
-    return MONITOR_LOGS_DIR / f"{time.strftime('%Y-%m-%d')}.jsonl"
-
-
-def append_monitor_log(entry: dict):
-    path = _today_log_path()
-    with open(path, "a", encoding="utf-8") as f:
-        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-
-
-def read_monitor_logs(date_str: str = None) -> list:
-    if not date_str:
-        date_str = time.strftime('%Y-%m-%d')
-    path = MONITOR_LOGS_DIR / f"{date_str}.jsonl"
-    if not path.exists():
-        return []
-    entries = []
-    with open(path, "r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if line:
-                try:
-                    entries.append(json.loads(line))
-                except:
-                    pass
-    return entries
-
-
-def read_logs_since(since_ts: float) -> list:
-    import datetime as _dt
-    since_date = _dt.date.fromtimestamp(since_ts)
-    result = []
-    for logfile in sorted(MONITOR_LOGS_DIR.glob("*.jsonl")):
-        # 按文件名日期跳过不可能包含目标时间戳的旧文件
-        try:
-            if _dt.date.fromisoformat(logfile.stem) < since_date:
-                continue
-        except ValueError:
-            pass
-        with open(logfile, "r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    entry = json.loads(line)
-                    if entry.get("timestamp", 0) >= since_ts:
-                        result.append(entry)
-                except:
-                    pass
-    return result
-
-
-def cleanup_old_logs(keep_days: int = 3):
-    import datetime
-    cutoff = datetime.date.today() - datetime.timedelta(days=keep_days)
-    for logfile in MONITOR_LOGS_DIR.glob("*.jsonl"):
-        try:
-            file_date = datetime.date.fromisoformat(logfile.stem)
-            if file_date < cutoff:
-                logfile.unlink()
-        except:
-            pass
-
-
-def get_last_user_msg_time() -> float:
-    """同步版本（仅供非 async 上下文使用）"""
-    conn = sqlite3.connect(str(DB_PATH))
-    try:
-        cur = conn.execute("SELECT created_at FROM messages WHERE role='user' ORDER BY created_at DESC LIMIT 1")
-        row = cur.fetchone()
-        return row[0] if row else 0
-    finally:
-        conn.close()
-
-
-async def async_get_last_user_msg_time() -> float:
-    """异步版本，避免在事件循环中阻塞"""
-    async with get_db() as db:
-        cur = await db.execute("SELECT created_at FROM messages WHERE role='user' ORDER BY created_at DESC LIMIT 1")
-        row = await cur.fetchone()
-        return row[0] if row else 0
-
-
-async def async_get_last_aion_timeline_user_msg_time(conv_id: str = None) -> float:
-    """哨兵视角的最后用户发言时间：合并两位 AI 的活跃对话。"""
-    latest_ts = 0.0
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        if not conv_id:
-            conv = await last_user_private_conversation(db)
-            conv_id = conv["id"] if conv else None
-
-        if conv_id:
-            cur = await db.execute(
-                "SELECT created_at FROM messages "
-                "WHERE conv_id=? AND role='user' "
-                "ORDER BY created_at DESC LIMIT 1",
-                (conv_id,),
-            )
-            row = await cur.fetchone()
-            if row and row["created_at"]:
-                latest_ts = max(latest_ts, float(row["created_at"]))
-
-        cur = await db.execute(
-            "SELECT id FROM chatroom_rooms "
-            "WHERE type='group' ORDER BY updated_at DESC LIMIT 1"
-        )
-        room = await cur.fetchone()
-        if room:
-            cur = await db.execute(
-                "SELECT created_at FROM chatroom_messages "
-                "WHERE room_id=? AND sender='user' "
-                "ORDER BY created_at DESC LIMIT 1",
-                (room["id"],),
-            )
-            row = await cur.fetchone()
-            if row and row["created_at"]:
-                latest_ts = max(latest_ts, float(row["created_at"]))
-
-        cur = await db.execute(
-            "SELECT id FROM chatroom_rooms "
-            "WHERE type='connor_1v1' ORDER BY updated_at DESC LIMIT 1"
-        )
-        connor_room = await cur.fetchone()
-        if connor_room:
-            cur = await db.execute(
-                "SELECT created_at FROM chatroom_messages "
-                "WHERE room_id=? AND sender='user' "
-                "ORDER BY created_at DESC LIMIT 1",
-                (connor_room["id"],),
-            )
-            row = await cur.fetchone()
-            if row and row["created_at"]:
-                latest_ts = max(latest_ts, float(row["created_at"]))
-
-    from external_activity import last_interaction
-    outside_ts = await asyncio.to_thread(last_interaction, 'aion')
-    return max(latest_ts, outside_ts)
-
-
-async def async_get_recent_aion_timeline_text(
-    conv_id: str = None,
-    limit: int = 10,
-    *,
-    user_name: str = "用户",
-    ai_name: str = "AI",
-    connor_name: str = "AI",
-) -> str:
-    """给哨兵看的最近聊天记录，合并主私聊、群聊和第二 AI 私聊。"""
-    rows = []
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        if not conv_id:
-            conv = await last_user_private_conversation(db)
-            conv_id = conv["id"] if conv else None
-
-        if conv_id:
-            cur = await db.execute(
-                "SELECT '私聊' AS source, role AS sender, content, created_at "
-                "FROM messages "
-                "WHERE conv_id=? AND role IN ('user','assistant') "
-                "ORDER BY created_at DESC LIMIT ?",
-                (conv_id, limit),
-            )
-            rows.extend(dict(r) for r in await cur.fetchall())
-
-        cur = await db.execute(
-            "SELECT id FROM chatroom_rooms "
-            "WHERE type='connor_1v1' ORDER BY updated_at DESC LIMIT 1"
-        )
-        connor_room = await cur.fetchone()
-        if connor_room:
-            cur = await db.execute(
-                "SELECT '第二AI私聊' AS source, sender, content, created_at "
-                "FROM chatroom_messages "
-                "WHERE room_id=? AND sender IN ('user','connor') "
-                "ORDER BY created_at DESC LIMIT ?",
-                (connor_room["id"], limit),
-            )
-            rows.extend(dict(r) for r in await cur.fetchall())
-
-        cur = await db.execute(
-            "SELECT id FROM chatroom_rooms "
-            "WHERE type='group' ORDER BY updated_at DESC LIMIT 1"
-        )
-        room = await cur.fetchone()
-        if room:
-            cur = await db.execute(
-                "SELECT '群聊' AS source, sender, content, created_at "
-                "FROM chatroom_messages "
-                "WHERE room_id=? AND sender IN ('user','aion','connor') "
-                "ORDER BY created_at DESC LIMIT ?",
-                (room["id"], limit),
-            )
-            rows.extend(dict(r) for r in await cur.fetchall())
-
-    rows.sort(key=lambda r: r.get("created_at") or 0)
-    rows = rows[-limit:]
-    lines = []
-    for r in rows:
-        sender = r.get("sender")
-        if sender == "user":
-            name = user_name
-        elif sender in ("assistant", "aion"):
-            name = ai_name
-        elif sender == "connor":
-            name = connor_name
-        else:
-            name = str(sender or "unknown")
-        content = (r.get("content") or "").strip()
-        if sender in ("assistant", "aion"):
-            content = _strip_leading_cli_role_header(content)
-        content = re.sub(r"<meta>.*?</meta>", "", content, flags=re.S).strip()
-        content = content[:200] + "..." if len(content) > 200 else content
-        if content:
-            lines.append(f"[{r.get('source')}] {name}: {content}")
-    return "\n".join(lines)
-
-
-def _strip_leading_cli_role_header(text: str) -> str:
-    """去掉 CLI 偶尔回吐的续写角色标签，如开头的 [Assistant]。"""
-    if not text:
-        return text
-    return re.sub(r"^\s*\[(?:Assistant|Model|AI|Aion)\]\s*", "", text, count=1).lstrip()
-
-
-def _is_readable_camera_frame(frame) -> bool:
-    if frame is None or not hasattr(frame, "shape") or frame.size == 0:
-        return False
-    h, w = frame.shape[:2]
-    if h <= 0 or w <= 0:
-        return False
-    return True
-
-
-def detect_cameras(max_test: int = 10, skip_index: int = -1) -> list:
-    """扫描可用摄像头（DirectShow 后端 + 实际读帧验证）
-    skip_index: 跳过正在使用的摄像头，避免抢占设备导致采集线程中断
-    """
-    available = []
-    for i in range(max_test):
-        if i == skip_index:
-            available.append(i)  # 正在用的摄像头直接视为可用
-            continue
-        try:
-            cap = cv2.VideoCapture(i, cv2.CAP_DSHOW)
-            if cap.isOpened():
-                available.append(i)
-                cap.release()
-                time.sleep(0.3)
-            else:
-                cap.release()
-        except Exception:
-            pass
-    return available
 
 
 # ── 摄像头监控类 ──────────────────────────────────
@@ -2230,34 +2002,6 @@ def build_monitor_alert_data(content: str, **extra) -> dict:
     return data
 
 
-# ── Core 主动查看监控 [CAM_CHECK] ─────────────────
-CAM_CHECK_CMD = "[CAM_CHECK]"
-
-PHONE_CAMERA_NO_IMAGE_CONTEXT = (
-    "[手机摄像头采集状态]\n"
-    "本次手机摄像头请求没有成功取得有效画面。本轮没有图像附件，"
-    "不得描述或推断摄像头画面。请结合本次任务目的自然回应。"
-)
-
-
-@dataclass(frozen=True)
-class MonitorImageResult:
-    status: str
-    source: str
-    jpeg: bytes | None = None
-    camera_jpeg: bytes | None = None
-    request_id: str = ""
-    no_image_context: str = ""
-    error: str = ""
-
-
-@dataclass(frozen=True)
-class MonitorPromptContext:
-    image_result: MonitorImageResult
-    prompt_attachment: str = ""
-    snapshot_attachment: dict | None = None
-
-
 def _phone_result_to_monitor(
     result,
     *,
@@ -2494,58 +2238,6 @@ def acquire_monitor_image_sync(
         return MonitorImageResult(status="ready", source="device", jpeg=jpg)
     return MonitorImageResult(status="unavailable", source="device")
 
-
-def cleanup_monitor_screenshots() -> None:
-    """Keep every monitoring capture in one bounded screenshots pool."""
-    max_keep = int(cam.cfg.get("max_screenshots", 200) or 0)
-    if max_keep <= 0:
-        return
-    SCREENSHOTS_DIR.mkdir(parents=True, exist_ok=True)
-    files = sorted(
-        (
-            path for pattern in ("cam_*.jpg", "monitor_*.jpg", "phone_camera_*.jpg")
-            for path in SCREENSHOTS_DIR.glob(pattern)
-        ),
-        key=lambda path: (path.stat().st_mtime_ns, path.name),
-    )
-    for path in files[:-max_keep]:
-        path.unlink(missing_ok=True)
-
-
-def save_monitor_screenshot(payload: bytes, filename: str) -> Path:
-    SCREENSHOTS_DIR.mkdir(parents=True, exist_ok=True)
-    target = SCREENSHOTS_DIR / filename
-    temp = target.with_suffix(".tmp")
-    temp.write_bytes(bytes(payload))
-    temp.replace(target)
-    cleanup_monitor_screenshots()
-    return target
-
-
-def save_monitor_camera_snapshot(
-    camera_jpeg: bytes | None,
-    prefix: str,
-    *,
-    upload_dir: Path | None = None,
-) -> dict | None:
-    payload = bytes(camera_jpeg or b"")
-    if not payload:
-        return None
-    safe_prefix = re.sub(r"[^A-Za-z0-9_-]+", "_", str(prefix or "capture"))[:40]
-    filename = f"monitor_camera_{safe_prefix}_{time.time_ns()}.jpg"
-    if upload_dir is None:
-        save_monitor_screenshot(payload, filename)
-    else:
-        target_dir = Path(upload_dir)
-        target_dir.mkdir(parents=True, exist_ok=True)
-        target = target_dir / filename
-        temp = target.with_suffix(".tmp")
-        temp.write_bytes(payload)
-        temp.replace(target)
-    return {
-        "type": "monitor_camera_snapshot",
-        "url": f"/screenshots/{filename}",
-    }
 
 async def perform_cam_check(conv_id: str, model_key: str):
     """Core 在聊天中主动请求查看监控画面：截图 → 发给 Core → 保存为新消息"""
