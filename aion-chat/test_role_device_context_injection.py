@@ -3,6 +3,8 @@ from unittest.mock import patch
 
 import ai_providers
 import chatroom
+from providers import TextChunk
+from providers.chat.openai import OpenAICompatibleChatProvider
 
 
 class RoleDeviceContextInjectionTest(unittest.IsolatedAsyncioTestCase):
@@ -34,9 +36,12 @@ class RoleDeviceContextInjectionTest(unittest.IsolatedAsyncioTestCase):
     async def test_main_ai_request_receives_current_device_context(self):
         captured = []
 
-        async def fake_provider(messages, config, meta, temperature, max_tokens, *, request_timeout, **_kwargs):
+        async def fake_builder(messages, config, model_key, options):
             captured.extend(messages)
-            yield "ok"
+            return ai_providers.ChatRequest(model="role-test", messages=())
+
+        async def fake_stream(_self, request):
+            yield TextChunk("ok")
 
         model = {
             "provider": "custom_openai",
@@ -45,10 +50,12 @@ class RoleDeviceContextInjectionTest(unittest.IsolatedAsyncioTestCase):
             "audio": False,
         }
         with (
-            patch.object(ai_providers, "MODELS", {"role-test": model}),
+            patch.object(ai_providers, "model_config", side_effect=lambda key: model if key == "role-test" else None),
+            patch.object(ai_providers, "model_catalog_entries", return_value={"role-test": model}),
             patch.object(ai_providers, "resolve_model_key", return_value="role-test"),
             patch.object(ai_providers, "is_model_deprecated", return_value=False),
-            patch.object(ai_providers, "_call_custom_openai_via_registry", new=fake_provider),
+            patch.object(ai_providers, "_build_relay_request", new=fake_builder),
+            patch.object(OpenAICompatibleChatProvider, "stream", new=fake_stream),
             patch(
                 "activity.get_device_context_for_prompt",
                 return_value="【设备当前状态】\n电脑：刚刚有键鼠输入。",
@@ -70,9 +77,12 @@ class RoleDeviceContextInjectionTest(unittest.IsolatedAsyncioTestCase):
     async def test_existing_device_context_is_not_duplicated(self):
         captured = []
 
-        async def fake_provider(messages, config, meta, temperature, max_tokens, *, request_timeout, **_kwargs):
+        async def fake_builder(messages, config, model_key, options):
             captured.extend(messages)
-            yield "ok"
+            return ai_providers.ChatRequest(model="role-test", messages=())
+
+        async def fake_stream(_self, request):
+            yield TextChunk("ok")
 
         model = {
             "provider": "custom_openai",
@@ -82,10 +92,12 @@ class RoleDeviceContextInjectionTest(unittest.IsolatedAsyncioTestCase):
         }
         existing = "【设备当前状态】\n手机：亮屏、前台为 微信。"
         with (
-            patch.object(ai_providers, "MODELS", {"role-test": model}),
+            patch.object(ai_providers, "model_config", side_effect=lambda key: model if key == "role-test" else None),
+            patch.object(ai_providers, "model_catalog_entries", return_value={"role-test": model}),
             patch.object(ai_providers, "resolve_model_key", return_value="role-test"),
             patch.object(ai_providers, "is_model_deprecated", return_value=False),
-            patch.object(ai_providers, "_call_custom_openai_via_registry", new=fake_provider),
+            patch.object(ai_providers, "_build_relay_request", new=fake_builder),
+            patch.object(OpenAICompatibleChatProvider, "stream", new=fake_stream),
             patch(
                 "activity.get_device_context_for_prompt",
                 return_value="【设备当前状态】\n手机：亮屏、前台为 Chrome。",
@@ -115,7 +127,7 @@ class RoleDeviceContextInjectionTest(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(chatroom, "call_codex_cli", new=fake_codex),
             patch.object(chatroom, "_read_connor_persona", return_value=""),
-            patch.object(chatroom, "MODELS", {"Codex": {"model": "role-test"}}),
+            patch.object(chatroom, "model_config", side_effect=lambda key: {"model": "role-test"} if key == "Codex" else None),
             patch(
                 "activity.get_device_context_for_prompt",
                 return_value="【设备当前状态】\n手机：亮屏、前台为 微信。",
@@ -136,9 +148,12 @@ class RoleDeviceContextInjectionTest(unittest.IsolatedAsyncioTestCase):
     async def test_second_ai_non_codex_request_receives_current_device_context(self):
         captured = []
 
-        async def fake_provider(messages, config, meta, temperature, max_tokens, *, request_timeout, **_kwargs):
+        async def fake_builder(messages, config, model_key, options):
             captured.extend(messages)
-            yield "ok"
+            return ai_providers.ChatRequest(model="role-test", messages=())
+
+        async def fake_stream(_self, request):
+            yield TextChunk("ok")
 
         model = {
             "provider": "custom_openai",
@@ -147,10 +162,12 @@ class RoleDeviceContextInjectionTest(unittest.IsolatedAsyncioTestCase):
             "audio": False,
         }
         with (
-            patch.object(ai_providers, "MODELS", {"role-test": model}),
+            patch.object(ai_providers, "model_config", side_effect=lambda key: model if key == "role-test" else None),
+            patch.object(ai_providers, "model_catalog_entries", return_value={"role-test": model}),
             patch.object(ai_providers, "resolve_model_key", return_value="role-test"),
             patch.object(ai_providers, "is_model_deprecated", return_value=False),
-            patch.object(ai_providers, "_call_custom_openai_via_registry", new=fake_provider),
+            patch.object(ai_providers, "_build_relay_request", new=fake_builder),
+            patch.object(OpenAICompatibleChatProvider, "stream", new=fake_stream),
             patch.object(ai_providers, "_save_model_raw_response"),
             patch(
                 "activity.get_device_context_for_prompt",

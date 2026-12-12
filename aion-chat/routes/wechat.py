@@ -5,7 +5,7 @@ from typing import Optional
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 
-from config import DEFAULT_MODEL, get_secret
+from config import default_model_key, get_secret
 from database import get_db
 from routes.files import export_conversation
 from wechat_bridge import build_wechat_user_content, get_recorded_wechat_route
@@ -24,7 +24,7 @@ class WeChatInbound(BaseModel):
     room_id: Optional[str] = None
     auto_reply: bool = True
     context_limit: int = 30
-    model: str = DEFAULT_MODEL
+    model: str = default_model_key()
     connor_model: str = "Codex"
     mark_channel: bool = True
 
@@ -136,7 +136,7 @@ async def receive_wechat_message(body: WeChatInbound, authorization: str | None 
                 chatroom_routes.MsgSend(
                     content=content,
                     attachments=body.attachments,
-                    model=body.model or DEFAULT_MODEL,
+                    model=body.model or default_model_key(),
                     connor_model=body.connor_model or "Codex",
                 ),
             )

@@ -18,7 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFil
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from config import DEFAULT_MODEL, DATA_DIR, CODEX_UPLOADS_DIR, ALBUM_IMAGES_DIR, MODELS, SETTINGS, get_sentinel_config, resolve_model_transport_mode
+from config import default_model_key, DATA_DIR, CODEX_UPLOADS_DIR, ALBUM_IMAGES_DIR, model_catalog_entries, SETTINGS, get_sentinel_config, resolve_model_transport_mode
 from capabilities import is_capability_enabled
 from message_reactions import (
     AUTONOMOUS_NO_REPLY_CAPABILITY_KEY,
@@ -743,11 +743,11 @@ async def _get_or_create_aion_private_conv() -> str:
         conv_id = f"conv_{time.time_ns()}"
         await db.execute(
             "INSERT INTO conversations (id, title, model, created_at, updated_at) VALUES (?,?,?,?,?)",
-            (conv_id, "悄悄话", DEFAULT_MODEL, now, now),
+            (conv_id, "悄悄话", default_model_key(), now, now),
         )
         await db.commit()
 
-    conv = {"id": conv_id, "title": "悄悄话", "model": DEFAULT_MODEL, "created_at": now, "updated_at": now}
+    conv = {"id": conv_id, "title": "悄悄话", "model": default_model_key(), "created_at": now, "updated_at": now}
     await manager.broadcast({"type": "conv_created", "data": conv})
     return conv_id
 
@@ -2208,21 +2208,22 @@ def _collect_last_user_images(msgs: list[dict]) -> list[dict]:
 def _resolve_aion_model(model_key: str | None = None) -> str:
     """群聊配置优先，避免旧页面把私聊模型带进群聊。"""
     configured = (load_chatroom_config().get("aion_model") or "").strip()
-    return configured or (model_key or "").strip() or DEFAULT_MODEL
+    return configured or (model_key or "").strip() or default_model_key()
 
 
 def _resolve_connor_model(model_key: str | None = None) -> str:
+    catalog = model_catalog_entries()
     requested = (model_key or "").strip()
-    if requested and (requested != "Codex" or requested in MODELS):
+    if requested and (requested != "Codex" or requested in catalog):
         return requested
 
     configured = (load_chatroom_config().get("connor_model") or "").strip()
-    if configured and configured in MODELS:
+    if configured and configured in catalog:
         return configured
     if configured and configured != "Codex":
         return configured
 
-    for key, cfg in MODELS.items():
+    for key, cfg in catalog.items():
         if cfg.get("provider") == "codex_cli":
             return key
     if requested:
@@ -2242,7 +2243,7 @@ def _resolve_aion_chat_model(
         picked = pick_random_model_from_pool(
             "aion",
             load_chatroom_config(),
-            available_models=MODELS,
+            available_models=model_catalog_entries(),
             require_vision=require_vision,
         )
         if picked:
@@ -2260,7 +2261,7 @@ def _resolve_connor_chat_model(
         picked = pick_random_model_from_pool(
             "connor",
             load_chatroom_config(),
-            available_models=MODELS,
+            available_models=model_catalog_entries(),
             require_vision=require_vision,
         )
         if picked:
@@ -2600,7 +2601,7 @@ class MsgSend(BaseModel):
     rps_event_id: str = ""
     rps_round_id: str = ""
     sender: str = "user"  # "user"
-    model: str = DEFAULT_MODEL
+    model: str = Field(default_factory=default_model_key)
     connor_model: Optional[str] = None
     attachments: list = []
     voice_attachments: list = []  # [{type:'voice', url, duration, transcript}]
@@ -2613,7 +2614,7 @@ class MsgSend(BaseModel):
 
 class AiChatTrigger(BaseModel):
     rounds: Optional[int] = None
-    model: str = DEFAULT_MODEL
+    model: str = Field(default_factory=default_model_key)
     connor_model: str = "Codex"
     tts_enabled: bool = False
     tts_aion_voice: str = ""
@@ -2622,7 +2623,7 @@ class AiChatTrigger(BaseModel):
 
 class ReplyOnceTrigger(BaseModel):
     speaker: str
-    model: str = DEFAULT_MODEL
+    model: str = Field(default_factory=default_model_key)
     connor_model: str = "Codex"
     tts_enabled: bool = False
     tts_aion_voice: str = ""
@@ -2638,7 +2639,7 @@ class AmbientVoiceEvaluate(BaseModel):
     listener_client_id: str = ""
     listener_source: str = ""
     listener_label: str = ""
-    model: str = DEFAULT_MODEL
+    model: str = Field(default_factory=default_model_key)
     connor_model: str = "Codex"
     tts_enabled: bool = False
     tts_aion_voice: str = ""
@@ -2663,7 +2664,7 @@ class MsgUpdate(BaseModel):
 
 class MsgEditResend(BaseModel):
     content: str
-    model: str = DEFAULT_MODEL
+    model: str = Field(default_factory=default_model_key)
     connor_model: str = "Codex"
     tts_enabled: bool = False
     tts_aion_voice: str = ""
@@ -2672,7 +2673,7 @@ class MsgEditResend(BaseModel):
 
 
 class MsgRegenerate(BaseModel):
-    model: str = DEFAULT_MODEL
+    model: str = Field(default_factory=default_model_key)
     connor_model: str = "Codex"
     tts_enabled: bool = False
     tts_aion_voice: str = ""

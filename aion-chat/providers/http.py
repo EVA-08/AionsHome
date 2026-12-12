@@ -151,6 +151,7 @@ class HttpJsonClient:
         retry_statuses: frozenset[int] = _RETRY_STATUSES,
         client: httpx.AsyncClient | None = None,
         proxy: str | None = None,
+        on_stream: Callable[[Any], Any] | None = None,
     ) -> None:
         self._transport = transport
         self._proxy = proxy or None
@@ -164,6 +165,9 @@ class HttpJsonClient:
         # Optional long-lived client (embedding keeps one per event loop).
         # Its owner is responsible for closing it.
         self._shared_client = client
+        # Business-side lifecycle hook (e.g. generation_control.own_stream).
+        # Injected so providers never import a business module.
+        self._on_stream = on_stream
 
     async def aclose(self) -> None:
         """Mark the client closed for the application lifecycle."""
@@ -587,6 +591,8 @@ class HttpJsonClient:
             try:
                 async with self._make_client(timeout) as client:
                     async with client.stream(method, url, headers=headers, json=json) as response:
+                        if self._on_stream is not None:
+                            self._on_stream(response)
                         if response.status_code != 200:
                             body = await response.aread()
                             detail = _detail_from_body(body, secret)

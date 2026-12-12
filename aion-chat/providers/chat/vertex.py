@@ -196,7 +196,8 @@ class VertexChatProvider:
         authorization = headers.get("Authorization", "")
         secret = authorization[7:] if authorization.lower().startswith("bearer ") else ""
 
-        async for data in self._http.iter_sse(
+        normal_stop_seen = False
+        data_iter = self._http.iter_sse(
             "POST",
             url,
             headers=headers,
@@ -207,10 +208,11 @@ class VertexChatProvider:
             capability="chat",
             model=request.model,
             secret=secret,
-        ):
+        )
+        async for data in data_iter:
             self._check_cancel(request)
             if data == "[DONE]":
-                return
+                break
             try:
                 chunk = json.loads(data)
             except (TypeError, ValueError):
@@ -222,7 +224,7 @@ class VertexChatProvider:
             candidate = (chunk.get("candidates") or [{}])[0]
             if not isinstance(candidate, dict):
                 candidate = {}
-            normal_stop = candidate.get("finishReason") == "STOP"
+            normal_stop_seen = normal_stop_seen or candidate.get("finishReason") == "STOP"
             parts = (candidate.get("content") or {}).get("parts") or []
             for part in parts:
                 if not isinstance(part, dict):
@@ -244,5 +246,7 @@ class VertexChatProvider:
                     total_tokens=int(usage.get("totalTokenCount", 0) or 0),
                     raw=usage,
                 )
-            if normal_stop and final_usage:
-                return
+            if normal_stop_seen and final_usage:
+                break
+        # Close the SSE response deterministically when we stop before EOF.
+        await data_iter.aclose()

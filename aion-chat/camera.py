@@ -11,8 +11,8 @@ import cv2, httpx, numpy as np, aiosqlite
 from config import (
     DB_PATH, SCREENSHOTS_DIR, MONITOR_LOGS_DIR,
     get_key, get_sentinel_config, load_worldbook, load_cam_config,
-    normalize_camera_wake_mode, save_cam_config, DEFAULT_MODEL, MODELS, SETTINGS,
-    resolve_model_transport_mode,
+    normalize_camera_wake_mode, save_cam_config, default_model_key,
+    model_catalog_entries, SETTINGS, resolve_model_transport_mode,
 )
 from database import get_db
 from active_window_state import last_user_private_conversation
@@ -1793,7 +1793,7 @@ class CameraMonitor:
 
         _resolve_connor_model = _load_connor_model_resolver()
         cfg = load_chatroom_config()
-        picked = pick_random_model_from_pool("connor", cfg, available_models=MODELS, require_vision=bool(fresh_fname))
+        picked = pick_random_model_from_pool("connor", cfg, available_models=model_catalog_entries(), require_vision=bool(fresh_fname))
         model_key = _resolve_connor_model(picked or cfg.get("connor_model"))
         core_msg_id = f"cm_{int(time.time() * 1000)}_cr"
         usage_meta = _new_background_meta()
@@ -1940,7 +1940,7 @@ class CameraMonitor:
             if not conv:
                 return
             conv_id = conv["id"]
-            model_key = conv["model"] or DEFAULT_MODEL
+            model_key = conv["model"] or default_model_key()
 
         from schedule import (
             _broadcast_trigger_debug,

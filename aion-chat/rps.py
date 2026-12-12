@@ -167,10 +167,10 @@ async def notify_ai(row, message, options=None):
                 response = await send_message(row['source_id'], MsgCreate(**fields))
             else:
                 from chatroom import load_chatroom_config
-                from config import DEFAULT_MODEL, SETTINGS
+                from config import default_model_key, SETTINGS
                 from routes.chatroom import send_message, MsgSend
                 cfg = load_chatroom_config()
-                fields = {'model': cfg.get('aion_model') or SETTINGS.get('model') or DEFAULT_MODEL,
+                fields = {'model': cfg.get('aion_model') or SETTINGS.get('model') or default_model_key(),
                           'connor_model': cfg.get('connor_model') or 'Codex'}
                 fields.update({k: v for k, v in options.items() if k in MsgSend.model_fields})
                 fields.update(content=message['content'], rps_event_id=message['id'])

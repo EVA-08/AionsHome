@@ -10,7 +10,7 @@ import aiosqlite
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
-from config import DEFAULT_MODEL
+from config import default_model_key
 from database import get_db
 from ws import manager
 from wish_pool import (
@@ -68,11 +68,11 @@ async def _get_or_create_main_conv(conv_id: str = "") -> str:
         new_conv_id = f"conv_{time.time_ns()}"
         await db.execute(
             "INSERT INTO conversations (id, title, model, created_at, updated_at) VALUES (?,?,?,?,?)",
-            (new_conv_id, "悄悄话", DEFAULT_MODEL, now, now),
+            (new_conv_id, "悄悄话", default_model_key(), now, now),
         )
         await db.commit()
 
-    conv = {"id": new_conv_id, "title": "悄悄话", "model": DEFAULT_MODEL, "created_at": now, "updated_at": now}
+    conv = {"id": new_conv_id, "title": "悄悄话", "model": default_model_key(), "created_at": now, "updated_at": now}
     await manager.broadcast({"type": "conv_created", "data": conv})
     return new_conv_id
 

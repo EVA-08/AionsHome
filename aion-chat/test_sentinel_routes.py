@@ -146,8 +146,13 @@ class SentinelLunaDispatchTests(unittest.TestCase):
     def test_image_status_is_replaced_before_waiting_for_chat_model(self):
         prepared = [{"role": "user", "content": "[图片内容：午饭]"}]
 
-        async def provider(*args, request_timeout=120, **_kwargs):
-            yield "回复正文"
+        from providers import TextChunk
+        from providers.chat.openai import OpenAICompatibleChatProvider
+
+        async def provider(_self, request):
+            yield TextChunk("回复正文")
+
+        route = {"provider": "custom_openai", "model": "unit-model", "vision": False}
 
         async def collect():
             return [chunk async for chunk in ai_providers.stream_ai(
@@ -156,12 +161,13 @@ class SentinelLunaDispatchTests(unittest.TestCase):
             )]
 
         with (
-            patch.dict(ai_providers.MODELS, {"unit-non-vision": {
-                "provider": "custom_openai", "model": "unit-model", "vision": False,
-            }}),
+            patch.object(ai_providers, "model_config", side_effect=lambda key: route if key == "unit-non-vision" else None),
+            patch.object(ai_providers, "model_catalog_entries", return_value={"unit-non-vision": route}),
+            patch.object(ai_providers, "resolve_model_key", side_effect=lambda key: key),
+            patch.object(ai_providers, "is_model_deprecated", return_value=False),
             patch.object(ai_providers, "_messages_have_images", return_value=True),
             patch.object(ai_providers, "_sentinel_describe_images", AsyncMock(return_value=prepared)),
-            patch.object(ai_providers, "_call_custom_openai_via_registry", provider),
+            patch.object(OpenAICompatibleChatProvider, "stream", new=provider),
         ):
             chunks = asyncio.run(collect())
 

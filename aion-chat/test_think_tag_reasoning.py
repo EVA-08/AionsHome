@@ -58,13 +58,19 @@ class ThinkTagStreamActivityTests(unittest.IsolatedAsyncioTestCase):
     async def test_filtered_thinking_still_reaches_idle_watchdog(self):
         import ai_providers
         from stream_safety import StreamActivity
-        async def relay(*args, **kwargs):
+        from providers import TextChunk
+        from providers.chat.openai import OpenAICompatibleChatProvider
+
+        async def relay(_self, request):
             for chunk in ['<think>', 'working', '</think>', 'reply']:
-                yield chunk
+                yield TextChunk(chunk)
+        route = {'provider': 'custom_openai', 'model': 'fake'}
         meta = {}
-        with patch.dict(ai_providers.MODELS, {'test-relay': {'provider': 'custom_openai', 'model': 'fake'}}), patch.object(
-            ai_providers, '_call_custom_openai_via_registry', relay
-        ):
+        with patch.object(ai_providers, 'model_config', side_effect=lambda key: route if key == 'test-relay' else None), patch.object(
+            ai_providers, 'model_catalog_entries', return_value={'test-relay': route}
+        ), patch.object(ai_providers, 'resolve_model_key', side_effect=lambda key: key), patch.object(
+            ai_providers, 'is_model_deprecated', return_value=False
+        ), patch.object(OpenAICompatibleChatProvider, 'stream', new=relay):
             chunks = [c async for c in ai_providers.stream_ai([], 'test-relay', meta, include_device_context=False)]
         self.assertEqual(''.join(chunks), 'reply')
         self.assertEqual(meta['reasoning_content'], 'working')

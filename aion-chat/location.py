@@ -8,7 +8,7 @@ from pathlib import Path
 import httpx, aiosqlite
 
 from config import (
-    DATA_DIR, DEFAULT_MODEL, SETTINGS, clear_secret, get_integration,
+    DATA_DIR, default_model_key, SETTINGS, clear_secret, get_integration,
     get_key, get_secret, get_sentinel_config, load_worldbook, save_chat_status,
     set_secret, update_integration,
 )
@@ -870,7 +870,7 @@ async def _call_core_location(
         if not conv:
             return
         conv_id = conv["id"]
-        model_key = conv["model"] or DEFAULT_MODEL
+        model_key = conv["model"] or default_model_key()
 
     from chatroom import insert_private_assistant_message, load_chatroom_config, resolve_aion_model_with_pool
     from schedule import (

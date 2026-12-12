@@ -206,10 +206,10 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
         before = dict(config.ANTIGRAVITY_MODELS)
         self.addCleanup(config.replace_antigravity_models, before)
         config.replace_antigravity_models(catalog)
-        self.assertIn(key, config.MODELS)
-        self.assertNotIn(original, config.MODELS)  # Only the ACP route remains.
+        self.assertIn(key, config.model_catalog_entries())
+        self.assertNotIn(original, config.model_catalog_entries())  # Only the ACP route remains.
         self.assertEqual(config.resolve_model_key(original), key)
-        self.assertTrue(config.MODELS[key]['audio'])  # Gemini hears audio through read_file.
+        self.assertTrue(config.model_catalog_entries()[key]['audio'])  # Gemini hears audio through read_file.
 
         async def events(*args, **kwargs):
             yield 'thought', '第一段'
@@ -264,14 +264,14 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
             'AGY · Gemini 4 Carbon (High)': {'provider': 'antigravity_cli', 'model': 'gemini-4-carbon-high'},
         })
         key = 'AGY ACP · Gemini 4 Carbon (Low)'
-        self.assertEqual(config.MODELS.get(key), {
+        self.assertEqual(config.model_catalog_entries().get(key), {
             'provider': 'antigravity_acp',
             'model': 'gemini-4-carbon-low',
             'vision': True,
             'audio': True,
         })
-        self.assertNotIn('AGY ACP · Gemini 4 Carbon (Medium)', config.MODELS)
-        self.assertNotIn('AGY ACP · Gemini 4 Carbon (High)', config.MODELS)
+        self.assertNotIn('AGY ACP · Gemini 4 Carbon (Medium)', config.model_catalog_entries())
+        self.assertNotIn('AGY ACP · Gemini 4 Carbon (High)', config.model_catalog_entries())
 
         initial_options = [{'id': 'model', 'currentValue': 'gemini-4-neon'},
                            {'id': 'thought_level', 'currentValue': 'high'}]
@@ -331,10 +331,15 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
             return result.result
 
         policy = replace(chat.CHAT_STREAM_POLICY, idle_timeout=.03, total_timeout=.4)
-        with patch.dict(ai_providers.MODELS, {
+        routes = {
             'test-agy': {'provider': 'antigravity_acp', 'model': 'fake'},
             'test-relay': {'provider': 'custom_openai', 'model': 'fake'},
-        }), patch.object(ai_providers, '_ANTIGRAVITY_CHAT_IDLE_TIMEOUT', .15, create=True), patch.object(
+        }
+        with patch.object(
+            ai_providers, 'model_config', side_effect=lambda key: routes.get(key)
+        ), patch.object(ai_providers, 'resolve_model_key', side_effect=lambda key: key), patch.object(
+            ai_providers, '_ANTIGRAVITY_CHAT_IDLE_TIMEOUT', .15, create=True
+        ), patch.object(
             chat, 'CHAT_STREAM_POLICY', policy
         ), patch.object(chatroom, 'CHAT_STREAM_POLICY', policy), patch.object(
             safe_live_stream, 'SAFE_LIVE_IDLE_TIMEOUT', .03
@@ -447,11 +452,10 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(config.resolve_model_key(key), key)
             # Saved choices of the removed AGY CLI routes now use ACP.
             self.assertEqual(config.resolve_model_key('AGY · Gemini 3.8 Flash (High)'), key)
-            config.refresh_custom_models()
-            self.assertEqual(config.MODELS[key]['model'], 'gemini-3.8-flash-high')
+            self.assertEqual(config.model_catalog_entries()[key]['model'], 'gemini-3.8-flash-high')
             self.assertFalse(config.is_model_deprecated(key))
-            self.assertNotIn('AGY ACP · Gemini 3.1 Pro (High)', config.MODELS)
-            self.assertTrue(config.MODELS[key]['vision'])
+            self.assertNotIn('AGY ACP · Gemini 3.1 Pro (High)', config.model_catalog_entries())
+            self.assertTrue(config.model_catalog_entries()[key]['vision'])
             self.assertTrue(all(value['vision'] for value in config.ANTIGRAVITY_MODELS.values()))
             catalog_key = 'AGY · Gemini 3.8 Flash (High)'
             self.assertTrue(config.ANTIGRAVITY_MODELS[catalog_key]['audio'])
@@ -567,7 +571,13 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
         from routes import moments
 
         messages = [{'role': 'user', 'content': '看图', 'attachments': ['/uploads/photo.png']}]
-        with patch.dict(config.MODELS, {'vision-test': {'provider': 'antigravity_cli', 'vision': True}}), patch.object(
+        with patch.object(
+            moments, 'model_config',
+            side_effect=lambda key: (
+                {'provider': 'antigravity_cli', 'vision': True}
+                if key == 'vision-test' else None
+            ),
+        ), patch.object(
             moments, '_sentinel_describe_images', AsyncMock(return_value=[])
         ) as sentinel, patch.object(moments, '_messages_have_images', return_value=True):
             self.assertEqual(await moments._prepare_moment_messages_for_model(messages, 'vision-test'), messages)

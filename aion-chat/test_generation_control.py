@@ -185,7 +185,7 @@ class GenerationControlTests(unittest.IsolatedAsyncioTestCase):
                 # Cancellation while the provider generator is suspended at yield.
                 await asyncio.Event().wait()
 
-        with patch('ai_providers.httpx.AsyncClient', return_value=relay):
+        with patch('providers.http.httpx.AsyncClient', return_value=relay):
             scope = Generation('private', 'conv', 'relay')
             scope.start(work())
             await asyncio.wait_for(ready.wait(), 2)

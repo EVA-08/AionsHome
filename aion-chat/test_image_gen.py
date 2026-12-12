@@ -865,11 +865,12 @@ class ChatroomImageGenerationTests(unittest.IsolatedAsyncioTestCase):
     def test_grok_channel_removed_from_models_and_image_routes(self):
         import config
 
-        self.assertFalse(any(cfg.get('provider') == 'grok_cli' for cfg in config.MODELS.values()))
-        self.assertFalse(any(cfg.get('provider') == 'grok_cli' for _, cfg in config.iter_visible_models()))
+        entries = config.model_catalog_entries()
+        self.assertFalse(any(cfg.get('provider') == 'grok_cli' for cfg in entries.values()))
+        self.assertFalse(any(cfg.get('provider') == 'grok_cli' for _, cfg in config.visible_models()))
         fallback = config.resolve_model_key('Grok · 4.7')
-        self.assertIn(fallback, config.MODELS)
-        self.assertNotEqual(config.MODELS[fallback].get('provider'), 'grok_cli')
+        self.assertIn(fallback, entries)
+        self.assertNotEqual(entries[fallback].get('provider'), 'grok_cli')
         route_ids = {r['id'] for r in image_gen.describe_image_routes()['routes']}
         self.assertNotIn('grok', route_ids)
 

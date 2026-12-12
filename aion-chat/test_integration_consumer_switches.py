@@ -53,7 +53,7 @@ def test_minimax_synthesis_is_skipped_when_disabled(isolated_data_dir, monkeypat
     def explode(*_args, **_kwargs):
         raise AssertionError("disabled MiniMax must not open a connection")
 
-    monkeypatch.setattr(tts.httpx, "AsyncClient", explode)
+    monkeypatch.setattr("providers.http.httpx.AsyncClient", explode)
 
     assert (
         asyncio.run(tts._request_tts_audio("你好", "minimax:CloneVoice001")) is None

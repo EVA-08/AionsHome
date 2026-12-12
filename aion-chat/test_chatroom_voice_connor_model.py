@@ -121,8 +121,8 @@ class ChatroomVoiceConnorModelTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(
                 chatroom_routes,
-                "MODELS",
-                {"Codex-Sol": {"provider": "codex_cli", "model": "gpt-5.6-sol"}},
+                "model_catalog_entries",
+                return_value={"Codex-Sol": {"provider": "codex_cli", "model": "gpt-5.6-sol"}},
             ),
             patch.object(
                 chatroom_routes,
@@ -138,8 +138,8 @@ class ChatroomVoiceConnorModelTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(
                 chatroom_routes,
-                "MODELS",
-                {"Codex-Sol": {"provider": "codex_cli", "model": "gpt-5.6-sol"}},
+                "model_catalog_entries",
+                return_value={"Codex-Sol": {"provider": "codex_cli", "model": "gpt-5.6-sol"}},
             ),
             patch.object(
                 chatroom_routes,

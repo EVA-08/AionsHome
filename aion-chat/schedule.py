@@ -10,7 +10,7 @@ from datetime import datetime
 
 import aiosqlite
 
-from config import DB_PATH, DEFAULT_MODEL, MODELS, load_worldbook, SETTINGS, resolve_model_transport_mode
+from config import DB_PATH, default_model_key, model_catalog_entries, load_worldbook, SETTINGS, resolve_model_transport_mode
 from database import get_db
 from active_window_state import last_user_private_conversation
 from ws import manager
@@ -611,7 +611,7 @@ class ScheduleManager:
             if not conv:
                 return
             conv_id = conv["id"]
-            model_key = conv["model"] or DEFAULT_MODEL
+            model_key = conv["model"] or default_model_key()
 
         # 聊天室来源的闹铃，优先用聊天室配置的 Aion 模型
         if is_chatroom and origin != "connor":
@@ -778,7 +778,7 @@ class ScheduleManager:
 
             _resolve_connor_model, _stream_connor_model, _lcc_cr = _load_connor_stream_runtime()
             _cfg_cr = _lcc_cr()
-            _picked = pick_random_model_from_pool("connor", _cfg_cr, available_models=MODELS, require_vision=need_vision)
+            _picked = pick_random_model_from_pool("connor", _cfg_cr, available_models=model_catalog_entries(), require_vision=need_vision)
             _connor_model = _resolve_connor_model(_picked or _cfg_cr.get("connor_model"))
             debug_model_key = _connor_model
 
@@ -975,7 +975,7 @@ class ScheduleManager:
             if not conv:
                 return
             conv_id = conv["id"]
-            model_key = conv["model"] or DEFAULT_MODEL
+            model_key = conv["model"] or default_model_key()
 
         # 聊天室来源的监控，优先用聊天室配置的 Aion 模型
         if is_chatroom and origin != "connor":
@@ -1148,7 +1148,7 @@ class ScheduleManager:
 
             _resolve_connor_model, _stream_connor_model, _lcc_cr = _load_connor_stream_runtime()
             _cfg_cr = _lcc_cr()
-            _picked = pick_random_model_from_pool("connor", _cfg_cr, available_models=MODELS, require_vision=need_vision)
+            _picked = pick_random_model_from_pool("connor", _cfg_cr, available_models=model_catalog_entries(), require_vision=need_vision)
             _connor_model = _resolve_connor_model(_picked or _cfg_cr.get("connor_model"))
             debug_model_key = _connor_model
 

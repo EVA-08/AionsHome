@@ -11,10 +11,10 @@ from urllib.parse import unquote, urlparse
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional, List, Any
 
-from config import DEFAULT_MODEL, MODELS, load_worldbook, SETTINGS, UPLOADS_DIR, ALBUM_IMAGES_DIR, CODEX_UPLOADS_DIR, PUBLIC_DIR, resolve_model_key, resolve_model_transport_mode
+from config import default_model_key, model_catalog_entries, load_worldbook, SETTINGS, UPLOADS_DIR, ALBUM_IMAGES_DIR, CODEX_UPLOADS_DIR, PUBLIC_DIR, resolve_model_key, resolve_model_transport_mode
 from capabilities import is_capability_enabled
 from message_reactions import (
     AUTONOMOUS_NO_REPLY_CAPABILITY_KEY,
@@ -47,7 +47,7 @@ from message_validation import (
 def _resolve_private_chat_model(fixed_model: str | None, *, allow_random: bool = True) -> tuple[str, bool]:
     resolved_fixed = resolve_model_key(fixed_model)
     if allow_random:
-        picked = pick_random_model_from_pool("aion", available_models=MODELS)
+        picked = pick_random_model_from_pool("aion", available_models=model_catalog_entries())
         if picked:
             return resolve_model_key(picked), True
     return resolved_fixed, False
@@ -1142,7 +1142,7 @@ async def _start_private_lounge_visit(
 # ── Pydantic 模型 ─────────────────────────────────
 class ConvCreate(BaseModel):
     title: str = "新对话"
-    model: str = DEFAULT_MODEL
+    model: str = Field(default_factory=default_model_key)
 
 class ConvUpdate(BaseModel):
     title: Optional[str] = None
@@ -1519,7 +1519,7 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
         db.row_factory = __import__('aiosqlite').Row
         cur = await db.execute("SELECT model FROM conversations WHERE id=?", (conv_id,))
         conv = await cur.fetchone()
-        model_key, aion_from_pool = _resolve_private_chat_model(conv["model"] if conv else DEFAULT_MODEL, allow_random=True)
+        model_key, aion_from_pool = _resolve_private_chat_model(conv["model"] if conv else default_model_key(), allow_random=True)
 
     # ── 合并私聊 + 群聊消息为统一时间线 ──
     merged = await fetch_merged_timeline("aion", body.context_limit, conv_id=conv_id)
@@ -2189,7 +2189,7 @@ async def send_message(conv_id: str, body: MsgCreate):
         cur = await db.execute("SELECT model FROM conversations WHERE id=?", (conv_id,))
         conv = await cur.fetchone()
         model_key, aion_from_pool = _resolve_private_chat_model(
-            conv["model"] if conv else DEFAULT_MODEL,
+            conv["model"] if conv else default_model_key(),
             allow_random=not bool(body.theater_session_id),
         )
 
@@ -3797,7 +3797,7 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
         db.row_factory = __import__('aiosqlite').Row
         cur = await db.execute("SELECT model FROM conversations WHERE id=?", (conv_id,))
         conv = await cur.fetchone()
-        model_key, aion_from_pool = _resolve_private_chat_model(conv["model"] if conv else DEFAULT_MODEL, allow_random=True)
+        model_key, aion_from_pool = _resolve_private_chat_model(conv["model"] if conv else default_model_key(), allow_random=True)
 
     # ── 合并私聊 + 群聊消息为统一时间线 ──
     merged = await fetch_merged_timeline("aion", context_limit, conv_id=conv_id)
@@ -4470,7 +4470,7 @@ async def stamp_private_message_read(msg_id: str, body: UserReadStampRequest):
             break
 
     model_key, aion_from_pool = _resolve_private_chat_model(
-        conv["model"] if conv else DEFAULT_MODEL,
+        conv["model"] if conv else default_model_key(),
         allow_random=True,
     )
     merged = await fetch_merged_timeline("aion", body.context_limit, conv_id=conv_id)
