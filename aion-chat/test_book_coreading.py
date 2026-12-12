@@ -130,7 +130,7 @@ class CoreadingTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_separate_bookmarks_resume_and_private_share(self):
         import autonomy
-        from autonomy_reading import shelf, read_one
+        from autonomy.reading import shelf, read_one
         await self.setup_reading()
         first = (await shelf('connor'))[0]
         with patch.object(autonomy, '_latest_group_room_id', AsyncMock(return_value=None)), \

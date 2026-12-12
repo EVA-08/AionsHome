@@ -53,7 +53,7 @@ def sanitize_sync_event(event: dict) -> dict:
     cleaned = copy.deepcopy(event)
     data = cleaned.get("data") if isinstance(cleaned.get("data"), dict) else None
     if data is not None and isinstance(data.get("content"), str):
-        from autonomy_state import strip_autonomy_state
+        from autonomy.state import strip_autonomy_state
         data["content"] = strip_autonomy_state(data["content"])
     return cleaned
 

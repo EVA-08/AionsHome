@@ -409,7 +409,7 @@ def test_undo_delete_and_redo_stack_plus_http(tmp_path: Path, monkeypatch: pytes
 
 def test_autonomous_visit_board_and_autonomy_registration(store: db_mod.DoodleBoardStore):
     import autonomy
-    import autonomy_state
+    from autonomy import state as autonomy_state
 
     assert "doodle_board" in autonomy_state.ACTION_IDS
     assert "doodle_board" not in autonomy_state.DEFAULT_OFF_ACTIONS

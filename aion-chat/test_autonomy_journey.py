@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 import autonomy
-import autonomy_journey
+from autonomy import journey as autonomy_journey
 
 
 class AutonomyJourneyTests(unittest.IsolatedAsyncioTestCase):

@@ -4,7 +4,7 @@ import unittest
 
 import aiosqlite
 
-import autonomy_state
+from autonomy import state as autonomy_state
 
 
 class AutonomyStateTests(unittest.IsolatedAsyncioTestCase):

@@ -2,8 +2,8 @@
 
 Each executor is the body of one autonomous action: private chat, web roam,
 role chat, album/memory browsing and the doodle board. Heavy or integration
-actions (friend visits, Seeky, wish pool, karaoke, XHS roam) stay with the
-manager module until their own tickets.
+actions (friend visits, Seeky, wish pool, home dynamics, XHS roam) live in
+``autonomy.integration``.
 """
 
 from __future__ import annotations
@@ -123,7 +123,7 @@ async def _save_aion_private_message(
     notice_event = None
     async with get_db() as db:
         if reading_notice:
-            from autonomy_reading import insert_reading_notice
+            from autonomy.reading import insert_reading_notice
             notice_event = await insert_reading_notice(db, reading_notice, msg_id, now, conv_id=conv_id)
         await insert_private_assistant_message(
             db,
