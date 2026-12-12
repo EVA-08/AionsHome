@@ -13,6 +13,7 @@ import time
 from config import load_cam_config, save_cam_config
 from ws import manager
 
+from .availability import camera_unavailable_reason
 from .capture import CaptureMixin, _is_readable_camera_frame, save_monitor_screenshot
 from .sentinel import SentinelMixin
 from .wake import WakeMixin
@@ -93,6 +94,10 @@ class MonitorLoopMixin:
 
     def start_monitoring(self):
         if self.monitoring:
+            return
+        reason = camera_unavailable_reason()
+        if reason:
+            print(f"[Monitor] {reason}，监控循环未启动")
             return
         self.monitoring = True
         self.cfg["monitor_enabled"] = True

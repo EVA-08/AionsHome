@@ -85,6 +85,42 @@ def _register_reading(app: Any) -> None:
     app.include_router(book_routes.router)
 
 
+# ── camera (#103) ───────────────────────────────────────────────────────────
+# cv2 / numpy are probed through dependency_groups; the routes and the monitor
+# loop are only imported after the group is known to be installed.
+def _register_camera(app: Any) -> None:
+    from routes import cam as cam_routes
+    from routes import phone_camera as phone_camera_routes
+
+    app.include_router(cam_routes.router)
+    app.include_router(phone_camera_routes.router)
+
+
+def _start_camera(loop: asyncio.AbstractEventLoop, app: Any) -> None:
+    from camera import cam
+    from config import load_cam_config
+
+    cam.set_event_loop(loop)
+    cam_cfg = load_cam_config()
+    if not cam_cfg.get("monitor_enabled"):
+        return
+    if cam_cfg.get("active_source") == "esp32":
+        cam.open_esp32()
+    elif cam_cfg.get("active_source") == "phone":
+        # Android camera arming is intentionally not restored after a process
+        # restart; monitoring may run and report capture failure.
+        cam.running = False
+    else:
+        cam.open_camera(cam_cfg["camera_index"])
+    cam.start_monitoring()
+
+
+def _stop_camera() -> None:
+    from camera import cam
+
+    cam.close_camera()
+
+
 GROUP_ASSEMBLIES: dict[str, GroupAssembly] = {
     "finance": GroupAssembly(
         group_id="finance",
@@ -95,6 +131,12 @@ GROUP_ASSEMBLIES: dict[str, GroupAssembly] = {
     "reading": GroupAssembly(
         group_id="reading",
         register=_register_reading,
+    ),
+    "camera": GroupAssembly(
+        group_id="camera",
+        register=_register_camera,
+        start=_start_camera,
+        stop=_stop_camera,
     ),
 }
 
