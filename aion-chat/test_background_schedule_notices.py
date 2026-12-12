@@ -135,7 +135,7 @@ class BackgroundScheduleNoticesTests(unittest.IsolatedAsyncioTestCase):
              patch.object(schedule, "_process_background_reply_commands", AsyncMock(side_effect=lambda text, **kw: text)), \
              patch.object(schedule, "_broadcast_trigger_debug", AsyncMock()), \
              patch.object(mgr, "_save_to_chatroom", save_to_chatroom), \
-             patch("camera.acquire_prompt_monitor_context", AsyncMock(return_value=fake_monitor_ctx)), \
+             patch("camera.wake.acquire_prompt_monitor_context", AsyncMock(return_value=fake_monitor_ctx)), \
              patch("chatroom.build_connor_group_context", AsyncMock(return_value=([{"role": "user", "content": "ctx"}], None))), \
              patch("app_supervision_ai.inject_app_supervision_context", lambda msgs: None), \
              patch("peer_dm_wake.start_peer_dm", deliver_peer):
