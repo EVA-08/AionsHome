@@ -1,6 +1,6 @@
 """摄像头监控包。
 
-包根仅做兼容 re-export；实现按职责分布在 types / capture / logs / legacy。
+包根仅做兼容 re-export；实现按职责分布在 types / capture / logs / monitor / legacy。
 测试与内部代码的 patch 点应指向真正定义名字的子模块，而非本包根。
 """
 
