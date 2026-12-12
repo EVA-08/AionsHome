@@ -56,6 +56,15 @@ class GroupAssembly:
     stop: StopHook | None = None
 
 
+# ── voice (#100) ─────────────────────────────────────────────────────────────
+# Core routes keep the upload/ASR endpoints; only the local wake/call controls
+# live in ``wake_router`` and are registered with the voice group.
+def _register_voice(app: Any) -> None:
+    from routes import voice as voice_routes
+
+    app.include_router(voice_routes.wake_router)
+
+
 # ── finance (#97) ────────────────────────────────────────────────────────────
 # Deferred imports: these hooks run only after the group is known to be
 # installed, so the core import path stays free of akshare / chinese_calendar.
@@ -121,7 +130,23 @@ def _stop_camera() -> None:
     cam.close_camera()
 
 
+# ── music (#102) ─────────────────────────────────────────────────────────────
+# NetEase search/detail/stream and the 点歌台 API exist only with pyncm.
+# Importing the route modules inside the hook keeps `pyncm` (and the music
+# modules that rely on it) out of the core import path.
+def _register_music(app: Any) -> None:
+    from routes import music as music_routes
+    from routes import music_station as music_station_routes
+
+    app.include_router(music_routes.router)
+    app.include_router(music_station_routes.router)
+
+
 GROUP_ASSEMBLIES: dict[str, GroupAssembly] = {
+    "voice": GroupAssembly(
+        group_id="voice",
+        register=_register_voice,
+    ),
     "finance": GroupAssembly(
         group_id="finance",
         register=_register_finance,
@@ -137,6 +162,10 @@ GROUP_ASSEMBLIES: dict[str, GroupAssembly] = {
         register=_register_camera,
         start=_start_camera,
         stop=_stop_camera,
+    ),
+    "music": GroupAssembly(
+        group_id="music",
+        register=_register_music,
     ),
 }
 
