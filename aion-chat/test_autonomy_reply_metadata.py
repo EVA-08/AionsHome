@@ -7,7 +7,7 @@ from unittest.mock import patch
 import aiosqlite
 
 import autonomy
-import autonomy_state
+from autonomy import state as autonomy_state
 from tts import _has_unclosed_tag, _strip_tags
 from sync_events import sanitize_sync_event
 

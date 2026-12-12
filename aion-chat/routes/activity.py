@@ -23,7 +23,7 @@ from database import get_db
 from config import load_worldbook
 from chatroom import load_chatroom_config
 from location import load_location_status
-from autonomy_state import wake_summary_timeline_title
+from autonomy.state import wake_summary_timeline_title
 from memory_compression import list_compression_events
 from family_events import (
     build_user_timeline_items,
