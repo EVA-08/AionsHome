@@ -461,7 +461,7 @@ class ConnectionManager:
         except Exception as exc:
             log.warning("proactive companionship event hook failed: %s", type(exc).__name__)
         try:
-            from autonomy_state import process_persona_message_event
+            from autonomy.state import process_persona_message_event
             data, autonomy_changed = await process_persona_message_event(data)
         except Exception as exc:
             log.warning("autonomy state event hook failed: %s", type(exc).__name__)
@@ -517,7 +517,7 @@ class ConnectionManager:
                 log.warning("proactive companionship status broadcast failed: %s", type(exc).__name__)
         if autonomy_changed:
             try:
-                from autonomy_state import autonomy_status_payload
+                from autonomy.state import autonomy_status_payload
                 await self.broadcast({"type": "autonomy_state_changed", "data": await autonomy_status_payload()})
             except Exception as exc:
                 log.warning("autonomy status broadcast failed: %s", type(exc).__name__)

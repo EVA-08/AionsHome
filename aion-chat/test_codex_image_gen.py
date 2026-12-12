@@ -114,8 +114,10 @@ class CodexImageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, ['aion', 'connor', 'next'])
 
     async def test_chat_timeout_is_not_swallowed(self):
+        from providers.image.codex import CodexImageProvider
+
         with patch('image_anchors.resolve_chat_references', AsyncMock(return_value=('portrait', []))), \
-                patch('codex_image_gen.generate_codex_image', AsyncMock(side_effect=TimeoutError())), \
+                patch.object(CodexImageProvider, 'generate', AsyncMock(side_effect=TimeoutError())), \
                 patch.object(image_gen, "SETTINGS", {'image_gen_provider': 'codex'}):
             with self.assertRaises(TimeoutError):
                 await image_gen.generate_chat_image('portrait')

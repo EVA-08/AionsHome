@@ -77,6 +77,8 @@
     "image_presets": [],
     "image_active_preset_id": "",
     "image_provider": "existing",
+    "defaults": {},
+    "fallbacks": {},
     "sentinel": {
       "route": "original",
       "base_url": "",

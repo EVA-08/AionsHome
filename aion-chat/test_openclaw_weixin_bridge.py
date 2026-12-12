@@ -632,13 +632,12 @@ class OpenClawRuntimeTests(unittest.IsolatedAsyncioTestCase):
 class WeChatInboundAttachmentTests(unittest.IsolatedAsyncioTestCase):
     async def test_inbound_passes_images_to_private_chat_send(self):
         from types import SimpleNamespace
-        import routes
+        from routes.chat import send as chat_send_routes
         from routes.wechat import WeChatInbound, receive_wechat_message
 
         send = AsyncMock(return_value=SimpleNamespace(body_iterator=None))
-        fake_chat = SimpleNamespace(MsgCreate=lambda **kwargs: SimpleNamespace(**kwargs), send_message=send)
-        with patch.object(routes, "chat", fake_chat, create=True), \
-             patch.dict(sys.modules, {"routes.chat": fake_chat}):
+        with patch.object(chat_send_routes, "MsgCreate", lambda **kwargs: SimpleNamespace(**kwargs)), \
+             patch.object(chat_send_routes, "send_message", send):
             result = await receive_wechat_message(WeChatInbound(
                 content="看看这张图", source_type="aion_private", source_id="conv-1",
                 attachments=["/uploads/one.png"], mark_channel=False,
@@ -649,6 +648,28 @@ class WeChatInboundAttachmentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(send.await_args.args[0], "conv-1")
         self.assertEqual(send.await_args.args[1].content, "看看这张图")
         self.assertEqual(send.await_args.args[1].attachments, ["/uploads/one.png"])
+
+    async def test_inbound_passes_images_to_chatroom_send(self):
+        from types import SimpleNamespace
+        from routes.chatroom import ai_turns as chatroom_turn_routes
+        from routes.wechat import WeChatInbound, receive_wechat_message
+
+        send = AsyncMock(return_value=SimpleNamespace(body_iterator=None))
+        with patch.object(chatroom_turn_routes, "MsgSend", lambda **kwargs: SimpleNamespace(**kwargs)), \
+             patch.object(chatroom_turn_routes, "send_message", send):
+            result = await receive_wechat_message(WeChatInbound(
+                content="群里看看这张图", source_type="chatroom", source_id="room-1",
+                attachments=["/uploads/one.png"], model="room-model", connor_model="Connor-model",
+                mark_channel=False,
+            ))
+            await asyncio.sleep(0)
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(send.await_args.args[0], "room-1")
+        self.assertEqual(send.await_args.args[1].content, "群里看看这张图")
+        self.assertEqual(send.await_args.args[1].attachments, ["/uploads/one.png"])
+        self.assertEqual(send.await_args.args[1].model, "room-model")
+        self.assertEqual(send.await_args.args[1].connor_model, "Connor-model")
 
 
 if __name__ == "__main__":

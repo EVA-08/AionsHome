@@ -10,8 +10,13 @@ import aiosqlite
 
 import book
 import database
-from routes import chat as chat_routes
-from routes import chatroom as chatroom_routes
+from camera import cam as camera_cam
+from routes.chat import send as chat_send_routes
+from routes.chatroom import ai_turns as chatroom_turn_routes
+from ws import manager as ws_manager
+from services import chatroom_ai_turns as chatroom_turn_service
+from services import chatroom_replies as chatroom_reply_service
+from services import chatroom_messages as chatroom_message_service
 
 
 def _create_books_db(db_path: Path):
@@ -231,54 +236,61 @@ class ReadingSelectionContextTests(unittest.IsolatedAsyncioTestCase):
 
             patches = [
                 patch("kitchen.enabled", return_value=False),
-                patch.object(chatroom_routes, "load_reading_selection_context", side_effect=load_from_test_db),
-                patch.object(chatroom_routes, "validate_send", new=AsyncMock()),
-                patch.object(chatroom_routes, "reserve_message_ingress", new=AsyncMock(return_value=None)),
-                patch.object(chatroom_routes, "attach_to_message", new=AsyncMock(side_effect=lambda _t, _id, msg, _r: (msg, None))),
-                patch.object(chatroom_routes, "record_chatroom_active", new=AsyncMock()),
-                patch.object(chatroom_routes, "get_chatroom_names", return_value=("用户", "Aion", "Connor")),
-                patch.object(chatroom_routes, "load_chatroom_config", return_value={"reply_order": "aion"}),
-                patch.object(chatroom_routes, "_is_manual_group_reply_mode", return_value=False),
-                patch.object(chatroom_routes, "_save_msg", new=fake_save_msg),
-                patch.object(chatroom_routes, "instant_digest", new=AsyncMock(return_value={"first_responder": "aion", "keywords": [], "topic": "", "is_search_needed": False, "require_detail": False, "status": ""})),
-                patch.object(chatroom_routes, "build_aion_group_context", new=AsyncMock(return_value=([{"role": "user", "content": user_text}], {}))),
-                patch.object(chatroom_routes, "build_connor_group_context", new=AsyncMock(return_value=([{"role": "user", "content": user_text}], {}))),
-                patch.object(chatroom_routes, "build_connor_1v1_context", new=AsyncMock(return_value=([{"role": "user", "content": user_text}], {}))),
-                patch.object(chatroom_routes, "stream_ai", new=fake_stream_ai),
-                patch.object(chatroom_routes, "_stream_connor_model", new=fake_stream_connor),
-                patch.object(chatroom_routes, "kitchen_stream", new=fake_kitchen_stream),
-                patch.object(chatroom_routes, "finish_kitchen_reply", new=AsyncMock(side_effect=lambda text, **k: (text, []))),
-                patch.object(chatroom_routes, "_process_chatroom_commands", new=AsyncMock(side_effect=lambda text, *a, **k: (text, {}))),
-                patch.object(chatroom_routes, "_extract_and_save_images", new=AsyncMock(return_value=[])),
-                patch.object(chatroom_routes, "_emit_chatroom_debug", new=AsyncMock()),
-                patch.object(chatroom_routes, "_fire_chatroom_followups"),
-                patch.object(chatroom_routes.cam, "reset_patrol_timer"),
-                patch.object(chatroom_routes, "broadcast_synced", new=AsyncMock()),
+                patch.object(chatroom_turn_service, "load_reading_selection_context", side_effect=load_from_test_db),
+                patch.object(chatroom_turn_service, "validate_send", new=AsyncMock()),
+                patch.object(chatroom_message_service, "reserve_message_ingress", new=AsyncMock(return_value=None)),
+                patch.object(chatroom_turn_service, "attach_to_message", new=AsyncMock(side_effect=lambda _t, _id, msg, _r: (msg, None))),
+                patch.object(chatroom_turn_service, "record_chatroom_active", new=AsyncMock()),
+                patch.object(chatroom_turn_service, "get_chatroom_names", return_value=("用户", "Aion", "Connor")),
+                patch.object(chatroom_reply_service, "get_chatroom_names", return_value=("用户", "Aion", "Connor")),
+                patch.object(chatroom_turn_service, "load_chatroom_config", return_value={"reply_order": "aion"}),
+                patch.object(chatroom_reply_service, "load_chatroom_config", return_value={"reply_order": "aion"}),
+                patch.object(chatroom_turn_service, "_is_manual_group_reply_mode", return_value=False),
+                patch.object(chatroom_turn_service, "_save_msg", new=fake_save_msg),
+                patch.object(chatroom_reply_service, "_save_msg", new=fake_save_msg),
+                patch.object(chatroom_reply_service, "instant_digest", new=AsyncMock(return_value={"first_responder": "aion", "keywords": [], "topic": "", "is_search_needed": False, "require_detail": False, "status": ""})),
+                patch.object(chatroom_reply_service, "build_aion_group_context", new=AsyncMock(return_value=([{"role": "user", "content": user_text}], {}))),
+                patch.object(chatroom_reply_service, "build_connor_group_context", new=AsyncMock(return_value=([{"role": "user", "content": user_text}], {}))),
+                patch.object(chatroom_reply_service, "build_connor_1v1_context", new=AsyncMock(return_value=([{"role": "user", "content": user_text}], {}))),
+                patch.object(chatroom_reply_service, "stream_ai", new=fake_stream_ai),
+                patch.object(chatroom_reply_service, "_stream_connor_model", new=fake_stream_connor),
+                patch.object(chatroom_reply_service, "kitchen_stream", new=fake_kitchen_stream),
+                patch.object(chatroom_reply_service, "finish_kitchen_reply", new=AsyncMock(side_effect=lambda text, **k: (text, []))),
+                patch.object(chatroom_reply_service, "_process_chatroom_commands", new=AsyncMock(side_effect=lambda text, *a, **k: (text, {}))),
+                patch.object(chatroom_reply_service, "_extract_and_save_images", new=AsyncMock(return_value=[])),
+                patch.object(chatroom_reply_service, "_emit_chatroom_debug", new=AsyncMock()),
+                patch.object(chatroom_reply_service, "_fire_chatroom_followups"),
+                patch.object(chatroom_turn_service.cam, "reset_patrol_timer"),
+                patch.object(chatroom_turn_service, "broadcast_synced", new=AsyncMock()),
             ]
 
             with ExitStack() as stack:
                 for p in patches:
                     stack.enter_context(p)
                 with patch.object(
-                    chatroom_routes,
+                    chatroom_turn_service,
+                    "_load_room_and_messages",
+                    new=AsyncMock(return_value=({"id": "g1", "type": "group", "context_minutes": 30}, [{"sender": "user", "content": user_text}])),
+                ), patch.object(
+                    chatroom_reply_service,
                     "_load_room_and_messages",
                     new=AsyncMock(return_value=({"id": "g1", "type": "group", "context_minutes": 30}, [{"sender": "user", "content": user_text}])),
                 ):
-                    resp = await chatroom_routes.send_message(
+                    resp = await chatroom_turn_routes.send_message(
                         "g1",
-                        chatroom_routes.MsgSend(content=user_text, reading_ref=ref),
+                        chatroom_turn_routes.MsgSend(content=user_text, reading_ref=ref),
                     )
                     async for _ in resp.body_iterator:
                         pass
 
                 with patch.object(
-                    chatroom_routes,
+                    chatroom_turn_service,
                     "_load_room_and_messages",
                     new=AsyncMock(return_value=({"id": "c1", "type": "connor_1v1", "context_minutes": 30}, [{"sender": "user", "content": user_text}])),
                 ):
-                    resp_1v1 = await chatroom_routes.send_message(
+                    resp_1v1 = await chatroom_turn_routes.send_message(
                         "c1",
-                        chatroom_routes.MsgSend(content=user_text, reading_ref=ref),
+                        chatroom_turn_routes.MsgSend(content=user_text, reading_ref=ref),
                     )
                     async for _ in resp_1v1.body_iterator:
                         pass
@@ -352,42 +364,42 @@ class ReadingSelectionContextTests(unittest.IsolatedAsyncioTestCase):
 
                 patches = [
                     patch("kitchen.enabled", return_value=False),
-                    patch("routes.chat.validate_send", new=AsyncMock()),
-                    patch("routes.chat.attach_to_message", new=AsyncMock(side_effect=lambda _t, _id, msg, _r: (msg, None))),
-                    patch("routes.chat.record_aion_private_active", new=AsyncMock()),
-                    patch("routes.chat.resolve_model_key", return_value="unit-model"),
-                    patch("routes.chat.pick_random_model_from_pool", return_value=None),
-                    patch("routes.chat.fetch_merged_timeline", new=AsyncMock(return_value=[{"created_at": 10.0}])),
-                    patch("routes.chat.render_merged_timeline", side_effect=lambda *a, **k: [dict(m) for m in rendered_history]),
-                    patch("routes.chat.load_worldbook", return_value={}),
-                    patch("routes.chat._insert_private_ability_block", new=AsyncMock(return_value=0)),
-                    patch("routes.chat.instant_digest", new=AsyncMock(return_value={"keywords": ["灯塔"], "topic": "读书", "is_search_needed": False, "require_detail": False, "status": ""})),
-                    patch("routes.chat.build_health_summary", new=AsyncMock(return_value="")),
-                    patch("routes.chat.build_surfacing_memories", new=AsyncMock(return_value=([], set()))),
-                    patch("routes.chat.recall_memories", new=AsyncMock(return_value=([{"id": "m1", "type": "event", "content": "之前去过海边", "score": 0.9}], []))),
-                    patch("routes.chat.fetch_source_details", new=AsyncMock(return_value="")),
-                    patch("routes.chat.stream_ai", new=fake_stream_ai),
-                    patch("routes.chat.kitchen_stream", new=fake_kitchen_stream),
-                    patch("routes.chat.process_schedule_commands", new=AsyncMock(side_effect=lambda text, *a, **k: text)),
-                    patch("routes.chat._process_home_commands", new=AsyncMock(side_effect=lambda text: text)),
-                    patch("routes.chat.handle_luckin_commands", new=AsyncMock(side_effect=lambda text: (text, []))),
-                    patch("routes.chat._process_wish_commands", new=AsyncMock(side_effect=lambda text, **k: text)),
-                    patch("routes.chat._extract_reply_image_attachments", side_effect=lambda text: (text, [])),
-                    patch("routes.chat.luckin_payment_attachments", return_value=[]),
-                    patch("routes.chat.with_band_vibration_attachment", new=AsyncMock(side_effect=lambda message_id, attachments: attachments)),
-                    patch("routes.chat.export_conversation", new=AsyncMock()),
-                    patch.object(chat_routes.manager, "broadcast", new=AsyncMock()),
-                    patch.object(chat_routes.manager, "set_tts_fallback", new=Mock()),
-                    patch.object(chat_routes.cam, "reset_patrol_timer"),
+                    patch("routes.chat.send.validate_send", new=AsyncMock()),
+                    patch("services.chat_send.attach_to_message", new=AsyncMock(side_effect=lambda _t, _id, msg, _r: (msg, None))),
+                    patch("services.chat_send.record_aion_private_active", new=AsyncMock()),
+                    patch("services.chat_context.resolve_model_key", return_value="unit-model"),
+                    patch("services.chat_context.pick_random_model_from_pool", return_value=None),
+                    patch("services.chat_send.fetch_merged_timeline", new=AsyncMock(return_value=[{"created_at": 10.0}])),
+                    patch("services.chat_send.render_merged_timeline", side_effect=lambda *a, **k: [dict(m) for m in rendered_history]),
+                    patch("services.chat_send.load_worldbook", return_value={}),
+                    patch("services.chat_send._insert_private_ability_block", new=AsyncMock(return_value=0)),
+                    patch("services.chat_send.instant_digest", new=AsyncMock(return_value={"keywords": ["灯塔"], "topic": "读书", "is_search_needed": False, "require_detail": False, "status": ""})),
+                    patch("services.chat_send.build_health_summary", new=AsyncMock(return_value="")),
+                    patch("services.chat_send.build_surfacing_memories", new=AsyncMock(return_value=([], set()))),
+                    patch("services.chat_send.recall_memories", new=AsyncMock(return_value=([{"id": "m1", "type": "event", "content": "之前去过海边", "score": 0.9}], []))),
+                    patch("services.chat_send.fetch_source_details", new=AsyncMock(return_value="")),
+                    patch("services.chat_send.stream_ai", new=fake_stream_ai),
+                    patch("services.chat_send.kitchen_stream", new=fake_kitchen_stream),
+                    patch("services.chat_send.process_schedule_commands", new=AsyncMock(side_effect=lambda text, *a, **k: text)),
+                    patch("services.chat_send.process_home_commands", new=AsyncMock(side_effect=lambda text: text)),
+                    patch("services.chat_send.handle_luckin_commands", new=AsyncMock(side_effect=lambda text: (text, []))),
+                    patch("services.chat_send.process_wish_commands", new=AsyncMock(side_effect=lambda text, **k: text)),
+                    patch("services.chat_send_persistence._extract_reply_image_attachments", side_effect=lambda text: (text, [])),
+                    patch("services.chat_send_persistence.luckin_payment_attachments", return_value=[]),
+                    patch("services.chat_send_persistence.with_band_vibration_attachment", new=AsyncMock(side_effect=lambda message_id, attachments: attachments)),
+                    patch("services.chat_send_persistence.chat_context.export_conversation", new=AsyncMock()),
+                    patch.object(ws_manager, "broadcast", new=AsyncMock()),
+                    patch.object(ws_manager, "set_tts_fallback", new=Mock()),
+                    patch.object(camera_cam, "reset_patrol_timer"),
                 ]
 
                 with ExitStack() as stack:
                     for p in patches:
                         stack.enter_context(p)
                     for fast_mode in (False, True):
-                        resp = await chat_routes.send_message(
+                        resp = await chat_send_routes.send_message(
                             "conv_1",
-                            chat_routes.MsgCreate(
+                            chat_send_routes.MsgCreate(
                                 content=user_text if not fast_mode else user_text + "（追问）",
                                 fast_mode=fast_mode,
                                 reading_ref=ref,

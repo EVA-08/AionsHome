@@ -9,7 +9,9 @@ import aiosqlite
 
 sys.path.insert(0, os.path.dirname(__file__))
 
-from routes import chatroom
+from services import chatroom_turn_commands as chatroom
+from services import chatroom_turn_followups as chatroom_followups
+from services import chatroom_turn_helpers as chatroom_helpers
 
 
 class ChatroomActiveMemorySearchTest(unittest.TestCase):
@@ -101,7 +103,9 @@ class ChatroomActiveMemoryCommandTest(unittest.IsolatedAsyncioTestCase):
 
             with (
                 patch.object(chatroom, "get_db", side_effect=lambda: aiosqlite.connect(db_path)),
+                patch.object(chatroom_helpers, "get_db", side_effect=lambda: aiosqlite.connect(db_path)),
                 patch.object(chatroom, "broadcast_synced", broadcast),
+                patch.object(chatroom_helpers, "broadcast_synced", broadcast),
                 patch.object(chatroom, "is_capability_enabled", return_value=True),
                 patch.object(chatroom, "_name_for_identity", return_value="星野"),
             ):
@@ -139,8 +143,8 @@ class ChatroomActiveMemoryCommandTest(unittest.IsolatedAsyncioTestCase):
                 "requests": [], "original_question": "什么时候？",
             }
         }
-        with patch.object(chatroom.asyncio, "create_task", side_effect=capture):
-            chatroom._fire_chatroom_followups(
+        with patch.object(chatroom_followups.asyncio, "create_task", side_effect=capture):
+            chatroom_followups._fire_chatroom_followups(
                 payload, "room-1", "aion", "model-1", "preface-message"
             )
         self.assertEqual(1, len(scheduled))
@@ -161,7 +165,9 @@ class ChatroomActiveMemoryCommandTest(unittest.IsolatedAsyncioTestCase):
             broadcast = AsyncMock()
             with (
                 patch.object(chatroom, "get_db", side_effect=lambda: aiosqlite.connect(db_path)),
+                patch.object(chatroom_helpers, "get_db", side_effect=lambda: aiosqlite.connect(db_path)),
                 patch.object(chatroom, "broadcast_synced", broadcast),
+                patch.object(chatroom_helpers, "broadcast_synced", broadcast),
                 patch.object(chatroom, "_name_for_identity", return_value="星野"),
             ):
                 await chatroom._complete_chatroom_memory_search_status(

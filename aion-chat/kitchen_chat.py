@@ -359,7 +359,7 @@ async def chat_stream(messages, generate, *, actor, scope, parent_id, query, que
 
 async def generate_plan(*, actor='aion', meal='', proposal_id=''):
     from ai_providers import stream_ai, CLI_STATUS_PREFIX
-    from config import DEFAULT_MODEL
+    from config import default_model_key
     from chatroom import load_chatroom_config, resolve_aion_model_with_pool, _read_connor_persona
     if not kitchen.enabled():
         raise ValueError('请先开启小厨房 AI 功能')
@@ -383,11 +383,11 @@ async def generate_plan(*, actor='aion', meal='', proposal_id=''):
     messages.append({'role':'user', 'content':query})
     async def generate(prompts):
         if actor == 'connor':
-            from routes.chatroom import _resolve_connor_chat_model, _stream_connor_model
+            from services.connor import _resolve_connor_chat_model, _stream_connor_model
             connor_key, _ = _resolve_connor_chat_model(cfg.get('connor_model'), allow_random=True)
             source = _stream_connor_model(prompts, connor_key)
         else:
-            aion_key, _ = resolve_aion_model_with_pool(cfg.get('aion_model') or DEFAULT_MODEL, allow_random=True)
+            aion_key, _ = resolve_aion_model_with_pool(cfg.get('aion_model') or default_model_key(), allow_random=True)
             source = stream_ai(prompts, aion_key)
         async for chunk in source:
             yield chunk

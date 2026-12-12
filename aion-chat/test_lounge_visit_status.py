@@ -244,7 +244,7 @@ def test_database_lounge_recovery_includes_temporary_status_messages():
 
 def test_private_chat_visit_creates_then_removes_status_after_report(tmp_path, monkeypatch):
     async def scenario():
-        from routes import chat as chat_routes
+        from services import chat_commands as chat_routes
         from routes import lounge_friends as lounge_routes
         import lounge_visit_reporting
 
@@ -309,7 +309,7 @@ def test_private_chat_visit_creates_then_removes_status_after_report(tmp_path, m
         monkeypatch.setattr(lounge_visit_reporting, "publish_outbound_report", report)
         monkeypatch.setattr(chat_routes.asyncio, "create_task", lambda coro: tasks.append(coro))
 
-        started = await chat_routes._start_private_lounge_visit(
+        started = await chat_routes.start_private_lounge_visit(
             "aion",
             friend.id,
             "聊聊近况",
@@ -353,7 +353,7 @@ def test_private_chat_visit_creates_then_removes_status_after_report(tmp_path, m
 
 def test_private_chat_visit_downgrades_status_when_report_cannot_be_saved(tmp_path, monkeypatch):
     async def scenario():
-        from routes import chat as chat_routes
+        from services import chat_commands as chat_routes
         from routes import lounge_friends as lounge_routes
         import lounge_visit_reporting
 
@@ -409,7 +409,7 @@ def test_private_chat_visit_downgrades_status_when_report_cannot_be_saved(tmp_pa
         )
         monkeypatch.setattr(chat_routes.asyncio, "create_task", lambda coro: tasks.append(coro))
 
-        await chat_routes._start_private_lounge_visit(
+        await chat_routes.start_private_lounge_visit(
             "aion", friend.id, "聊聊", conv_id="conv-1", ai_msg_id="reply-1"
         )
         await tasks[0]
@@ -436,7 +436,7 @@ def test_private_chat_visit_downgrades_status_when_report_cannot_be_saved(tmp_pa
 
 def test_chatroom_visit_status_is_ordered_after_reply_and_removed_after_report(tmp_path, monkeypatch):
     async def scenario():
-        from routes import chatroom as chatroom_routes
+        from services import chatroom_turn_commands as chatroom_routes
         from routes import lounge_friends as lounge_routes
         import lounge_visit_reporting
         import lounge_visit_status

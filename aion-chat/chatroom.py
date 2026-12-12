@@ -9,7 +9,7 @@ from pathlib import Path
 
 import aiosqlite, httpx
 
-from config import DATA_DIR, DB_PATH, DEFAULT_MODEL, MODELS, _is_test_process, is_model_deprecated, load_worldbook, resolve_model_key
+from config import DATA_DIR, DB_PATH, default_model_key, model_catalog_entries, model_config, _is_test_process, is_model_deprecated, load_worldbook, resolve_model_key
 from database import get_db
 from model_json import extract_json_object
 from memory import (
@@ -83,7 +83,7 @@ def filter_valid_random_models(
     available_models: dict | None = None,
     require_vision: bool = False,
 ) -> list[str]:
-    models_map = MODELS if available_models is None else available_models
+    models_map = model_catalog_entries() if available_models is None else available_models
     cleaned = normalize_random_model_pool(pool)
     valid: list[str] = []
     seen: set[str] = set()
@@ -468,7 +468,7 @@ async def stream_connor_cli(prompt: str = None, *, messages: list[dict] = None, 
         ):
             messages = [{"role": "system", "content": persona}] + messages
     messages = with_current_device_context(messages)
-    codex_model = (MODELS.get("Codex") or {}).get("model", "")
+    codex_model = (model_config("Codex") or {}).get("model", "")
     async for chunk in call_codex_cli(messages, codex_model, meta):
         yield chunk
 

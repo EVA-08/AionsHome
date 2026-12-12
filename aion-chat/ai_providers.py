@@ -2,31 +2,69 @@
 AI 模型调用：硅基流动 / Gemini 流式 + 多模态消息构建
 """
 
-import json, base64, mimetypes, asyncio, shutil, subprocess, os, re, time, uuid
-from functools import lru_cache
-from contextlib import aclosing, nullcontext
-from pathlib import Path
-from threading import Lock
-
-from generation_control import own_stream
-from system_logs import logged_ai_call, record_cli_prompt, record_sent_messages
-
-import httpx
+import json, base64, mimetypes, asyncio, shutil, os, re, time, uuid
 import tempfile
 import hashlib
 import io
+from pathlib import Path
 
-from config import get_key, MODELS, UPLOADS_DIR, ALBUM_IMAGES_DIR, CODEX_UPLOADS_DIR, SCREENSHOTS_DIR, SETTINGS, get_sentinel_config, DATA_DIR, resolve_model_key, is_model_deprecated, GEMINI_SAFETY_SETTINGS, openai_compatible_url
-from codex_app_server import (
-    build_codex_app_server_command,
-    stream_codex_app_server,
+from generation_control import own_stream
+from system_logs import (
+    SystemLogUsageSink,
+    provider_call,
+    record_cli_prompt,
+    record_sent_messages,
 )
-from codex_chat_profile import prepare_chat_model_catalog
+
+from config import (
+    ALBUM_IMAGES_DIR,
+    CODEX_UPLOADS_DIR,
+    DATA_DIR,
+    SCREENSHOTS_DIR,
+    SETTINGS,
+    UPLOADS_DIR,
+    config_snapshot,
+    get_key,
+    get_sentinel_config,
+    is_model_deprecated,
+    model_catalog_entries,
+    model_config,
+    openai_compatible_url,
+    resolve_model_key,
+)
+from codex_app_server import stream_codex_app_server
 import antigravity_cli
 import antigravity_acp
 from config import antigravity_model_supports_audio
-from config import VERTEX_CREDENTIALS_PATH
 from stream_safety import StreamActivity
+from providers import (
+    ActivityChunk,
+    CancelledError as ProviderCancelledError,
+    ChatMessage,
+    ChatPart,
+    ChatRequest,
+    ProviderError as RegistryProviderError,
+    ReasoningChunk,
+    StatusChunk,
+    TextChunk,
+    ToolCallChunk,
+    UsageChunk,
+    build_registry,
+    stream_fallback,
+)
+from providers.chat.cli_common import (
+    build_cli_prompt as _build_cli_prompt_impl,
+    collect_cli_media_paths as _collect_cli_media_paths_impl,
+    split_leading_system_messages as _split_leading_system_messages_impl,
+    strip_replacement_chars as _strip_replacement_chars_impl,
+)
+import ai_runtime
+from ai_runtime import (
+    build_codex_chat_command as _runtime_build_codex_chat_command,
+    build_codex_sentinel_command as _runtime_build_codex_sentinel_command,
+    find_codex_script as _runtime_find_codex_script,
+    openai_input_audio as _runtime_openai_input_audio,
+)
 
 # CLI 状态前缀：yield 此前缀的 chunk 会被 _bg_generate 拦截为状态事件，不送入 TTS 和正文
 CLI_STATUS_PREFIX = "\x00CLI_STATUS:"
@@ -142,34 +180,6 @@ class ThinkTagReasoningFilter:
         return pending
 
 
-def _decode_relay_body(body: bytes) -> str:
-    return (body or b"").decode("utf-8", errors="replace")
-
-
-def _openai_sse_data(line: str) -> str | None:
-    if not line.startswith("data:"):
-        return None
-    return line.split(":", 1)[1].strip()
-
-
-# Gemini CLI 内部思考/工具痕迹清洗：
-# Gemini 3 在 agent 模式下处理图片时，可能把内部思考链（image_description / thought / Footnote / 系统指令）
-# 混进 assistant 消息正文里。这些片段需要在交付给前端/记忆/TTS 之前剥掉，只保留真正的回复。
-_GEMINI_CLI_NOISE_PATTERNS = [
-    # <image_description>...</image_description>
-    re.compile(r'<image_description>[\s\S]*?</image_description>', re.IGNORECASE),
-    # <thought>...</thought> 以及 <step:NN>thought ... </step:NN>thought 这种带后缀的变体
-    re.compile(r'<thought>[\s\S]*?</thought>', re.IGNORECASE),
-    re.compile(r'<[^<>\n]{0,40}>thought[\s\S]*?</[^<>\n]{0,40}>thought', re.IGNORECASE),
-    # Footnote{...} / Footnote {content: ...} 形式的对象序列化
-    re.compile(r'Footnote\s*\{[\s\S]*?\}\s*', re.IGNORECASE),
-    # 残留的整行系统/agent 指令
-    re.compile(r'^.*CRITICAL INSTRUCTION\s*\d+\s*:.*$', re.IGNORECASE | re.MULTILINE),
-    re.compile(r'^.*Currently no further tools are needed.*$', re.IGNORECASE | re.MULTILINE),
-]
-_LEADING_CLI_ROLE_HEADER_RE = re.compile(r'^\s*\[(?:Assistant|Model|AI|Aion)\]\s*', re.IGNORECASE)
-
-
 def _antigravity_print_timeout(meta: dict | None) -> str:
     if not isinstance(meta, dict):
         return _ANTIGRAVITY_DEFAULT_PRINT_TIMEOUT
@@ -183,21 +193,8 @@ def model_chat_idle_timeout(model_key: str) -> float | None:
     """Override only AGY's chat idle deadline; keep the shared total limit."""
     if not model_key:
         return None
-    cfg = MODELS.get(resolve_model_key(model_key), {})
+    cfg = model_config(resolve_model_key(model_key)) or {}
     return _ANTIGRAVITY_CHAT_IDLE_TIMEOUT if cfg.get('provider') == 'antigravity_acp' else None
-
-
-def _strip_gemini_cli_noise(text: str) -> str:
-    """去除 Gemini CLI agent 模式下泄漏到正文里的思考/工具痕迹。"""
-    if not text:
-        return text
-    cleaned = text
-    for pat in _GEMINI_CLI_NOISE_PATTERNS:
-        cleaned = pat.sub('', cleaned)
-    cleaned = _LEADING_CLI_ROLE_HEADER_RE.sub('', cleaned, count=1)
-    # 去除被裁出来后可能剩下的多余空行
-    cleaned = re.sub(r'\n{3,}', '\n\n', cleaned)
-    return cleaned.strip()
 
 
 def _attachment_file_ref(att) -> str:
@@ -313,16 +310,6 @@ def filter_audio_attachments_for_model(messages: list, *, include_audio: bool) -
     return result
 
 
-def _openai_input_audio_format(fpath: Path, mime: str) -> str:
-    """返回 OpenAI input_audio 接受的格式；不支持的源格式不内联。"""
-    suffix = fpath.suffix.lower()
-    if suffix in {".wav", ".wave"} or mime in {"audio/wav", "audio/x-wav"}:
-        return "wav"
-    if suffix == ".mp3" or mime in {"audio/mpeg", "audio/mp3"}:
-        return "mp3"
-    return ""
-
-
 def _attachment_mime_type(att, fpath: Path) -> str:
     mime = mimetypes.guess_type(str(fpath))[0] or "application/octet-stream"
     if isinstance(att, dict) and att.get("type") == "voice":
@@ -332,23 +319,8 @@ def _attachment_mime_type(att, fpath: Path) -> str:
 
 
 def _openai_input_audio(fpath: Path, mime: str) -> dict:
-    audio_format = _openai_input_audio_format(fpath, mime)
-    if audio_format:
-        data = fpath.read_bytes()
-    else:
-        ffmpeg = shutil.which('ffmpeg')
-        if not ffmpeg:
-            raise ValueError('此音频格式需要 FFmpeg 转为 WAV，请安装 FFmpeg 并加入 PATH 后重启服务')
-        result = subprocess.run(
-            [ffmpeg, '-hide_banner', '-loglevel', 'error', '-nostdin', '-i', str(fpath),
-             '-vn', '-c:a', 'pcm_s16le', '-f', 'wav', 'pipe:1'],
-            capture_output=True, timeout=30,
-            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
-        )
-        if result.returncode or not result.stdout:
-            raise ValueError('音频转换失败，请重新录音或上传 WAV/MP3 文件')
-        data, audio_format = result.stdout, 'wav'
-    return {"data": base64.b64encode(data).decode(), "format": audio_format}
+    """Compatibility alias; FFmpeg conversion lives in :mod:`ai_runtime`."""
+    return _runtime_openai_input_audio(fpath, mime)
 
 
 def build_multimodal_messages(history: list, *, include_audio: bool = False, include_video: bool = False):
@@ -429,127 +401,443 @@ def build_gemini_contents(history: list, *, include_audio: bool = False):
     return contents
 
 
-# ── Gemini 安全设置统一在 config.GEMINI_SAFETY_SETTINGS ──
-# ── Gemini ────────────────────────────────────────
-@logged_ai_call("gemini")
+# ── Registry chunk mapping (legacy compatibility surface) ──
+# Every provider speaks the same ChatChunk contract; these tables describe the
+# small visible differences (thinking status, CLI usage shape, error text) so
+# the entry points stay behavior-identical without a transport branch.
+_USAGE_MODE = {
+    "gemini": "openai",
+    "vertex": "openai",
+    "custom_openai": "openai",
+    "codex_cli": "codex",
+    "antigravity_acp": "codex",
+}
+_THINKING_STATUS_PROVIDERS = frozenset({"custom_openai"})
+_USAGE_ACTIVITY_PROVIDERS = frozenset({"codex_cli", "antigravity_acp"})
+
+
+async def _map_chat_events(provider: str, events, meta: dict | None):
+    """Adapt Registry chat chunks to the legacy strings/StreamActivity surface.
+
+    Provider failures propagate; callers decide whether to format or fallback.
+    """
+    usage_mode = _USAGE_MODE.get(provider, "openai")
+    thinking_status = provider in _THINKING_STATUS_PROVIDERS
+    content_started = False
+    reasoning_status_sent = False
+    async for event in events:
+        if isinstance(event, TextChunk):
+            content_started = True
+            yield event.text
+        elif isinstance(event, ReasoningChunk):
+            if meta is not None:
+                meta["reasoning_content"] = (
+                    meta.get("reasoning_content", "") + event.text
+                )
+            if thinking_status and not reasoning_status_sent and not content_started:
+                yield f"{CLI_STATUS_PREFIX}正在思考..."
+                reasoning_status_sent = True
+            yield StreamActivity()
+        elif isinstance(event, UsageChunk):
+            if usage_mode == "codex":
+                _apply_codex_usage_meta(meta, dict(event.raw))
+                yield StreamActivity()
+            elif meta is not None:
+                meta["prompt_tokens"] = event.prompt_tokens
+                meta["completion_tokens"] = event.completion_tokens
+                meta["total_tokens"] = event.total_tokens
+                meta["raw"] = dict(event.raw)
+        elif isinstance(event, StatusChunk):
+            yield f"{CLI_STATUS_PREFIX}{event.text}"
+        elif isinstance(event, ActivityChunk):
+            yield StreamActivity()
+        elif isinstance(event, ToolCallChunk):
+            # The streaming compatibility surface has no tool event.
+            continue
+
+
+def _format_gemini_error(error: RegistryProviderError):
+    if error.code == "empty_stream":
+        return None
+    if error.status_code:
+        return f"[Gemini错误 {error.status_code}] {error.detail or error.user_message}"
+    raise error
+
+
+def _format_vertex_error(error: RegistryProviderError):
+    if error.category == "config":
+        reason = error.detail or type(error).__name__
+        return (
+            f"[Gemini错误] Vertex 认证失败（{reason}），"
+            "请检查本机凭证和到 Google 的网络连接。"
+        )
+    return _format_gemini_error(error)
+
+
+def _format_custom_openai_error(
+    error: RegistryProviderError, meta: dict | None
+):
+    if error.category == "timeout":
+        if meta is not None:
+            meta["provider_timeout"] = error.retry_after or "timeout"
+        raise error
+    if error.status_code:
+        body = error.raw_body or error.detail or error.user_message
+        if meta is not None:
+            meta["provider_error"] = f"HTTP {error.status_code}: {body}"
+        return body
+    if error.code == "stream_error":
+        body = error.detail or error.user_message
+        if meta is not None:
+            meta["provider_error"] = body
+        return body
+    if error.code == "empty_stream":
+        return None
+    raise error
+
+
+def _format_codex_error(error: RegistryProviderError):
+    return f"[CodexCLI错误] {error}"
+
+
+def _format_acp_error(error: RegistryProviderError):
+    return f"[AntigravityCLI错误] ACP：{error}"
+
+
+def _format_provider_error(
+    provider: str, error: RegistryProviderError, meta: dict | None
+):
+    formatter = {
+        "gemini": _format_gemini_error,
+        "vertex": _format_vertex_error,
+        "custom_openai": lambda exc: _format_custom_openai_error(exc, meta),
+        "codex_cli": _format_codex_error,
+        "antigravity_acp": _format_acp_error,
+    }.get(provider)
+    if formatter is None:
+        return f"[错误] {error}"
+    return formatter(error)
+
+
+async def _stream_provider_chunks(
+    provider: str,
+    events,
+    meta: dict | None,
+    *,
+    legacy_errors: bool = True,
+):
+    """Yield legacy chunks for one Registry stream attempt.
+
+    ``legacy_errors`` formats the historical provider error strings for direct
+    compatibility entry points; ``stream_ai`` disables it so the explicit
+    fallback chain can decide whether to retry.
+    """
+    try:
+        async for chunk in _map_chat_events(provider, events, meta):
+            yield chunk
+    except ProviderCancelledError:
+        if legacy_errors:
+            return
+        raise
+    except RegistryProviderError as error:
+        if not legacy_errors:
+            raise
+        formatted = _format_provider_error(provider, error, meta)
+        if formatted is not None:
+            yield formatted
+
+
+# ── Gemini / Vertex compatibility delegates ───────
 async def call_gemini(
     messages: list, model: str, meta: dict | None = None, temperature: float | None = None,
     max_tokens: int | None = None, include_audio: bool = False, include_thoughts: bool = False,
     *, thinking_level: str | None = None,
 ):
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent?alt=sse&key={get_key('gemini')}"
-    async for chunk in _stream_gemini(messages, url, {}, meta, temperature, max_tokens, include_audio, include_thoughts, thinking_level):
-        yield chunk
-
-
-_vertex_refresh_lock = Lock()
-
-
-@lru_cache(maxsize=1)
-def _vertex_credentials():
-    from google.oauth2.service_account import Credentials
-
-    return Credentials.from_service_account_file(
-        str(VERTEX_CREDENTIALS_PATH),
-        scopes=["https://www.googleapis.com/auth/cloud-platform"],
+    """Compatibility delegate: Gemini streaming through the Provider Registry."""
+    if meta is None:
+        meta = {}
+    request = _gemini_chat_request(
+        messages, model,
+        max_tokens=max_tokens,
+        include_audio=include_audio,
+        include_thoughts=include_thoughts,
+        thinking_level=thinking_level,
     )
+    async with provider_call("gemini", model=model, messages=messages, meta=meta) as tracker:
+        await record_sent_messages(_gemini_log_messages(request))
+        events = _runtime_registry().chat_by_provider("gemini", model=model).stream(request)
+        async for chunk in _stream_provider_chunks("gemini", events, meta):
+            tracker.observe(chunk)
+            yield chunk
 
 
-def _vertex_endpoint(model: str):
-    from google.auth.transport.requests import Request
-
-    with _vertex_refresh_lock:
-        credentials = _vertex_credentials()
-        if not credentials.valid:
-            credentials.refresh(Request())
-        url = (
-            f"https://aiplatform.googleapis.com/v1/projects/{credentials.project_id}/locations/global/"
-            f"publishers/google/models/{model}:streamGenerateContent?alt=sse"
-        )
-        return url, {"Authorization": f"Bearer {credentials.token}"}
-
-
-@logged_ai_call("vertex")
 async def call_vertex(
     messages: list, model: str, meta: dict | None = None, temperature: float | None = None,
     max_tokens: int | None = None, include_audio: bool = False, include_thoughts: bool = False,
     *, thinking_level: str | None = None,
 ):
-    try:
-        url, headers = await asyncio.to_thread(_vertex_endpoint, model)
-    except Exception as error:
-        yield f"[Gemini错误] Vertex 认证失败（{type(error).__name__}），请检查本机凭证和到 Google 的网络连接。"
-        return
-    async for chunk in _stream_gemini(messages, url, headers, meta, temperature, max_tokens, include_audio, include_thoughts, thinking_level):
-        yield chunk
+    """Compatibility delegate: Vertex streaming through the Provider Registry."""
+    if meta is None:
+        meta = {}
+    request = _gemini_chat_request(
+        messages, model,
+        max_tokens=max_tokens,
+        include_audio=include_audio,
+        include_thoughts=include_thoughts,
+        thinking_level=thinking_level,
+    )
+    async with provider_call("vertex", model=model, messages=messages, meta=meta) as tracker:
+        await record_sent_messages(_gemini_log_messages(request))
+        events = _runtime_registry().chat_by_provider("vertex", model=model).stream(request)
+        async for chunk in _stream_provider_chunks("vertex", events, meta):
+            tracker.observe(chunk)
+            yield chunk
 
 
-async def _stream_gemini(messages, url, headers, meta, temperature, max_tokens, include_audio, include_thoughts=False, thinking_level=None):
-    normal_stop_seen = False
-    contents = build_gemini_contents(messages, include_audio=include_audio)
-    payload = {"contents": contents, "safetySettings": GEMINI_SAFETY_SETTINGS}
-    system_parts = [
-        {"text": m["content"]} for m in messages
-        if m["role"] == "system" and m.get("content")
-    ]
-    if system_parts:
-        payload["systemInstruction"] = {"parts": system_parts}
-    await record_sent_messages(([{"role":"system","parts":system_parts}] if system_parts else []) + contents)
-    gen_config = {}
-    if max_tokens is not None:
-        gen_config["maxOutputTokens"] = max_tokens
-    thinking_config = {}
-    if include_thoughts:
-        # Request thought summaries when available; they are not a periodic heartbeat.
-        thinking_config["includeThoughts"] = True
-    thinking_level = (thinking_level or "").strip().upper()
-    if thinking_level:
-        thinking_config["thinkingLevel"] = thinking_level
-    if thinking_config:
-        gen_config["thinkingConfig"] = thinking_config
-    if gen_config:
-        payload["generationConfig"] = gen_config
-    async with httpx.AsyncClient(timeout=300) as client:
-        async with client.stream("POST", url, headers=headers, json=payload) as resp:
-            own_stream(resp)
-            if resp.status_code != 200:
-                body = await resp.aread()
+# ── P3 Provider Registry（Gemini 线路） ─────────────
+_RUNTIME_REGISTRY = None
+_RUNTIME_REGISTRY_GENERATION = None
+
+
+def _runtime_registry():
+    """Build/cache the runtime registry from the current config generation.
+
+    ``providers`` never imports config; the business layer passes a read-only
+    snapshot plus the secret accessor at call time.
+    """
+    global _RUNTIME_REGISTRY, _RUNTIME_REGISTRY_GENERATION
+    import config as config_module
+
+    snapshot = config_snapshot()
+    models = model_catalog_entries()
+    secret = config_module.get_secret("gemini_key")
+    generation = hashlib.sha256(
+        json.dumps([snapshot, models, secret], sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()
+
+    def _registry_secret(name: str) -> str:
+        # Custom relay keys live on their model config entry, not in the
+        # secret store; resolve them by model key.
+        if name.startswith("custom_openai:"):
+            key = name.split(":", 1)[1]
+            entry = model_config(key) or {}
+            return str(entry.get("api_key") or "")
+        return config_module.get_secret(name)
+
+    if _RUNTIME_REGISTRY is None or _RUNTIME_REGISTRY_GENERATION != generation:
+        _RUNTIME_REGISTRY = build_registry(
+            snapshot,
+            _registry_secret,
+            models=models,
+            generation=generation,
+            usage_sink=SystemLogUsageSink(),
+            transports={
+                # Cancellation closes an in-flight HTTP stream promptly.
+                "on_stream": own_stream,
+                # The compatibility factory keeps monkeypatched CLI streams
+                # observable while still delegating the turn to the adapter.
+                "cli": {
+                    "codex_cli": _codex_cli_event_stream,
+                    "codex_sentinel": _codex_cli_event_stream,
+                },
+                "codex": _codex_adapter_options(),
+                "codex_sentinel": _codex_sentinel_adapter_options(),
+                "acp": _acp_adapter_options(),
+            },
+        )
+        _RUNTIME_REGISTRY_GENERATION = generation
+    return _RUNTIME_REGISTRY
+
+
+def _chat_messages_for_gemini(messages: list, *, include_audio: bool) -> tuple:
+    """Normalize business history into the provider-neutral chat contract.
+
+    Attachment file resolution stays here; the adapter only sees bytes and
+    MIME types.  The resulting Gemini payload matches the legacy
+    ``build_gemini_contents`` output exactly.
+    """
+    chat_messages = []
+    for message in messages:
+        if message.get("role") == "system":
+            continue
+        role = "user" if message.get("role") == "user" else "assistant"
+        content = message.get("content") or ""
+        parts = []
+        if content:
+            parts.append(ChatPart(kind="text", text=content))
+        attachments = message.get("attachments", [])
+        if isinstance(attachments, str):
+            try:
+                attachments = json.loads(attachments) if attachments else []
+            except Exception:
+                attachments = []
+        if attachments and message.get("role") == "user":
+            for attachment in attachments:
+                path = _resolve_attachment_path(attachment)
+                if not path or not path.exists():
+                    continue
+                mime = _attachment_mime_type(attachment, path)
+                if mime.startswith("audio/") and not include_audio:
+                    continue
                 try:
-                    err = json.loads(body).get("error", {}).get("message", body.decode())
-                except:
-                    err = body.decode(errors="replace")[:500]
-                yield f"[Gemini错误 {resp.status_code}] {err}"
-                return
-            async for line in resp.aiter_lines():
-                if line.startswith("data: "):
-                    try:
-                        chunk = json.loads(line[6:])
-                        if meta is not None and "usageMetadata" in chunk:
-                            u = chunk["usageMetadata"]
-                            meta["prompt_tokens"] = u.get("promptTokenCount", 0)
-                            meta["completion_tokens"] = u.get("candidatesTokenCount", 0)
-                            meta["total_tokens"] = u.get("totalTokenCount", 0)
-                            meta["raw"] = u  # 保留原始 usageMetadata 数据
-                        candidate = (chunk.get("candidates") or [{}])[0]
-                        normal_stop_seen = normal_stop_seen or candidate.get("finishReason") == "STOP"
-                        parts = candidate.get("content", {}).get("parts", [])
-                        for part in parts:
-                            text = part.get("text", "") if isinstance(part, dict) else ""
-                            if not text:
-                                continue
-                            if part.get("thought"):
-                                if meta is not None:
-                                    meta["reasoning_content"] = meta.get("reasoning_content", "") + text
-                                yield StreamActivity()
-                            else:
-                                yield text
-                        if normal_stop_seen and isinstance(chunk.get("usageMetadata"), dict) and chunk["usageMetadata"]:
-                            return
-                    except:
-                        pass
+                    data = path.read_bytes()
+                except OSError:
+                    continue
+                parts.append(ChatPart(kind="media", data=data, mime_type=mime))
+        if not parts:
+            parts.append(ChatPart(kind="text", text=content))
+        chat_messages.append(
+            ChatMessage(role=role, content=content, parts=tuple(parts))
+        )
+    return tuple(chat_messages)
+
+
+def _gemini_chat_request(
+    messages: list,
+    model: str,
+    *,
+    max_tokens: int | None,
+    include_audio: bool,
+    include_thoughts: bool,
+    thinking_level: str | None,
+    cancel_event=None,
+) -> ChatRequest:
+    system_instruction = tuple(
+        str(message.get("content"))
+        for message in messages
+        if message.get("role") == "system" and message.get("content")
+    )
+    return ChatRequest(
+        model=model,
+        messages=_chat_messages_for_gemini(messages, include_audio=include_audio),
+        system_instruction=system_instruction,
+        max_tokens=max_tokens,
+        include_thoughts=include_thoughts,
+        thinking_level=thinking_level,
+        cancel_event=cancel_event,
+    )
+
+
+def _gemini_log_messages(request: ChatRequest) -> list:
+    """Rebuild the legacy ``record_sent_messages`` shape without base64 data."""
+    contents = []
+    for message in request.messages:
+        parts = []
+        for part in message.parts:
+            if part.kind == "text":
+                parts.append({"text": part.text})
+            else:
+                parts.append({"inline_data": {"mime_type": part.mime_type}})
+        contents.append(
+            {"role": "user" if message.role == "user" else "model", "parts": parts}
+        )
+    system_parts = [{"text": text} for text in request.system_instruction]
+    prefix = [{"role": "system", "parts": system_parts}] if system_parts else []
+    return prefix + contents
 
 
 # ── 自定义 OpenAI 兼容中转站 ─────────────────────────
+def _decode_data_url(url: str) -> tuple[bytes, str]:
+    if not isinstance(url, str) or not url.startswith("data:"):
+        return b"", ""
+    header, _, payload = url[5:].partition(",")
+    mime = header.split(";", 1)[0]
+    try:
+        return base64.b64decode(payload), mime
+    except (ValueError, TypeError):
+        return b"", mime
+
+
+def _openai_chat_message(message: dict) -> ChatMessage:
+    """Convert one legacy OpenAI-format message into the chat contract."""
+    content = message.get("content")
+    if isinstance(content, list):
+        parts = []
+        for part in content:
+            if not isinstance(part, dict):
+                continue
+            kind = part.get("type")
+            if kind == "text":
+                parts.append(ChatPart(kind="text", text=part.get("text", "")))
+            elif kind == "image_url":
+                url = (part.get("image_url") or {}).get("url", "")
+                data, mime = _decode_data_url(url)
+                parts.append(ChatPart(kind="image", data=data, mime_type=mime))
+            elif kind == "video_url":
+                url = (part.get("video_url") or {}).get("url", "")
+                data, mime = _decode_data_url(url)
+                parts.append(ChatPart(kind="video", data=data, mime_type=mime))
+            elif kind == "input_audio":
+                audio = part.get("input_audio") or {}
+                try:
+                    data = base64.b64decode(audio.get("data") or "")
+                except (ValueError, TypeError):
+                    data = b""
+                fmt = str(audio.get("format") or "wav")
+                parts.append(
+                    ChatPart(kind="audio", data=data, mime_type=f"audio/{fmt}")
+                )
+        return ChatMessage(
+            role=str(message.get("role") or "user"),
+            content="" if content is not None else None,
+            parts=tuple(parts),
+        )
+    return ChatMessage(
+        role=str(message.get("role") or "user"),
+        content=content,
+        tool_call_id=str(message.get("tool_call_id") or ""),
+        name=str(message.get("name") or ""),
+        tool_calls=tuple(message.get("tool_calls") or ()),
+    )
+
+
+def _openai_route_config(cfg: dict) -> dict:
+    keys = (
+        "base_url",
+        "model",
+        "route_id",
+        "route_name",
+        "use_default_reasoning_effort",
+        "reasoning_effort",
+        "vision",
+        "audio",
+        "video",
+    )
+    return {key: cfg[key] for key in keys if key in cfg}
+
+
+def _openai_chat_request(
+    messages: list,
+    cfg: dict,
+    *,
+    max_tokens: int | None,
+    request_timeout: float,
+    cancel_event=None,
+    model_key: str = "",
+    tools: list | None = None,
+    temperature: float | None = None,
+) -> ChatRequest:
+    metadata = {"_route": _openai_route_config(cfg)}
+    api_key = str(cfg.get("api_key") or "").strip()
+    if api_key:
+        metadata["_api_key"] = api_key
+    return ChatRequest(
+        model=(cfg.get("model") or "").strip(),
+        messages=tuple(_openai_chat_message(item) for item in messages),
+        model_key=model_key,
+        tools=tuple(tools or ()),
+        max_tokens=max_tokens,
+        temperature=temperature,
+        timeout=request_timeout,
+        cancel_event=cancel_event,
+        metadata=metadata,
+    )
+
+
+class _RelayAttachmentError(Exception):
+    """Audio/image conversion failed before the relay request was built."""
+
+
 def _custom_openai_request(cfg: dict) -> tuple[str, str, dict]:
     """Build the shared URL, model name and auth headers for a relay route."""
     url = openai_compatible_url(cfg.get("base_url", ""))
@@ -561,23 +849,40 @@ def _custom_openai_request(cfg: dict) -> tuple[str, str, dict]:
     return url, model, headers
 
 
-def _apply_openai_usage(meta: dict | None, usage) -> None:
-    """Copy OpenAI-compatible usage counters into the shared ``meta`` dict."""
-    if meta is None or not isinstance(usage, dict) or not usage:
-        return
-    meta["prompt_tokens"] = usage.get("prompt_tokens", 0)
-    meta["completion_tokens"] = usage.get("completion_tokens", 0)
-    meta["total_tokens"] = usage.get("total_tokens", 0)
-    meta["raw"] = usage
-
-
-def _openai_payload_options(payload: dict, cfg: dict, url: str, max_tokens: int | None) -> None:
-    """Apply token-limit and reasoning options shared by both relay entries."""
-    if max_tokens is not None:
-        token_field = "max_completion_tokens" if httpx.URL(url).host == "api.openai.com" else "max_tokens"
-        payload[token_field] = max_tokens
-    if cfg.get("use_default_reasoning_effort") is False:
-        payload["reasoning_effort"] = cfg.get("reasoning_effort", "high")
+async def _build_custom_openai_request(
+    messages: list,
+    cfg: dict,
+    *,
+    max_tokens: int | None,
+    request_timeout: float,
+    cancel_event=None,
+    model_key: str = "",
+    temperature: float | None = None,
+    tools: list | None = None,
+    record: bool = True,
+) -> ChatRequest:
+    """Normalize attachments (including FFmpeg conversion) for a relay call."""
+    try:
+        # Audio conversion must not block other chats on the event loop.
+        api_messages = await asyncio.to_thread(
+            build_multimodal_messages, messages,
+            include_audio=bool(cfg.get("audio", False)),
+            include_video=bool(cfg.get("video", False)),
+        )
+    except (OSError, ValueError) as error:
+        raise _RelayAttachmentError(str(error)) from error
+    if record:
+        await record_sent_messages(api_messages)
+    return _openai_chat_request(
+        api_messages,
+        cfg,
+        max_tokens=max_tokens,
+        request_timeout=request_timeout,
+        cancel_event=cancel_event,
+        model_key=model_key,
+        tools=tools,
+        temperature=temperature,
+    )
 
 
 async def call_custom_openai_completion(
@@ -595,129 +900,91 @@ async def call_custom_openai_completion(
     extraction with :func:`call_custom_openai`. Returns the first choice's
     ``{"content": ..., "tool_calls": ...}``.
     """
-    url, model, headers = _custom_openai_request(cfg)
+    url, model, _headers = _custom_openai_request(cfg)
     if not url or not model:
         raise RuntimeError("[自定义中转站错误] 缺少 API 地址或模型名称")
-    payload: dict = {"model": model, "messages": messages, "stream": False}
-    if tools:
-        payload["tools"] = tools
-    if temperature is not None:
-        payload["temperature"] = temperature
-    _openai_payload_options(payload, cfg, url, max_tokens)
 
-    async with httpx.AsyncClient(timeout=request_timeout) as client:
-        resp = await client.post(url, json=payload, headers=headers)
-        body = await resp.aread()
-        if resp.status_code != 200:
-            error_text = _decode_relay_body(body)
+    request = _openai_chat_request(
+        messages,
+        cfg,
+        max_tokens=max_tokens,
+        request_timeout=request_timeout,
+        tools=tools,
+        model_key=str(cfg.get("_model_key") or ""),
+        temperature=temperature,
+    )
+    provider = _runtime_registry().chat_by_provider("custom_openai", model=model)
+    try:
+        result = await provider.complete(request)
+    except RegistryProviderError as error:
+        if error.status_code:
+            body = error.raw_body or error.detail or error.user_message
             if meta is not None:
-                meta["provider_error"] = f"HTTP {resp.status_code}: {error_text}"
-            raise RuntimeError(f"AI 调用失败 [{resp.status_code}]: {error_text[:500]}")
+                meta["provider_error"] = f"HTTP {error.status_code}: {body}"
+            raise RuntimeError(f"AI 调用失败 [{error.status_code}]: {body[:500]}")
+        if error.code in ("stream_error", "provider_error"):
+            body = error.detail or error.user_message
+            if meta is not None:
+                meta["provider_error"] = body
+            raise RuntimeError(f"AI 调用失败: {body[:500]}")
+        if error.code == "invalid_json":
+            body = error.detail or ""
+            raise RuntimeError(f"AI 调用失败: 无法解析响应 {body[:500]}")
+        raise RuntimeError(f"AI 调用失败: {error.user_message}")
 
-    try:
-        data = json.loads(body)
-    except ValueError:
-        raise RuntimeError(f"AI 调用失败: 无法解析响应 {_decode_relay_body(body)[:500]}")
-    if isinstance(data, dict) and data.get("error"):
-        error = data["error"]
-        error_text = error if isinstance(error, str) else json.dumps(error, ensure_ascii=False)
-        if meta is not None:
-            meta["provider_error"] = error_text
-        raise RuntimeError(f"AI 调用失败: {error_text[:500]}")
-    if isinstance(data, dict):
-        _apply_openai_usage(meta, data.get("usage"))
-        choice = (data.get("choices") or [{}])[0]
-        message = choice.get("message") or {}
-        return {
-            "content": message.get("content"),
-            "tool_calls": message.get("tool_calls"),
-        }
-    raise RuntimeError("AI 调用失败: 响应格式无效")
+    if meta is not None and result.usage is not None:
+        meta["prompt_tokens"] = result.usage.prompt_tokens
+        meta["completion_tokens"] = result.usage.completion_tokens
+        meta["total_tokens"] = result.usage.total_tokens
+        meta["raw"] = dict(result.usage.raw)
+    message = result.raw.get("message") if result.raw else {}
+    message = message if isinstance(message, dict) else {}
+    return {
+        "content": message.get("content"),
+        "tool_calls": message.get("tool_calls"),
+    }
 
 
-@logged_ai_call("custom_openai")
-async def call_custom_openai(messages: list, cfg: dict, meta: dict | None = None, temperature: float | None = None, max_tokens: int | None = None, request_timeout: float = 120):
-    normal_stop_seen = False
-    url, model, headers = _custom_openai_request(cfg)
-    if not url or not model:
-        yield "[自定义中转站错误] 缺少 API 地址或模型名称"
-        return
-    try:
-        # Audio conversion must not block other chats on the event loop.
-        api_messages = await asyncio.to_thread(
-            build_multimodal_messages, messages,
-            include_audio=bool(cfg.get("audio", False)),
-            include_video=bool(cfg.get("video", False)),
-        )
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
-        yield f"[自定义中转站错误] 附件处理失败：{error}"
-        return
-    await record_sent_messages(api_messages)
-    payload = {"model": model, "messages": api_messages, "stream": True}
-    _openai_payload_options(payload, cfg, url, max_tokens)
-    reasoning_status_sent = False
-    content_started = False
-    try:
-        async with httpx.AsyncClient(timeout=request_timeout) as client:
-            async with client.stream("POST", url, json=payload, headers=headers) as resp:
-                own_stream(resp)
-                if resp.status_code != 200:
-                    body = await resp.aread()
-                    if meta is not None:
-                        meta["provider_error"] = f"HTTP {resp.status_code}: {_decode_relay_body(body)}"
-                    yield _decode_relay_body(body)
-                    return
-                async for line in resp.aiter_lines():
-                    data = _openai_sse_data(line)
-                    if data is None:
-                        continue
-                    if data == "[DONE]":
-                        return
-                    try:
-                        chunk = json.loads(data)
-                        if isinstance(chunk, dict) and chunk.get("error"):
-                            if meta is not None:
-                                meta["provider_error"] = data
-                            yield data
-                            return
-                        _apply_openai_usage(meta, chunk.get("usage"))
-                        choice = chunk["choices"][0] if chunk.get("choices") else {}
-                        normal_stop_seen = normal_stop_seen or choice.get("finish_reason") == "stop"
-                        delta = choice.get("delta", {})
-                        reasoning = delta.get("reasoning_content") or delta.get("reasoning")
-                        if reasoning:
-                            if meta is not None:
-                                meta["reasoning_content"] = meta.get("reasoning_content", "") + str(reasoning)
-                            if not reasoning_status_sent and not content_started:
-                                yield f"{CLI_STATUS_PREFIX}正在思考..."
-                                reasoning_status_sent = True
-                            # Reasoning is real stream activity even before visible text.
-                            yield StreamActivity()
-                        if delta.get("content"):
-                            content_started = True
-                            yield delta["content"]
-                        # Only current, nonempty usage after a normal stop is final.
-                        # Keep the last delta and usage before closing a held-open SSE.
-                        if normal_stop_seen and isinstance(chunk.get("usage"), dict) and chunk["usage"]:
-                            return
-                    except Exception:
-                        pass
-    except httpx.TimeoutException:
-        if meta is not None:
-            meta["provider_timeout"] = request_timeout
-        raise
+async def call_custom_openai(
+    messages: list, cfg: dict, meta: dict | None = None,
+    temperature: float | None = None, max_tokens: int | None = None,
+    request_timeout: float = 120,
+):
+    """Compatibility delegate: relay streaming through the Provider Registry."""
+    if meta is None:
+        meta = {}
+    _url, model, _headers = _custom_openai_request(cfg)
+    async with provider_call("custom_openai", model=model, messages=messages, meta=meta) as tracker:
+        if not _url or not model:
+            error = "[自定义中转站错误] 缺少 API 地址或模型名称"
+            tracker.observe(error)
+            yield error
+            return
+        try:
+            request = await _build_custom_openai_request(
+                messages,
+                cfg,
+                max_tokens=max_tokens,
+                request_timeout=request_timeout,
+                model_key=str(cfg.get("_model_key") or ""),
+            )
+        except _RelayAttachmentError as error:
+            text = f"[自定义中转站错误] 附件处理失败：{error}"
+            tracker.observe(text)
+            yield text
+            return
+        events = _runtime_registry().chat_by_provider(
+            "custom_openai", model=model, model_key=str(cfg.get("_model_key") or "")
+        ).stream(request)
+        async for chunk in _stream_provider_chunks("custom_openai", events, meta):
+            tracker.observe(chunk)
+            yield chunk
 
 
 
 def _strip_replacement_chars(text: str) -> str:
-    """Drop U+FFFD replacement chars introduced by lossy console capture.
-
-    This cannot reconstruct the original emoji/byte, but it prevents the
-    visible � marker from being persisted or re-injected into later prompts.
-    """
-    if not text:
-        return text
-    return text.replace("\ufffd", "")
+    """Compatibility alias; prompt shaping lives in ``providers.chat.cli_common``."""
+    return _strip_replacement_chars_impl(text)
 
 
 def _build_cli_prompt(
@@ -726,146 +993,17 @@ def _build_cli_prompt(
     include_image_refs: bool = True,
     include_audio_refs: bool = True,
 ) -> str:
-    """将 messages 列表拼成供 CLI stdin 使用的完整 prompt。
-    图片/音频附件转为本地绝对路径，由 CLI 自行读取文件（避免 base64 超长）。
+    """Compatibility wrapper around the shared CLI prompt builder.
 
-    优化要点（避免触发 Gemini 3 的 thinking/agent 模式）：
-    1. **自动收编伪系统回执对**：项目里历史习惯把人设/能力/记忆等系统配置塞成
-       `[user(配置内容)] + [assistant("收到，我会...")]` 的伪对答对。这种结构会让
-       Gemini 误以为是 agent 框架的 step-by-step 配置确认，进而开 thinking 模式。
-       这里在开头自动识别，与显式 system 消息合并为 [System Instruction] 文本块。
-       这是 CLI prompt 内的分区，不等同于 API 原生的 system 角色。
-    2. 连续同角色消息合并到同一个 [User]/[Assistant] 块，不重复发标签头
-       —— 否则会出现连续 `[Assistant]` 这种伪 multi-turn 结构。
-    3. 默认将图片/音频附件转换为 CLI 的 @路径语法；调用方可关闭图片引用，
-       改用对应 CLI 的原生图片参数。
-       CLI 在输入层直接当多模态附件处理，不走 agent tool-use，不触发思考链。
-       路径统一转正斜杠，规避 Windows 反斜杠 \\u \\a \\t 被误读为转义。
+    Attachment resolution stays in this business module (and remains patched by
+    existing tests); the provider-layer helper only receives resolved paths.
     """
-    # ── 第 0 步：自动收编开头的"伪系统回执对" ──
-    # 模板回执话特征（assistant 内容若以这些前缀开头即视为伪回执）
-    _FAKE_ACK_PREFIXES = (
-        "收到，我会",
-        "好的，需要时我会",
-        "好的，我会",
-        "明白了，我会",
-        "收到，我会自然",
-        "收到，我会按照",
+    return _build_cli_prompt_impl(
+        messages,
+        resolve_attachment=_resolve_attachment_path,
+        include_image_refs=include_image_refs,
+        include_audio_refs=include_audio_refs,
     )
-    system_chunks: list[str] = []
-    consume_until = 0
-    i = 0
-    while i < len(messages):
-        m1 = messages[i]
-        if m1.get("role") == "system":
-            content = (m1.get("content", "") or "").strip()
-            if content:
-                system_chunks.append(content)
-            i += 1
-            consume_until = i
-            continue
-        if i + 1 >= len(messages):
-            break
-        m2 = messages[i + 1]
-        if (m1.get("role") == "user"
-                and m2.get("role") in ("assistant", "model")):
-            ack_text = (m2.get("content", "") or "").strip()
-            if any(ack_text.startswith(p) for p in _FAKE_ACK_PREFIXES):
-                cfg = (m1.get("content", "") or "").strip()
-                if cfg:
-                    system_chunks.append(cfg)
-                consume_until = i + 2
-                i += 2
-                continue
-        break  # 一旦不匹配就停（只收编开头连续的伪对答）
-
-    real_messages = messages[consume_until:]
-
-    # 第一步：拼出每条消息的"角色 + 内容"，先不加标签
-    items: list[tuple[str, str]] = []  # (role, text)
-
-    # 先把收编出来的系统块作为单条 system 消息
-    if system_chunks:
-        items.append(("system", "\n\n".join(system_chunks)))
-
-    for m in real_messages:
-        role = m["role"]
-        content = _strip_replacement_chars((m.get("content", "") or "")).strip()
-
-        # 处理附件：将图片/音频附件解析为本地绝对路径
-        # 关键：不能用 `[图片附件] 路径` 这种 tag 风格的元数据标注，Gemini 会识别为
-        # agent/工具调用上下文，触发 thinking 模式输出大段内心戏。
-        # 必须把图片提示伪装成用户对话的自然延续，让模型走正常对话路径（实测：
-        # 用户直接说"帮我读一下 xxx.jpg"完全干净，但机器拼的 `[图片附件] xxx` 必触发思考）。
-        att_image_paths: list[str] = []
-        att_audio_paths: list[str] = []
-        if role == "user":
-            attachments = m.get("attachments", [])
-            if isinstance(attachments, str):
-                try:
-                    attachments = json.loads(attachments) if attachments else []
-                except Exception:
-                    attachments = []
-            for att in attachments:
-                if isinstance(att, dict):
-                    continue  # 跳过 voice/video 等结构化附件（已有 transcript 文本）
-                fpath = _resolve_attachment_path(att)
-                if not fpath:
-                    continue
-                if fpath.exists():
-                    mime = mimetypes.guess_type(str(fpath))[0] or ""
-                    if mime.startswith("image/"):
-                        att_image_paths.append(str(fpath.resolve()))
-                    elif mime.startswith("audio/"):
-                        att_audio_paths.append(str(fpath.resolve()))
-
-        if role in ("assistant", "model"):
-            # 历史 assistant 消息防御性清洗：如果数据库里残留了之前未过滤干净的
-            # <image_description>/<thought>/Footnote{...}/CRITICAL INSTRUCTION 痕迹，
-            # 必须剥掉再喂给 CLI。否则 Gemini 会把它当作"标准回复格式"持续模仿。
-            content = _strip_gemini_cli_noise(content)
-            unified_role = "assistant"
-        elif role == "system":
-            unified_role = "system"
-        else:
-            unified_role = "user"
-
-        text = content
-        if att_image_paths and include_image_refs:
-            # Gemini CLI 原生 @路径 语法：直接在文本末尾追加 @绝对路径，
-            # CLI 会在输入层当作多模态附件处理，不经过 agent tool-use，不触发思考链。
-            # 路径统一转正斜杠，防止 Windows 反斜杠 \u \a \t 等被误读为转义。
-            safe_paths = [p.replace("\\", "/") for p in att_image_paths]
-            at_refs = " ".join(f"@{p}" for p in safe_paths)
-            text = (text + "\n" + at_refs).strip() if text else at_refs
-        if att_audio_paths and include_audio_refs:
-            safe_paths = [p.replace("\\", "/") for p in att_audio_paths]
-            at_refs = " ".join(f"@{p}" for p in safe_paths)
-            text = (text + "\n" + at_refs).strip() if text else at_refs
-
-        if not text:
-            continue
-        items.append((unified_role, text))
-
-    # 第二步：连续同角色合并
-    merged: list[tuple[str, str]] = []
-    for role, text in items:
-        if merged and merged[-1][0] == role:
-            merged[-1] = (role, merged[-1][1] + "\n\n" + text)
-        else:
-            merged.append((role, text))
-
-    # 第三步：拼最终 prompt
-    parts = []
-    for role, text in merged:
-        if role == "system":
-            parts.append(f"[System Instruction]\n{text}")
-        elif role == "assistant":
-            parts.append(f"[Assistant]\n{text}")
-        else:
-            parts.append(f"[User]\n{text}")
-    parts.append("[Assistant]")
-    return "\n\n".join(parts)
 
 
 def _collect_cli_image_paths(messages: list) -> tuple[str, ...]:
@@ -875,94 +1013,119 @@ def _collect_cli_image_paths(messages: list) -> tuple[str, ...]:
 
 def _collect_cli_media_paths(messages: list, mime_prefix: str) -> tuple[str, ...]:
     """Collect unique local user attachments, including structured voice messages."""
-    found: dict[str, str] = {}
-    for message in messages:
-        if message.get("role") != "user":
-            continue
-        attachments = message.get("attachments", [])
-        if isinstance(attachments, str):
-            try:
-                attachments = json.loads(attachments) if attachments else []
-            except Exception:
-                attachments = []
-        for attachment in attachments:
-            fpath = _resolve_attachment_path(attachment)
-            if not fpath or not fpath.exists():
-                continue
-            mime = mimetypes.guess_type(str(fpath))[0] or ""
-            if not (mime.startswith(mime_prefix) or (
-                mime_prefix == "audio/" and isinstance(attachment, dict) and attachment.get("type") == "voice"
-            )):
-                continue
-            resolved = str(fpath.resolve())
-            found[os.path.normcase(resolved)] = resolved
-    return tuple(found.values())
+    return _collect_cli_media_paths_impl(
+        messages, mime_prefix, resolve_attachment=_resolve_attachment_path
+    )
+
+
+# ── CLI Chat adapters (Codex / Antigravity ACP) ───
+def _cli_chat_request(messages, model, meta=None):
+    """Bridge legacy business messages into the provider-neutral request."""
+    chat_messages = tuple(
+        ChatMessage(
+            role="user" if message.get("role") == "user" else "assistant",
+            content=message.get("content") or "",
+        )
+        for message in messages
+    )
+    metadata = {"cli_messages": messages}
+    if isinstance(meta, dict):
+        metadata.update(meta)
+    return ChatRequest(model=model, messages=chat_messages, metadata=metadata)
+
+
+def _codex_cli_event_stream(request):
+    """Compatibility seam; the App Server bridge lives in :mod:`ai_runtime`."""
+    return ai_runtime.codex_cli_event_stream(
+        request, stream_app_server=stream_codex_app_server
+    )
+
+
+def _sentinel_prompt(messages) -> str:
+    """The sentinel prompt is passed through verbatim (no [User] wrapper)."""
+    items = list(messages)
+    return str(items[0].get("content") or "") if items else ""
+
+
+def _codex_sentinel_adapter_options():
+    """Options for the tool-free, background-friendly Luna sentinel adapter."""
+    return {
+        "script_provider": lambda: _CODEX_SCRIPT,
+        "command_builder": lambda node, script, workspace, model, image_paths: (
+            _build_codex_sentinel_command(node, script)
+        ),
+        "environment_builder": lambda: _build_codex_chat_environment(),
+        "prompt_builder": _sentinel_prompt,
+        "developer_splitter": lambda messages: ("", list(messages)),
+        "record_prompt": lambda prompt, images=(), **_kwargs: record_cli_prompt(
+            prompt, developer=_CODEX_SENTINEL_INSTRUCTIONS, images=images,
+        ),
+        "reasoning_summary_provider": lambda: "none",
+        "semaphore_factory": _codex_semaphore,
+        "temp_workspace": True,
+    }
+
+
+def _codex_adapter_options():
+    return {
+        "script_provider": lambda: _CODEX_SCRIPT,
+        "instructions_file_provider": lambda: _CODEX_COMPANION_INSTRUCTIONS_FILE,
+        "workspace_provider": lambda: _CODEX_WORKSPACE,
+        "node_provider": lambda: shutil.which("node") or "node",
+        "command_builder": lambda node, script, workspace, model, image_paths: _build_codex_chat_command(
+            node, script, workspace, model, image_paths=image_paths,
+        ),
+        "environment_builder": lambda: _build_codex_chat_environment(),
+        "prompt_builder": lambda messages: _build_cli_prompt(
+            messages, include_image_refs=False,
+        ),
+        "developer_splitter": lambda messages: _split_codex_chat_messages(messages),
+        "image_paths_collector": lambda messages: _collect_cli_image_paths(messages),
+        "record_prompt": lambda *args, **kwargs: record_cli_prompt(*args, **kwargs),
+        "reasoning_summary_provider": lambda: _codex_reasoning_summary(),
+        "semaphore_factory": _codex_semaphore,
+    }
+
+
+def _acp_preflight():
+    if not antigravity_cli.find_binary():
+        raise antigravity_cli.AntigravityError("未找到 agy CLI")
+    antigravity_cli.require_chat_permissions()
+
+
+def _acp_adapter_options():
+    return {
+        "preflight": _acp_preflight,
+        "persona_splitter": lambda messages: antigravity_cli.extract_persona_identity_core(messages),
+        "image_paths_collector": lambda messages: _collect_cli_image_paths(messages),
+        "audio_paths_collector": lambda messages: _collect_cli_media_paths(messages, "audio/"),
+        "prompt_builder": lambda messages, **kwargs: _build_cli_prompt(messages, **kwargs),
+        "audio_supported": antigravity_model_supports_audio,
+        "timeout_provider": lambda meta: antigravity_cli._timeout_seconds(_antigravity_print_timeout(meta)),
+    }
 
 
 # ── Antigravity ACP ───────────────────────────────
 
-@logged_ai_call("antigravity_acp")
 async def call_antigravity_acp(messages, model, meta=None):
-    system_identity, stripped_messages = antigravity_cli.extract_persona_identity_core(messages)
-    image_paths = _collect_cli_image_paths(stripped_messages)
-    audio_paths = _collect_cli_media_paths(stripped_messages, "audio/") if antigravity_model_supports_audio(model) else ()
-    prompt_messages = []
-    for message in stripped_messages:
-        paths = _collect_cli_image_paths([message]) if image_paths else ()
-        if paths:
-            labels = "、".join(f"图片{image_paths.index(path) + 1}" for path in paths)
-            message = {**message, "content": f"{message.get('content') or ''}\n（图片附件：{labels}）"}
-        paths = _collect_cli_media_paths([message], "audio/") if audio_paths else ()
-        if paths:
-            labels = "、".join(f"音频{audio_paths.index(path) + 1}" for path in paths)
-            message = {**message, "content": f"{message.get('content') or ''}\n（语音附件：{labels}）"}
-        prompt_messages.append(message)
-    prompt = _build_cli_prompt(prompt_messages, include_image_refs=False, include_audio_refs=False)
-    yield f"{CLI_STATUS_PREFIX}正在回复🚀…"
-    try:
-        timeout = antigravity_cli._timeout_seconds(_antigravity_print_timeout(meta))
-        stream_kwargs = {"timeout": timeout}
-        if system_identity:
-            stream_kwargs["system_identity"] = system_identity
-        async with aclosing(antigravity_acp.stream(
-            prompt, model, image_paths, audio_paths, **stream_kwargs,
-        )) as events:
-            async for kind, data in events:
-                if kind == 'text':
-                    yield data
-                    continue
-                if kind == 'thought' and meta is not None:
-                    meta['reasoning_content'] = meta.get('reasoning_content', '') + data
-                elif kind == 'usage' and data:
-                    _apply_codex_usage_meta(meta, {
-                        **data, 'input_tokens': data.get('inputTokens'), 'output_tokens': data.get('outputTokens'),
-                        'total_tokens': data.get('totalTokens'), 'cached_input_tokens': data.get('cachedReadTokens'),
-                        'reasoning_output_tokens': data.get('thoughtTokens'),
-                    })
-                yield StreamActivity()
-    except (antigravity_cli.AntigravityError, OSError) as error:
-        yield f"[AntigravityCLI错误] ACP：{error}"
+    """Compatibility delegate: ACP streaming through the Provider Registry."""
+    if meta is None:
+        meta = {}
+    async with provider_call("antigravity_acp", model=model, messages=messages, meta=meta) as tracker:
+        request = _cli_chat_request(messages, model, meta)
+        events = _runtime_registry().chat_by_provider(
+            "antigravity_acp", model=model
+        ).stream(request)
+        async for chunk in _stream_provider_chunks("antigravity_acp", events, meta):
+            tracker.observe(chunk)
+            yield chunk
 
 
 # ── Codex CLI ─────────────────────────────────────
 def _find_codex_script() -> str | None:
-    """定位 Codex CLI 脚本路径"""
-    # Connor-Codex 项目内的本地安装
-    local = Path(__file__).parent.parent / "Connor-Codex" / "node_modules" / "@openai" / "codex" / "bin" / "codex.js"
-    if local.exists():
-        return str(local)
-    # 全局安装
-    try:
-        npm_root = subprocess.check_output(
-            ["npm", "root", "-g"], encoding="utf-8", stderr=subprocess.DEVNULL,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        ).strip()
-        script = Path(npm_root) / "@openai" / "codex" / "bin" / "codex.js"
-        if script.exists():
-            return str(script)
-    except Exception:
-        pass
-    return None
+    """Compatibility alias; discovery lives in :mod:`ai_runtime`."""
+    return _runtime_find_codex_script(Path(__file__).parent.parent)
+
 
 _CODEX_SCRIPT: str | None = _find_codex_script()
 _CODEX_WORKSPACE: str = str(Path(__file__).parent.parent)
@@ -975,127 +1138,26 @@ _CODEX_CHAT_HOME: str = str(
 _CODEX_COMPANION_INSTRUCTIONS_FILE = (
     Path(__file__).parent / "prompts" / "codex_companion_base.md"
 ).resolve()
-_CODEX_CHAT_DEVELOPER_INSTRUCTIONS = (
-    "用户已持续授权你按需主动调用上下文[系统能力]中的能力，无需提前确认。"
-    "调用时在回复中原样输出对应协议指令，由系统拦截执行，不要只口头承诺；"
-    "需要返回结果的先输出指令，等系统返回后再回应。"
-)
+_CODEX_CHAT_DEVELOPER_INSTRUCTIONS = ai_runtime.CODE_CHAT_DEVELOPER_INSTRUCTIONS
+_CODEX_SENTINEL_INSTRUCTIONS = ai_runtime.SENTINEL_INSTRUCTIONS
 
 
 def _split_codex_chat_messages(messages: list) -> tuple[str, list]:
     """Lift leading system messages into Codex developerInstructions."""
-    system_parts: list[str] = []
-    idx = 0
-    while idx < len(messages) and messages[idx].get("role") == "system":
-        text = _strip_replacement_chars((messages[idx].get("content", "") or "")).strip()
-        if text:
-            system_parts.append(text)
-        idx += 1
-    developer_parts = list(system_parts)
-    if _CODEX_CHAT_DEVELOPER_INSTRUCTIONS:
-        developer_parts.append(_CODEX_CHAT_DEVELOPER_INSTRUCTIONS)
-    return "\n\n".join(developer_parts), messages[idx:]
-
-
-def _normalized_path(value: str | Path) -> str:
-    path = Path(value).expanduser()
-    try:
-        return str(path.resolve(strict=False))
-    except OSError:
-        return str(path.absolute())
-
-
-def _build_disabled_skills_override(skill_files) -> str:
-    normalized = sorted(
-        {_normalized_path(skill_file) for skill_file in skill_files},
-        key=os.path.normcase,
+    return _split_leading_system_messages_impl(
+        messages, _CODEX_CHAT_DEVELOPER_INSTRUCTIONS
     )
-    entries = ", ".join(
-        f"{{ path = {json.dumps(path, ensure_ascii=False)}, enabled = false }}"
-        for path in normalized
-    )
-    return f"skills.config=[{entries}]"
-
-
-def _codex_skill_search_roots() -> tuple[Path, ...]:
-    codex_home = Path(_CODEX_HOME)
-    chat_home = Path(_CODEX_CHAT_HOME)
-    user_codex_home = Path.home() / ".codex"
-    workspace = Path(_CODEX_WORKSPACE)
-    return (
-        chat_home / "skills",
-        chat_home / "plugins" / "cache",
-        codex_home / "skills",
-        codex_home / "plugins" / "cache",
-        user_codex_home / "skills",
-        user_codex_home / "plugins" / "cache",
-        Path.home() / ".agents" / "skills",
-        workspace / ".codex" / "skills",
-        workspace / ".agents" / "skills",
-    )
-
-
-def _find_codex_skill_files(search_roots) -> tuple[str, ...]:
-    found: dict[str, str] = {}
-    for root_value in search_roots:
-        root = Path(root_value)
-        try:
-            if not root.is_dir():
-                continue
-            for skill_file in root.rglob("SKILL.md"):
-                normalized = _normalized_path(skill_file)
-                found[os.path.normcase(normalized)] = normalized
-        except OSError:
-            continue
-    return tuple(found[key] for key in sorted(found))
-
-
-@lru_cache(maxsize=1)
-def _discover_codex_skill_files() -> tuple[str, ...]:
-    return _find_codex_skill_files(_codex_skill_search_roots())
 
 
 def _build_codex_chat_environment(base_env: dict | None = None) -> dict:
-    """Create a minimal Codex home for the companion-chat subprocess."""
-    chat_home = Path(_CODEX_CHAT_HOME)
-    chat_home.mkdir(parents=True, exist_ok=True)
-    desktop_auth = Path(_CODEX_HOME) / "auth.json"
-    chat_auth = chat_home / "auth.json"
-
-    if desktop_auth.is_file():
-        if not chat_auth.exists() or desktop_auth.stat().st_mtime_ns > chat_auth.stat().st_mtime_ns:
-            shutil.copy2(desktop_auth, chat_auth)
-
-    # Do not inherit desktop task tools/identity when the home server was
-    # launched from a Codex terminal. Repair has its own environment builder.
-    excluded = {
-        "CODEX_APP_TOOLS_PIPE_PATH", "CODEX_THREAD_ID", "CODEX_SESSION_ID",
-        "CODEX_INTERNAL_ORIGINATOR_OVERRIDE", "CODEX_PERMISSION_PROFILE",
-    }
-    environment = {
-        key: value for key, value in (base_env if base_env is not None else os.environ).items()
-        if key not in excluded
-    }
-    if _CODEX_SCRIPT:
-        prepare_chat_model_catalog(
-            chat_home, shutil.which("node") or "node", _CODEX_SCRIPT,
-            source_cache=Path(_CODEX_HOME) / "models_cache.json",
-        )
-    # Keep the growing skill list off argv: Windows limits command lines to 32K.
-    config_path = chat_home / "config.toml"
-    config_text = _build_disabled_skills_override(_discover_codex_skill_files()) + "\n"
-    if not config_path.is_file() or config_path.read_text(encoding="utf-8") != config_text:
-        temporary = chat_home / f"config-{uuid.uuid4().hex}.tmp"
-        temporary.write_text(config_text, encoding="utf-8")
-        temporary.replace(config_path)
-    chat_profile_root = str(chat_home.parent)
-    return {
-        **environment,
-        "NO_COLOR": "1",
-        "CODEX_HOME": str(chat_home),
-        "HOME": chat_profile_root,
-        "USERPROFILE": chat_profile_root,
-    }
+    """Compatibility wrapper; environment construction lives in :mod:`ai_runtime`."""
+    return ai_runtime.build_codex_chat_environment(
+        codex_script=_CODEX_SCRIPT,
+        codex_home=_CODEX_HOME,
+        chat_home=_CODEX_CHAT_HOME,
+        workspace=_CODEX_WORKSPACE,
+        base_env=base_env,
+    )
 
 
 def _build_codex_chat_command(
@@ -1105,58 +1167,16 @@ def _build_codex_chat_command(
     model: str,
     image_paths=None,
 ) -> list[str]:
-    overrides = [
-        'model_verbosity="high"',
-        'model_reasoning_effort="high"',
-        f"model_instructions_file={json.dumps(str(_CODEX_COMPANION_INSTRUCTIONS_FILE), ensure_ascii=False)}",
-        f"model_catalog_json={json.dumps(str(Path(_CODEX_CHAT_HOME) / 'companion-models.json'), ensure_ascii=False)}",
-        "features.shell_tool=false",
-        "features.multi_agent=false",
-        "features.multi_agent_v2=false",
-        "features.code_mode=false",
-        "features.code_mode_only=false",
-        "features.goals=false",
-        "features.sleep_tool=false",
-        "features.plugins=false",
-        "features.apps=false",
-        "features.image_generation=false",
-        "features.skill_search=false",
-        "features.skill_mcp_dependency_install=false",
-        "features.view_image=true",
-        'web_search="disabled"',
-        "tools.experimental_request_user_input.enabled=false",
-        "tools.update_plan.enabled=false",
-        "features.remote_plugin=false",
-        "include_apps_instructions=false",
-        "include_permissions_instructions=false",
-        "include_collaboration_mode_instructions=false",
-        "include_environment_context=false",
-    ]
-    return build_codex_app_server_command(node, script, overrides)
+    return _runtime_build_codex_chat_command(
+        node, script, workspace, model, image_paths=image_paths,
+        chat_home=_CODEX_CHAT_HOME,
+        companion_instructions_file=_CODEX_COMPANION_INSTRUCTIONS_FILE,
+    )
 
 
-_CODEX_SENTINEL_INSTRUCTIONS = "You are the AionsHome sentinel classifier. Follow the user prompt exactly and return only the requested result. Do not use tools."
-
-
-def _build_codex_sentinel_command(
-    node: str,
-    script: str,
-) -> list[str]:
+def _build_codex_sentinel_command(node: str, script: str) -> list[str]:
     """Build a small, tool-free Codex profile for latency-sensitive patrols."""
-    overrides = [
-        'model_reasoning_effort="none"',
-        'model_verbosity="low"',
-        f"developer_instructions={json.dumps(_CODEX_SENTINEL_INSTRUCTIONS)}",
-        "features.shell_tool=false",
-        "features.multi_agent=false",
-        'features.multi_agent_v2={ root_agent_usage_hint_text = "", multi_agent_mode_hint_text = "" }',
-        "features.remote_plugin=false",
-        "include_apps_instructions=false",
-        "include_permissions_instructions=false",
-        "include_collaboration_mode_instructions=false",
-        "include_environment_context=false",
-    ]
-    return build_codex_app_server_command(node, script, overrides)
+    return _runtime_build_codex_sentinel_command(node, script)
 
 
 _CODEX_REASONING_SUMMARIES = {"auto", "concise", "detailed", "none"}
@@ -1252,72 +1272,21 @@ def _apply_codex_usage_meta(meta: dict | None, usage: dict | None) -> None:
     meta["raw"] = raw
 
 
-@logged_ai_call("codex_cli")
 async def call_codex_cli(messages: list, model: str, meta: dict | None = None,
                          temperature: float | None = None, max_tokens: int | None = None):
-    """通过请求级 Codex App Server 会话增量返回正文与可读推理摘要。"""
-    image_paths = _collect_cli_image_paths(messages)
-    developer_instructions, remaining_messages = _split_codex_chat_messages(messages)
-    prompt = _build_cli_prompt(remaining_messages, include_image_refs=False)
-
-    node = shutil.which("node") or "node"
-    if not _CODEX_SCRIPT:
-        yield "[CodexCLI错误] 未找到 Codex CLI，请检查 Connor-Codex/node_modules/@openai/codex 是否已安装"
-        return
-
-    if not _CODEX_COMPANION_INSTRUCTIONS_FILE.is_file():
-        yield "[CodexCLI错误] 陪伴模式基础指令文件缺失，已停止启动 Codex CLI"
-        return
-
-    cmd = _build_codex_chat_command(
-        node,
-        _CODEX_SCRIPT,
-        _CODEX_WORKSPACE,
-        model,
-        image_paths=image_paths,
-    )
-
-    try:
-        env = _build_codex_chat_environment()
-        async with _codex_semaphore():
-            await record_cli_prompt(
-                prompt,
-                instructions_file=_CODEX_COMPANION_INSTRUCTIONS_FILE,
-                developer=developer_instructions,
-                images=image_paths,
-            )
-            async for event in own_stream(stream_codex_app_server(
-                cmd,
-                env=env,
-                cwd=_CODEX_WORKSPACE,
-                model=model,
-                prompt=prompt,
-                image_paths=list(image_paths),
-                reasoning_summary=_codex_reasoning_summary(),
-                developer_instructions=developer_instructions,
-            )):
-                if event.kind == "text_delta" and event.text:
-                    yield event.text
-                elif event.kind == "reasoning_delta" and event.text:
-                    if meta is not None:
-                        current = str(meta.get("reasoning_content") or "")
-                        meta["reasoning_content"] = current + event.text
-                    yield StreamActivity()
-                elif event.kind == "usage":
-                    _apply_codex_usage_meta(
-                        meta,
-                        _normalize_codex_app_server_usage(event.usage),
-                    )
-                    yield StreamActivity()
-                elif event.kind == "activity":
-                    yield StreamActivity()
-    except FileNotFoundError as error:
-        yield f"[CodexCLI错误] 无法启动 Codex CLI 进程：{error}"
-    except Exception as e:
-        yield f"[CodexCLI错误] {e}"
+    """Compatibility delegate: Codex CLI streaming through the Provider Registry."""
+    if meta is None:
+        meta = {}
+    async with provider_call("codex_cli", model=model, messages=messages, meta=meta) as tracker:
+        request = _cli_chat_request(messages, model, meta)
+        events = _runtime_registry().chat_by_provider(
+            "codex_cli", model=model
+        ).stream(request)
+        async for chunk in _stream_provider_chunks("codex_cli", events, meta):
+            tracker.observe(chunk)
+            yield chunk
 
 
-@logged_ai_call("codex_sentinel")
 async def call_codex_sentinel(
     prompt: str,
     *,
@@ -1327,47 +1296,21 @@ async def call_codex_sentinel(
     timeout: int = 60,
     use_chat_slot: bool = True,
 ) -> str:
-    """Run one isolated Luna sentinel turn through the local Codex login."""
-    if not _CODEX_SCRIPT:
-        raise RuntimeError("未找到 Codex CLI，无法使用 GPT-6 Luna 哨兵线路")
+    """Compatibility delegate: run one Luna sentinel turn via the Registry."""
+    from memory import _sentinel_call
 
-    node = shutil.which("node") or "node"
-    command = _build_codex_sentinel_command(node, _CODEX_SCRIPT)
-    env = _build_codex_chat_environment()
-
-    async def _run(workspace: str, image_paths: list[str]) -> str:
-        chunks: list[str] = []
-        # The post-sentinel has its own serial worker and must not reserve a
-        # foreground chat slot. Existing callers retain their original limit.
-        async with (_codex_semaphore() if use_chat_slot else nullcontext()):
-            await record_cli_prompt(prompt, developer=_CODEX_SENTINEL_INSTRUCTIONS, images=image_paths)
-            async for event in stream_codex_app_server(
-                command,
-                env=env,
-                cwd=workspace,
-                model=model,
-                prompt=prompt,
-                image_paths=image_paths,
-                reasoning_summary="none",
-            ):
-                if event.kind == "text_delta" and event.text:
-                    chunks.append(event.text)
-        return "".join(chunks).strip()
-
-    with tempfile.TemporaryDirectory(prefix="aionshome-sentinel-") as temp_dir:
-        image_paths: list[str] = []
-        if image_b64:
-            suffix = mimetypes.guess_extension(mime_type) or ".jpg"
-            image_path = Path(temp_dir) / f"sentinel_input{suffix}"
-            image_path.write_bytes(base64.b64decode(image_b64))
-            image_paths.append(str(image_path))
-        try:
-            return await asyncio.wait_for(
-                _run(temp_dir, image_paths),
-                timeout=max(1, int(timeout)),
-            )
-        except TimeoutError as error:
-            raise RuntimeError(f"GPT-6 Luna 哨兵调用超过 {timeout} 秒") from error
+    scfg = {"provider": "codex", "model": model, "use_chat_slot": use_chat_slot}
+    if image_b64:
+        return await _sentinel_call(
+            scfg,
+            prompt,
+            img_b64=image_b64,
+            mime_type=mime_type,
+            timeout=max(1, int(timeout)),
+        )
+    return await _sentinel_call(
+        scfg, prompt, timeout=max(1, int(timeout))
+    )
 
 
 # ── 非流式调用（收集流式输出） ────────────────────
@@ -1413,7 +1356,7 @@ def _save_model_raw_response(
             "duration_seconds": round(max(0.0, finished_at - started_at), 3),
             "trace_label": trace_label or "simple_ai_call",
             "model_key": model_key,
-            "provider": (MODELS.get(model_key) or {}).get("provider", "unknown"),
+            "provider": (model_config(model_key) or {}).get("provider", "unknown"),
             "request_messages": messages,
             "raw_response": raw_response,
             "filtered_response": filtered_response,
@@ -1477,8 +1420,6 @@ async def simple_ai_call(
 
 
 # ── 哨兵代看：为不支持视觉的模型描述图片 ─────────────
-_IMAGE_MIME_PREFIXES = ("image/",)
-
 def _messages_have_images(messages: list) -> bool:
     """检查消息列表中是否存在图片附件"""
     for m in messages:
@@ -1599,9 +1540,77 @@ def with_current_device_context(
     return prepared
 
 
-async def stream_ai(messages: list, model_key: str, meta: dict | None = None, temperature: float | None = None, max_tokens: int | None = None, cancel_event=None, *, include_device_context: bool = True, request_timeout: float = 120, include_thoughts: bool = False):
+async def _build_gemini_request(messages, cfg, model_key, options):
+    request = _gemini_chat_request(
+        messages, cfg["model"],
+        max_tokens=options["max_tokens"],
+        include_audio=bool(cfg.get("audio", False)),
+        include_thoughts=options["include_thoughts"],
+        thinking_level=cfg.get("thinking_level"),
+        cancel_event=options["cancel_event"],
+    )
+    await record_sent_messages(_gemini_log_messages(request))
+    return request
+
+
+async def _build_relay_request(messages, cfg, model_key, options):
+    return await _build_custom_openai_request(
+        messages, cfg,
+        max_tokens=options["max_tokens"],
+        request_timeout=options["request_timeout"],
+        cancel_event=options["cancel_event"],
+        model_key=model_key,
+    )
+
+
+async def _build_cli_request(messages, cfg, model_key, options):
+    return _cli_chat_request(messages, cfg.get("model") or "", options["meta"])
+
+
+# Provider id -> neutral request builder name. Choosing the request shape is
+# business glue; transport dispatch itself lives entirely in the Registry.
+# Names (not function objects) keep the module-level seam patchable in tests.
+_CHAT_REQUEST_BUILDERS = {
+    "gemini": "_build_gemini_request",
+    "vertex": "_build_gemini_request",
+    "custom_openai": "_build_relay_request",
+    "antigravity_acp": "_build_cli_request",
+    "codex_cli": "_build_cli_request",
+}
+
+
+def _request_builder(provider_id: str):
+    name = _CHAT_REQUEST_BUILDERS.get(provider_id)
+    return globals().get(name) if name else None
+
+
+def _attempt_config(name: str) -> dict:
+    cfg = model_config(name)
+    if cfg is not None:
+        return cfg
+    return {"provider": name, "model": ""}
+
+
+def _chunk_is_visible(chunk) -> bool:
+    return (
+        isinstance(chunk, str)
+        and bool(chunk)
+        and not chunk.startswith(CLI_STATUS_PREFIX)
+    )
+
+
+async def _stream_ai_chunks(messages: list, model_key: str, meta: dict | None = None, temperature: float | None = None, max_tokens: int | None = None, cancel_event=None, *, include_device_context: bool = True, request_timeout: float = 120, include_thoughts: bool = False):
+    """Stream a chat attempt through the Provider Registry.
+
+    Business normalization, the vision sentinel fallback, the legacy
+    think-tag/``StreamActivity``/CLI-status surface, and explicit
+    ``models.fallbacks.chat`` behavior all stay here; every external call is
+    made by an adapter inside ``providers``.
+    """
     # Older callers may still supply temperature; all routes use model defaults.
     temperature = None
+    if meta is None:
+        meta = {}
     if include_device_context:
         messages = with_current_device_context(messages)
     model_key = resolve_model_key(model_key)
@@ -1613,7 +1622,7 @@ async def stream_ai(messages: list, model_key: str, meta: dict | None = None, te
         elif nm["role"] == "cam_log":
             nm["role"] = "assistant"
         normalized.append(nm)
-    cfg = MODELS.get(model_key)
+    cfg = model_config(model_key)
     if not cfg:
         yield f"[错误] 未知模型: {model_key}"
         return
@@ -1631,30 +1640,75 @@ async def stream_ai(messages: list, model_key: str, meta: dict | None = None, te
         yield f"{CLI_STATUS_PREFIX}哨兵模型正在识别图片内容..."
         normalized = await _sentinel_describe_images(normalized)
         yield f"{CLI_STATUS_PREFIX}图片处理完成，正在等待模型回复..."
-    async def _raw_chunks():
-        if cfg["provider"] in ("gemini", "vertex"):
-            gemini_call = call_vertex if cfg["provider"] == "vertex" else call_gemini
-            async for chunk in gemini_call(
-                normalized, cfg["model"], meta, temperature, max_tokens,
-                include_audio=bool(cfg.get("audio", False)),
-                include_thoughts=include_thoughts,
-                thinking_level=cfg.get("thinking_level"),
-            ):
-                yield chunk
-        elif cfg["provider"] == "custom_openai":
-            async for chunk in call_custom_openai(normalized, cfg, meta, temperature, max_tokens, request_timeout=request_timeout):
-                yield chunk
-        elif cfg["provider"] == "antigravity_acp":
-            async for chunk in call_antigravity_acp(normalized, cfg["model"], meta):
-                yield chunk
-        elif cfg["provider"] == "codex_cli":
-            async for chunk in call_codex_cli(normalized, cfg["model"], meta, temperature, max_tokens):
-                yield chunk
-        else:
-            yield f"[閿欒] 鏈煡 provider: {cfg.get('provider')}"
 
+    options = {
+        "max_tokens": max_tokens,
+        "request_timeout": request_timeout,
+        "cancel_event": cancel_event,
+        "include_thoughts": include_thoughts,
+        "meta": meta,
+    }
+    registry = _runtime_registry()
+    chain = registry.fallback_chain("chat", primary=model_key)
+
+    def _attempt(name: str):
+        attempt_cfg = _attempt_config(name)
+        provider_id = str(attempt_cfg.get("provider") or name)
+        return provider_id, attempt_cfg, _request_builder(provider_id)
+
+    def _factory(name: str):
+        provider_id, attempt_cfg, builder = _attempt(name)
+
+        async def _stream():
+            if builder is None:
+                # Keep the legacy visible text; a missing builder is terminal.
+                yield f"[错误] 未知 provider: {provider_id}"
+                return
+            async with provider_call(
+                provider_id,
+                model=attempt_cfg.get("model") or name,
+                messages=normalized,
+                meta=meta,
+            ) as tracker:
+                request = await builder(normalized, attempt_cfg, name, options)
+                if registry.catalog.get(name) is not None:
+                    bound = registry.chat(name)
+                else:
+                    bound = registry.chat_by_provider(
+                        provider_id,
+                        model=attempt_cfg.get("model") or "",
+                        model_key=name,
+                    )
+                async for chunk in _stream_provider_chunks(
+                    provider_id, bound.stream(request), meta, legacy_errors=False
+                ):
+                    tracker.observe(chunk)
+                    yield chunk
+
+        return _stream()
+
+    def _label(name: str) -> str:
+        provider_id, _cfg, _builder = _attempt(name)
+        return provider_id
+
+    try:
+        async for chunk in stream_fallback(
+            chain, _factory, is_visible=_chunk_is_visible, label=_label
+        ):
+            yield chunk
+    except ProviderCancelledError:
+        return
+    except RegistryProviderError as error:
+        provider_id = str(getattr(error, "provider", "") or "")
+        formatted = _format_provider_error(provider_id, error, meta)
+        if formatted is not None:
+            yield formatted
+
+
+async def _filter_think_tags(chunks, meta, cancel_event):
+    """Apply the streaming think-tag splitter used by the legacy surface."""
     think_filter = ThinkTagReasoningFilter(meta)
-    async for chunk in _raw_chunks():
+    async for chunk in chunks:
         if cancel_event and cancel_event.is_set():
             return
         if isinstance(chunk, StreamActivity):
@@ -1673,3 +1727,34 @@ async def stream_ai(messages: list, model_key: str, meta: dict | None = None, te
     tail = think_filter.flush()
     if tail and not (cancel_event and cancel_event.is_set()):
         yield tail
+
+
+async def stream_ai(
+    messages: list,
+    model_key: str,
+    meta: dict | None = None,
+    temperature: float | None = None,
+    max_tokens: int | None = None,
+    cancel_event=None,
+    *,
+    include_device_context: bool = True,
+    request_timeout: float = 120,
+    include_thoughts: bool = False,
+):
+    """Legacy entry point: normalized chat plus think-tag/activity filtering."""
+    async for chunk in _filter_think_tags(
+        _stream_ai_chunks(
+            messages,
+            model_key,
+            meta,
+            temperature,
+            max_tokens,
+            cancel_event,
+            include_device_context=include_device_context,
+            request_timeout=request_timeout,
+            include_thoughts=include_thoughts,
+        ),
+        meta,
+        cancel_event,
+    ):
+        yield chunk

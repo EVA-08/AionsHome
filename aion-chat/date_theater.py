@@ -3,7 +3,7 @@ import re
 import time
 from pathlib import Path
 
-from config import DATA_DIR, DEFAULT_MODEL, PUBLIC_DIR, load_worldbook
+from config import DATA_DIR, default_model_key, PUBLIC_DIR, load_worldbook
 
 
 DATE_ASSET_DIR_NAME = "去约会小剧场素材"
@@ -81,13 +81,13 @@ def resolve_date_model(*, requested: str = "", cfg: dict | None = None, chatroom
     candidates.extend([
         chatroom_cfg.get("aion_model"),
         cfg.get("model"),
-        DEFAULT_MODEL,
+        default_model_key(),
     ])
     for item in candidates:
         model = str(item or "").strip()
         if model and (not valid or model in valid):
             return model
-    return keys[0] if keys else DEFAULT_MODEL
+    return keys[0] if keys else default_model_key()
 
 
 def _default_config() -> dict:
@@ -753,7 +753,7 @@ async def insert_sync_message(db, target: dict, content: str, *, attachment: dic
         conv_id = now_id("conv")
         await db.execute(
             "INSERT INTO conversations (id, title, model, created_at, updated_at) VALUES (?,?,?,?,?)",
-            (conv_id, "约会记录", DEFAULT_MODEL, now, now),
+            (conv_id, "约会记录", default_model_key(), now, now),
         )
     await db.execute(
         "INSERT INTO messages (id, conv_id, role, content, created_at, attachments) VALUES (?,?,?,?,?,?)",

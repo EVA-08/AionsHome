@@ -15,20 +15,12 @@ from routes import settings
 
 class DeprecatedCliModelTests(unittest.IsolatedAsyncioTestCase):
     async def test_model_list_hides_retired_cli_routes_and_allows_new_antigravity(self):
-        with patch.dict(
-            config.MODELS,
-            {
-                "AGY-3.1pro": {
-                    "provider": "antigravity_cli",
-                    "model": "gemini-3.1-pro-preview",
-                    "vision": True,
-                },
-                "AGY ACP · Test": {"provider": "antigravity_acp", "model": "gemini-test-high"},
-            },
-            clear=False,
-        ):
-            with patch("antigravity_cli.catalog_due", return_value=False):
-                rows = await settings.list_models()
+        merged = dict(config.visible_models())
+        merged["AGY ACP · Test"] = {"provider": "antigravity_acp", "model": "gemini-test-high"}
+        with patch.object(
+            settings, "visible_models", return_value=iter(merged.items())
+        ), patch("antigravity_cli.catalog_due", return_value=False):
+            rows = await settings.list_models()
 
         providers = {row["provider"] for row in rows}
         keys = {row["key"] for row in rows}
@@ -38,17 +30,10 @@ class DeprecatedCliModelTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("AGY-3.1pro", keys)
 
     async def test_date_theater_model_rows_hide_deprecated_cli_routes(self):
-        with patch.dict(
-            date_theater_routes.MODELS,
-            {
-                "AGY-3.1pro": {
-                    "provider": "antigravity_cli",
-                    "model": "gemini-3.1-pro-preview",
-                    "vision": True,
-                },
-                "AGY ACP · Test": {"provider": "antigravity_acp", "model": "gemini-test-high"},
-            },
-            clear=False,
+        merged = dict(config.visible_models())
+        merged["AGY ACP · Test"] = {"provider": "antigravity_acp", "model": "gemini-test-high"}
+        with patch.object(
+            date_theater_routes, "visible_models", return_value=iter(merged.items())
         ):
             rows = date_theater_routes._model_rows()
 
@@ -60,13 +45,11 @@ class DeprecatedCliModelTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("AGY-3.1pro", keys)
 
     async def test_date_theater_resolves_deprecated_locked_model_to_visible_model(self):
-        with patch.dict(
-            date_theater_routes.MODELS,
-            {
-                "Visible": {"provider": "custom_openai", "model": "safe", "vision": False},
-                "CLI-3.1pro": {"provider": "gemini_cli", "model": "old", "vision": True},
-            },
-            clear=True,
+        visible = [
+            ("Visible", {"provider": "custom_openai", "model": "safe", "vision": False}),
+        ]
+        with patch.object(
+            date_theater_routes, "visible_models", return_value=iter(visible)
         ), patch("routes.date_theater.load_chatroom_config", return_value={"aion_model": ""}):
             resolved = date_theater_routes._resolve_model("", {"model_locked": True, "model": "CLI-3.1pro"})
 

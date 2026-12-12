@@ -86,7 +86,7 @@ async def _next_reply(actor, transcript):
     from chatroom import get_chatroom_names, recall_chatroom_memories, recall_main_chat_memories
     from ai_providers import stream_ai
     from context_builder import fetch_merged_timeline, render_merged_timeline
-    from routes.chatroom import _resolve_aion_chat_model, _resolve_connor_chat_model, _stream_connor_model
+    from services.connor import _resolve_aion_chat_model, _resolve_connor_chat_model, _stream_connor_model
 
     user_name, ai_name, companion_name = get_chatroom_names()
     names = {"aion": ai_name, "connor": companion_name}

@@ -151,7 +151,7 @@ class TTSProviderTests(unittest.IsolatedAsyncioTestCase):
         config.reload_settings()
 
     async def test_paid_voice_and_request_settings_are_preserved(self):
-        with patch("tts.get_key", return_value="test"), patch.object(tts.httpx, "AsyncClient") as client:
+        with patch("tts.get_key", return_value="test"), patch("providers.http.httpx.AsyncClient") as client:
             post = client.return_value.__aenter__.return_value.post
             post.return_value.status_code = 200
             post.return_value.content = b"paid-mp3"
@@ -166,7 +166,7 @@ class TTSProviderTests(unittest.IsolatedAsyncioTestCase):
         with patch("tts.get_key", side_effect=lambda provider: keys[provider]), \
              patch.object(tts, "integration_enabled", return_value=True), \
              patch.object(tts, "SETTINGS", {"minimax_tts_model": "speech-2.6-hd"}, create=True), \
-             patch.object(tts.httpx, "AsyncClient") as client:
+             patch("providers.http.httpx.AsyncClient") as client:
             post = client.return_value.__aenter__.return_value.post
             post.return_value.status_code = 200
             post.return_value.json = Mock(return_value={

@@ -20,7 +20,7 @@ from pydantic import BaseModel
 
 from ai_providers import CLI_STATUS_PREFIX, stream_ai
 from chatroom import build_aion_group_context, build_connor_group_context, get_chatroom_names, load_chatroom_config, resolve_aion_model_with_pool, stream_connor_cli
-from config import DATA_DIR, DEFAULT_MODEL, SETTINGS
+from config import DATA_DIR, default_model_key, SETTINGS
 from database import get_db
 from tts import TTSStreamer
 from ws import manager
@@ -49,7 +49,7 @@ def _player_name(player: str) -> str:
 
 
 def _default_aion_game_model() -> str:
-    return (load_chatroom_config().get("aion_model") or "").strip() or DEFAULT_MODEL
+    return (load_chatroom_config().get("aion_model") or "").strip() or default_model_key()
 
 
 class NewGameBody(BaseModel):
@@ -607,7 +607,7 @@ def _finish_bidding(state: dict):
     best = max(state["bids"], key=lambda b: b["bid"])
     if best["bid"] <= 0:
         prev_model = state.get("model") or ""
-        if prev_model == DEFAULT_MODEL:
+        if prev_model == default_model_key():
             prev_model = _default_aion_game_model()
         new_state = _make_game(prev_model or _default_aion_game_model())
         state.clear()
@@ -859,7 +859,7 @@ async def _latest_group_room_id() -> str:
 
 async def _trigger_group_replies(room_id: str):
     try:
-        from routes.chatroom import _generate_group_replies, _load_room_and_messages
+        from services.chatroom_ai_turns import _generate_group_replies, _load_room_and_messages
 
         room, msgs = await _load_room_and_messages(room_id)
         if not room or not msgs:
@@ -869,7 +869,7 @@ async def _trigger_group_replies(room_id: str):
             room_id,
             room,
             msgs,
-            DEFAULT_MODEL,
+            default_model_key(),
             queue,
             int(room.get("context_minutes", 30) or 30),
         )
@@ -935,7 +935,7 @@ async def _collect_ai_text(messages: list[dict], player: str, model: str) -> str
     text = ""
     if player == "aion":
         fixed_model = (model or "").strip()
-        if not fixed_model or fixed_model == DEFAULT_MODEL:
+        if not fixed_model or fixed_model == default_model_key():
             fixed_model = _default_aion_game_model()
         resolved_model, _ = resolve_aion_model_with_pool(fixed_model, allow_random=True)
         async for chunk in stream_ai(messages, resolved_model, temperature=SETTINGS.get("temperature"), max_tokens=700):
@@ -943,7 +943,7 @@ async def _collect_ai_text(messages: list[dict], player: str, model: str) -> str
                 continue
             text += chunk
     else:
-        from routes.chatroom import _resolve_connor_chat_model
+        from services.connor import _resolve_connor_chat_model
 
         _connor_key, _ = _resolve_connor_chat_model(load_chatroom_config().get("connor_model"), allow_random=True)
         if _connor_key == "Codex":
@@ -1161,7 +1161,7 @@ async def announce_result():
     if not room_id:
         return {"ok": False, "error": "还没有可同步的群聊", "state": _public_state(state)}
 
-    from routes.chatroom import _save_msg
+    from services.chatroom_ai_turns import _save_msg
 
     msg = await _save_msg(room_id, "system", content, f"cm_{int(time.time() * 1000)}_ddz", attachments=attachments)
     asyncio.create_task(_trigger_group_replies(room_id))

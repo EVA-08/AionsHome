@@ -8,8 +8,16 @@ from unittest.mock import AsyncMock, patch
 import aiosqlite
 import chatroom
 import database
-from routes import chat as chat_routes
-from routes import chatroom as chatroom_routes
+from repositories.chat_repository import insert_private_assistant_message
+from routes.chatroom import ai_turns as chatroom_turn_routes
+from services import connor as connor_service
+from routes.chatroom import memory as chatroom_memory_routes
+from services import connor as connor_service
+import services.chat_attachments as chat_attachments_service
+from services import chatroom_ai_turns as chatroom_turn_service
+from services import chatroom_replies as chatroom_reply_service
+from services import chatroom_memory as chatroom_memory_service
+from services import chatroom_messages as chatroom_message_service
 
 
 class RandomModelPoolCoreTests(unittest.TestCase):
@@ -92,7 +100,7 @@ class RandomModelPoolRouteTests(unittest.IsolatedAsyncioTestCase):
         chatroom._LAST_RANDOM_MODEL_BY_ACTOR.clear()
     async def test_group_send_uses_both_random_pools_over_fixed_payload(self):
         captured = {}
-        body = chatroom_routes.MsgSend(
+        body = chatroom_turn_routes.MsgSend(
             content="hello",
             model="fixed-aion",
             connor_model="fixed-connor",
@@ -118,15 +126,16 @@ class RandomModelPoolRouteTests(unittest.IsolatedAsyncioTestCase):
             "reply_order": "random",
         }
         with (
-            patch.object(chatroom_routes, "MODELS", models),
-            patch.object(chatroom_routes, "load_chatroom_config", return_value=cfg),
-            patch.object(chatroom_routes, "_save_msg", new=AsyncMock(return_value={"id": "u1", "duplicate": False})),
-            patch.object(chatroom_routes, "_load_room_and_messages", new=AsyncMock(return_value=({"id": "r1", "type": "group", "context_minutes": 30}, []))),
-            patch.object(chatroom_routes, "record_chatroom_active", new=AsyncMock()),
-            patch.object(chatroom_routes, "_generate_group_replies", new=fake_group_replies),
-            patch.object(chatroom_routes.cam, "reset_patrol_timer"),
+            patch.object(connor_service, "model_catalog_entries", return_value=models),
+            patch.object(chatroom_turn_service, "load_chatroom_config", return_value=cfg),
+            patch.object(connor_service, "load_chatroom_config", return_value=cfg),
+            patch.object(chatroom_turn_service, "_save_msg", new=AsyncMock(return_value={"id": "u1", "duplicate": False})),
+            patch.object(chatroom_turn_service, "_load_room_and_messages", new=AsyncMock(return_value=({"id": "r1", "type": "group", "context_minutes": 30}, []))),
+            patch.object(chatroom_turn_service, "record_chatroom_active", new=AsyncMock()),
+            patch.object(chatroom_turn_service, "_generate_group_replies", new=fake_group_replies),
+            patch.object(chatroom_turn_service.cam, "reset_patrol_timer"),
         ):
-            response = await chatroom_routes.send_message("r1", body)
+            response = await chatroom_turn_routes.send_message("r1", body)
             async for _chunk in response.body_iterator:
                 pass
 
@@ -137,7 +146,7 @@ class RandomModelPoolRouteTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_connor_1v1_send_uses_connor_random_pool(self):
         captured = {}
-        body = chatroom_routes.MsgSend(content="hi connor", connor_model="fixed-connor")
+        body = chatroom_turn_routes.MsgSend(content="hi connor", connor_model="fixed-connor")
 
         async def fake_private_reply(*args, connor_model_key, **kwargs):
             captured["connor_model_key"] = connor_model_key
@@ -150,14 +159,15 @@ class RandomModelPoolRouteTests(unittest.IsolatedAsyncioTestCase):
             "connor_random_models": ["Pool-C1"],
         }
         with (
-            patch.object(chatroom_routes, "MODELS", models),
-            patch.object(chatroom_routes, "load_chatroom_config", return_value=cfg),
-            patch.object(chatroom_routes, "_save_msg", new=AsyncMock(return_value={"id": "u1", "duplicate": False})),
-            patch.object(chatroom_routes, "_load_room_and_messages", new=AsyncMock(return_value=({"id": "r2", "type": "connor_1v1", "context_minutes": 30}, []))),
-            patch.object(chatroom_routes, "record_chatroom_active", new=AsyncMock()),
-            patch.object(chatroom_routes, "_generate_connor_reply", new=fake_private_reply),
+            patch.object(connor_service, "model_catalog_entries", return_value=models),
+            patch.object(chatroom_turn_service, "load_chatroom_config", return_value=cfg),
+            patch.object(connor_service, "load_chatroom_config", return_value=cfg),
+            patch.object(chatroom_turn_service, "_save_msg", new=AsyncMock(return_value={"id": "u1", "duplicate": False})),
+            patch.object(chatroom_turn_service, "_load_room_and_messages", new=AsyncMock(return_value=({"id": "r2", "type": "connor_1v1", "context_minutes": 30}, []))),
+            patch.object(chatroom_turn_service, "record_chatroom_active", new=AsyncMock()),
+            patch.object(chatroom_turn_service, "_generate_connor_reply", new=fake_private_reply),
         ):
-            response = await chatroom_routes.send_message("r2", body)
+            response = await chatroom_turn_routes.send_message("r2", body)
             async for _chunk in response.body_iterator:
                 pass
 
@@ -191,16 +201,17 @@ class RandomModelPoolRouteTests(unittest.IsolatedAsyncioTestCase):
         }
         seq = iter(["A1", "C1", "A2", "C2"])
         with (
-            patch.object(chatroom_routes, "MODELS", models),
-            patch.object(chatroom_routes, "load_chatroom_config", return_value=cfg),
-            patch.object(chatroom_routes, "_load_room_and_messages", new=AsyncMock(return_value=({"id": "r1", "type": "group", "context_minutes": 30}, [{"content": "hi"}]))),
-            patch.object(chatroom_routes, "_reply_aion", new=fake_reply_aion),
-            patch.object(chatroom_routes, "_reply_connor", new=fake_reply_connor),
+            patch.object(connor_service, "model_catalog_entries", return_value=models),
+            patch.object(chatroom_turn_service, "load_chatroom_config", return_value=cfg),
+            patch.object(connor_service, "load_chatroom_config", return_value=cfg),
+            patch.object(chatroom_turn_service, "_load_room_and_messages", new=AsyncMock(return_value=({"id": "r1", "type": "group", "context_minutes": 30}, [{"content": "hi"}]))),
+            patch.object(chatroom_turn_service, "_reply_aion", new=fake_reply_aion),
+            patch.object(chatroom_turn_service, "_reply_connor", new=fake_reply_connor),
             patch("chatroom.random.choice", side_effect=lambda _pool: next(seq)),
         ):
-            response = await chatroom_routes.trigger_ai_chat(
+            response = await chatroom_turn_routes.trigger_ai_chat(
                 "r1",
-                chatroom_routes.AiChatTrigger(rounds=2),
+                chatroom_turn_routes.AiChatTrigger(rounds=2),
             )
             async for _chunk in response.body_iterator:
                 pass
@@ -220,11 +231,11 @@ class RandomModelPoolRouteTests(unittest.IsolatedAsyncioTestCase):
             "Pool-C2": {"provider": "codex_cli", "model": "c2"},
         }
         with (
-            patch.object(chatroom_routes, "MODELS", models),
-            patch.object(chatroom_routes, "load_chatroom_config", return_value=cfg),
-            patch.object(chatroom_routes, "digest_chatroom", new=AsyncMock(return_value={"ok": True})) as digest_mock,
+            patch.object(connor_service, "model_catalog_entries", return_value=models),
+            patch.object(connor_service, "load_chatroom_config", return_value=cfg),
+            patch.object(chatroom_memory_service, "digest_chatroom", new=AsyncMock(return_value={"ok": True})) as digest_mock,
         ):
-            await chatroom_routes.trigger_digest("r1")
+            await chatroom_memory_routes.trigger_digest("r1")
 
         digest_mock.assert_awaited_once_with(model_key="Fixed-Connor")
 
@@ -237,29 +248,34 @@ class RandomModelPoolRouteTests(unittest.IsolatedAsyncioTestCase):
             "aion_random_model_enabled": True,
             "aion_random_models": ["Pool-A1"],
         }
+        from services import chat_context as chat_context_service
+
         with (
-            patch.object(chat_routes, "MODELS", models),
-            patch.object(chat_routes, "resolve_model_key", side_effect=lambda k: k),
+            patch.object(chat_context_service, "model_catalog_entries", return_value=models),
+            patch.object(chat_context_service, "resolve_model_key", side_effect=lambda k: k),
             patch("chatroom.load_chatroom_config", return_value=cfg),
         ):
             self.assertEqual(
-                chat_routes._resolve_private_chat_model("Fixed-Aion", allow_random=True),
+                chat_context_service._resolve_private_chat_model("Fixed-Aion", allow_random=True),
                 ("Pool-A1", True),
             )
             self.assertEqual(
-                chat_routes._resolve_private_chat_model("Fixed-Aion", allow_random=False),
+                chat_context_service._resolve_private_chat_model("Fixed-Aion", allow_random=False),
                 ("Fixed-Aion", False),
             )
 
     def test_config_update_normalizes_random_model_pools(self):
-        cfg = chatroom_routes._apply_config_update(
+        from routes.chatroom.settings import ConfigUpdate
+        from services import chatroom_settings
+
+        cfg = chatroom_settings.apply_config_update(
             chatroom._normalize_chatroom_config({}),
-            chatroom_routes.ConfigUpdate(
+            ConfigUpdate(
                 aion_random_model_enabled=True,
                 aion_random_models=[" M1 ", "M1", "", "M2"],
                 connor_random_model_enabled=False,
                 connor_random_models=["Codex", "Codex "],
-            ),
+            ).model_dump(),
         )
         self.assertTrue(cfg["aion_random_model_enabled"])
         self.assertEqual(cfg["aion_random_models"], ["M1", "M2"])
@@ -267,7 +283,7 @@ class RandomModelPoolRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cfg["connor_random_models"], ["Codex"])
 
     def test_debug_payload_exposes_model_key_and_random_flag(self):
-        payload = chatroom_routes._chatroom_debug_payload(
+        payload = chatroom_reply_service._chatroom_debug_payload(
             room_id="r1",
             model_key="Pool-A1",
             msg_id="m1",
@@ -298,20 +314,20 @@ class RandomModelPoolRouteTests(unittest.IsolatedAsyncioTestCase):
                 yield db
 
             with (
-                patch.object(chatroom_routes, "get_db", fake_db),
-                patch.object(chatroom_routes, "broadcast_synced", new=AsyncMock()),
-                patch.object(chatroom_routes, "connor_1v1_on_message"),
-                patch.object(chatroom_routes, "_with_link_previews", new=AsyncMock(side_effect=lambda _t, a, **_kw: a)),
-                patch.object(chatroom_routes, "with_band_vibration_attachment", new=AsyncMock(side_effect=lambda _id, a: a)),
+                patch.object(chatroom_message_service, "get_db", fake_db),
+                patch.object(chatroom_message_service, "broadcast_synced", new=AsyncMock()),
+                patch.object(chatroom_message_service, "connor_1v1_on_message"),
+                patch.object(chat_attachments_service, "with_link_previews", new=AsyncMock(side_effect=lambda _t, a, **_kw: a)),
+                patch.object(chatroom_message_service, "with_band_vibration_attachment", new=AsyncMock(side_effect=lambda _id, a: a)),
             ):
-                saved = await chatroom_routes._save_msg(
+                saved = await chatroom_message_service.save_message(
                     "r1", "aion", "你好", msg_id="m_cr_1", auto_tts=False, model_key="Pool-A1"
                 )
             self.assertEqual(saved["model_key"], "Pool-A1")
             cur = await db.execute("SELECT model_key FROM chatroom_messages WHERE id='m_cr_1'")
             self.assertEqual((await cur.fetchone())[0], "Pool-A1")
 
-            await chat_routes._insert_private_assistant_message(
+            await insert_private_assistant_message(
                 db,
                 msg_id="m_priv_1",
                 conv_id="c1",
@@ -376,11 +392,12 @@ class PlanARandomPoolAndBadgeTests(unittest.IsolatedAsyncioTestCase):
             patch.object(doudizhu, "load_chatroom_config", return_value=cfg),
             patch.object(doudizhu, "_save_state", side_effect=lambda s: saved_states.append(dict(s))),
             patch.object(doudizhu, "_load_state", return_value=None),
-            patch.object(chatroom, "MODELS", models),
+            patch.object(chatroom, "model_catalog_entries", return_value=models),
+            patch.object(chatroom, "resolve_model_key", side_effect=lambda k: k),
             patch.object(chatroom, "load_chatroom_config", return_value=cfg),
-            patch.object(chatroom_routes, "MODELS", models),
-            patch.object(chatroom_routes, "load_chatroom_config", return_value=cfg),
-            patch("config.MODELS", models),
+            patch.object(connor_service, "model_catalog_entries", return_value=models),
+            patch.object(chatroom_turn_service, "load_chatroom_config", return_value=cfg),
+            patch.object(connor_service, "load_chatroom_config", return_value=cfg),
             patch.object(doudizhu, "stream_ai", side_effect=fake_stream_ai),
             patch("config.resolve_model_key", side_effect=lambda k: k),
         ):
@@ -440,20 +457,21 @@ class PlanARandomPoolAndBadgeTests(unittest.IsolatedAsyncioTestCase):
                 yield db
 
             with (
-                patch.object(autonomy, "get_db", fake_db),
+                patch.object(autonomy.actions, "get_db", fake_db),
                 patch.object(autonomy, "_latest_conversation", new=AsyncMock(return_value=("c1", "Fixed-Aion"))),
-                patch.object(autonomy, "_with_link_previews", new=AsyncMock(side_effect=lambda _t, a: a)),
+                patch.object(autonomy.actions, "_with_link_previews", new=AsyncMock(side_effect=lambda _t, a: a)),
                 patch("routes.files.export_conversation", new=AsyncMock()),
                 patch.object(autonomy.manager, "get_aion_last_active", return_value="private"),
                 patch.object(autonomy.manager, "any_tts_enabled", return_value=False),
                 patch.object(autonomy.manager, "broadcast", new=fake_broadcast),
-                patch.object(chatroom, "MODELS", models),
+                patch.object(chatroom, "model_catalog_entries", return_value=models),
                 patch.object(chatroom, "load_chatroom_config", return_value=cfg),
                 patch.object(chatroom, "resolve_model_key", side_effect=lambda k: k),
-                patch.object(chatroom_routes, "MODELS", models),
-                patch.object(chatroom_routes, "load_chatroom_config", return_value=cfg),
+                patch.object(connor_service, "model_catalog_entries", return_value=models),
+                patch.object(chatroom_turn_service, "load_chatroom_config", return_value=cfg),
+                patch.object(connor_service, "load_chatroom_config", return_value=cfg),
                 patch.object(autonomy, "stream_ai", side_effect=fake_stream_ai),
-                patch.object(chatroom_routes, "_stream_connor_model", side_effect=fake_stream_connor),
+                patch.object(connor_service, "_stream_connor_model", side_effect=fake_stream_connor),
             ):
                 reply = await autonomy._call_actor("aion", [{"role": "user", "content": "hi"}])
                 saved = await autonomy._save_private_message("aion", reply, force_private=True, auto_tts=False)
@@ -542,12 +560,13 @@ class PlanARandomPoolAndBadgeTests(unittest.IsolatedAsyncioTestCase):
             yield '{"message":"行","end":true}'
 
         with (
-            patch.object(chatroom, "MODELS", models),
+            patch.object(chatroom, "model_catalog_entries", return_value=models),
             patch.object(chatroom, "load_chatroom_config", return_value=cfg),
             patch.object(chatroom, "resolve_model_key", side_effect=lambda k: k),
-            patch.object(chatroom_routes, "MODELS", models),
-            patch.object(chatroom_routes, "load_chatroom_config", return_value=cfg),
-            patch.object(chatroom_routes, "_stream_connor_model", side_effect=fake_stream_connor),
+            patch.object(connor_service, "model_catalog_entries", return_value=models),
+            patch.object(chatroom_turn_service, "load_chatroom_config", return_value=cfg),
+            patch.object(connor_service, "load_chatroom_config", return_value=cfg),
+            patch.object(connor_service, "_stream_connor_model", side_effect=fake_stream_connor),
             patch("autonomy._actor_context", new=AsyncMock(return_value=[])),
             patch("context_builder.fetch_merged_timeline", new=AsyncMock(return_value=[])),
             patch("chatroom.recall_main_chat_memories", new=AsyncMock(return_value=[])),

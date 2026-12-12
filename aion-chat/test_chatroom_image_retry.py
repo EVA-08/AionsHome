@@ -18,6 +18,7 @@ class ChatroomImageRetryTests(unittest.IsolatedAsyncioTestCase):
         import chatroom_image_retry as retry
         import image_gen
         from routes import chatroom
+        from services import chatroom_uploads as chatroom_upload_service
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -57,8 +58,8 @@ class ChatroomImageRetryTests(unittest.IsolatedAsyncioTestCase):
             app.include_router(chatroom.router)
             route = '/api/chatroom/rooms/room/messages/msg/retry-image'
             edited_prompt = '  新场景\n窗边喝茶  '
-            with patch.object(chatroom, 'get_db', db), \
-                    patch.object(chatroom, 'broadcast_synced', new_callable=AsyncMock), \
+            with patch.object(chatroom_upload_service, 'get_db', db), \
+                    patch.object(chatroom_upload_service, 'broadcast_synced', new_callable=AsyncMock), \
                     patch.object(image_gen, 'generate_image', generate), \
                     patch.object(capabilities, 'SETTINGS', {'image_gen_enabled': True}), \
                     patch.object(retry, "SETTINGS", {'image_gen_provider': 'flowai'}), \
@@ -88,7 +89,7 @@ class ChatroomImageRetryTests(unittest.IsolatedAsyncioTestCase):
                     for attempt in (1, 2):
                         response = await client.post(route, json={'attempt': attempt})
                         self.assertTrue(response.json()['accepted'])
-                        await asyncio.gather(*list(chatroom._image_retry_tasks))
+                        await asyncio.gather(*list(chatroom_upload_service._image_retry_tasks))
                     self.assertEqual((await client.get(route)).status_code, 409)
                     async with db() as conn:
                         row = await (await conn.execute(
@@ -118,7 +119,11 @@ class ChatroomImageRetryTests(unittest.IsolatedAsyncioTestCase):
         import capabilities
         import chatroom_image_retry as retry
         import image_gen
-        from routes import chatroom
+        from routes.chatroom import uploads as chatroom_uploads
+        from services import chatroom_messages as chatroom_message_service
+        from services import chatroom_turn_commands as chatroom_commands
+        from services import chatroom_turn_followups as chatroom_followups
+        from services import chatroom_uploads as chatroom_upload_service
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             db = lambda: aiosqlite.connect(root / 'chat.db')
@@ -149,15 +154,16 @@ class ChatroomImageRetryTests(unittest.IsolatedAsyncioTestCase):
                 if any(isinstance(a, dict) and a.get('url') == '/uploads/album/new.png'
                        for a in event['data']['attachments']):
                     delivered.set()
-            with patch('chat_image_delivery.get_db', db), patch.object(chatroom.manager, 'broadcast', new_callable=AsyncMock) as live, \
-                    patch.object(chatroom, 'get_db', db), patch.object(chatroom, 'broadcast_synced', broadcast), \
+            with patch('chat_image_delivery.get_db', db), patch.object(chatroom_followups.manager, 'broadcast', new_callable=AsyncMock) as live, \
+                    patch.object(chatroom_commands, 'get_db', db), patch.object(chatroom_upload_service, 'get_db', db), \
+                    patch.object(chatroom_upload_service, 'broadcast_synced', broadcast), \
                     patch('image_anchors.resolve_chat_references', new=AsyncMock(return_value=('exact scene',refs))) as resolve, \
-                    patch.object(chatroom, 'with_band_vibration_attachment', side_effect=lambda _,a:a), \
-                    patch.object(chatroom, 'connor_1v1_on_message'), patch.object(image_gen, 'generate_image', generate), \
+                    patch.object(chatroom_message_service, 'with_band_vibration_attachment', side_effect=lambda _,a:a), \
+                    patch.object(chatroom_followups, 'connor_1v1_on_message'), patch.object(image_gen, 'generate_image', generate), \
                     patch.object(capabilities, 'SETTINGS', {'image_gen_enabled': True}), \
                     patch.object(retry, "SETTINGS", {'image_gen_provider': 'flowai'}), \
                     patch.object(image_gen, "SETTINGS", {'image_gen_enabled': True, 'image_gen_provider': 'codex'}):
-                await chatroom._chatroom_image_gen('room','connor','raw command',True)
+                await chatroom_followups._chatroom_image_gen('room','connor','raw command',True)
                 async with db() as conn:
                     msg_id, attachments = await (await conn.execute('SELECT id,attachments FROM chatroom_messages')).fetchone()
                 self.assertEqual(json.loads(attachments)[0]['type'], 'chatroom_image_retry')
@@ -169,12 +175,12 @@ class ChatroomImageRetryTests(unittest.IsolatedAsyncioTestCase):
                 for path in paths:
                     path.unlink()
                 image_gen.SETTINGS.update(image_gen_provider='flowai', flowai_image_model='grok_imagine_image_2_0')
-                body = chatroom.ImageRetryClick(attempt=0)
-                await asyncio.gather(*(chatroom.retry_room_image('room',msg_id,body) for _ in range(2)))
+                body = chatroom_uploads.ImageRetryClick(attempt=0)
+                await asyncio.gather(*(chatroom_uploads.retry_room_image('room',msg_id,body) for _ in range(2)))
                 await asyncio.wait_for(started.wait(), 2)
-                with self.assertRaises(chatroom.HTTPException) as blocked:
-                    await chatroom.update_room_image_prompt('room', msg_id,
-                        chatroom.ImageRetryPrompt(attempt=1, prompt='cannot edit a running request'))
+                with self.assertRaises(chatroom_uploads.HTTPException) as blocked:
+                    await chatroom_uploads.update_room_image_prompt('room', msg_id,
+                        chatroom_uploads.ImageRetryPrompt(attempt=1, prompt='cannot edit a running request'))
                 self.assertEqual(blocked.exception.status_code, 409)
                 finish.set()
                 await asyncio.wait_for(delivered.wait(), 2)

@@ -31,32 +31,33 @@ class AmbientTimelineTests(unittest.TestCase):
 
 class AmbientRoutingTests(unittest.IsolatedAsyncioTestCase):
     async def test_sound_only_request_reaches_sentinel_and_reply_context_keeps_timeline(self):
-        from routes import chatroom as route
+        from routes.chatroom import ai_turns as route
+        from services import chatroom_ambient_voice as service
         now = time.time() * 1000
         body = route.AmbientVoiceEvaluate(events=[
             {"kind": "humming", "start": now - 5000, "end": now - 1000}
         ], listener_client_id="phone")
         judge = AsyncMock(return_value={"should_wake": False, "reason": "安静陪伴"})
-        with patch.object(route, "load_chatroom_config", return_value={"ambient_voice_enabled": True}), \
-             patch.object(route, "_ambient_listener_state", return_value={"active": True, "client_id": "phone"}), \
-             patch.object(route, "_load_room_and_messages", AsyncMock(return_value=({"type": "group"}, []))), \
-             patch.object(route, "_judge_ambient_voice", judge), \
-             patch.object(route, "_emit_ambient_voice_debug", AsyncMock(return_value={})), \
-             patch.object(route, "_AMBIENT_LAST_TRIGGER_BY_ROOM", {}):
+        with patch.object(service, "load_chatroom_config", return_value={"ambient_voice_enabled": True}), \
+             patch.object(service, "_ambient_listener_state", return_value={"active": True, "client_id": "phone"}), \
+             patch.object(service, "_load_room_and_messages", AsyncMock(return_value=({"type": "group"}, []))), \
+             patch.object(service, "_judge_ambient_voice", judge), \
+             patch.object(service, "_emit_ambient_voice_debug", AsyncMock(return_value={})), \
+             patch.object(service, "_AMBIENT_LAST_TRIGGER_BY_ROOM", {}):
             result = await route.ambient_voice_evaluate("ambient-test", body)
         self.assertFalse(result["triggered"])
         self.assertEqual(result["decision"]["reason"], "安静陪伴")
         self.assertEqual(judge.call_args.args[0], "")
         self.assertIn("哼歌", judge.call_args.args[1])
-        prompt = route._ambient_voice_prompt(result["decision"], forced=False)
+        prompt = service._ambient_voice_prompt(result["decision"], forced=False)
         self.assertIn("最近五分钟", prompt)
         self.assertIn("哼歌", prompt)
 
     async def test_sentinel_prompt_receives_the_timestamped_context(self):
-        from routes import chatroom as route
+        from services import chatroom_ambient_voice as service
         timeline = "21:00:02 咳嗽\n21:00:12 哼歌\n21:00:30 说：盐放多了"
         call = AsyncMock(return_value='{"should_wake":false}')
-        with patch.object(route, "get_sentinel_config", return_value={"ready": True}), \
+        with patch.object(service, "get_sentinel_config", return_value={"ready": True}), \
              patch("memory._call_sentinel_text", call):
-            await route._judge_ambient_voice("盐放多了", timeline)
+            await service._judge_ambient_voice("盐放多了", timeline)
         self.assertIn(timeline, call.call_args.args[1])

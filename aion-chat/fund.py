@@ -16,7 +16,7 @@ from chinese_calendar import is_workday
 
 import config
 from config import (
-    DB_PATH, DATA_DIR, DEFAULT_MODEL, SETTINGS,
+    DB_PATH, DATA_DIR, default_model_key, SETTINGS,
     load_worldbook,
 )
 from database import get_db
@@ -328,7 +328,7 @@ async def run_fund_analysis(manual: bool = False):
             return {"ok": False, "reason": "无对话"}
         conv_id = conv["id"]
         from chatroom import insert_private_assistant_message, resolve_aion_model_with_pool
-        model_key, _ = resolve_aion_model_with_pool(conv["model"] or DEFAULT_MODEL, allow_random=True)
+        model_key, _ = resolve_aion_model_with_pool(conv["model"] or default_model_key(), allow_random=True)
 
         cur = await db.execute(
             "SELECT role, content, attachments FROM messages WHERE conv_id=? "

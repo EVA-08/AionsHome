@@ -12,11 +12,11 @@ import aiosqlite
 from fastapi import APIRouter, Query
 from pydantic import BaseModel
 
-from config import DEFAULT_MODEL, SETTINGS, load_worldbook, resolve_model_key
+from config import default_model_key, model_config, SETTINGS, load_worldbook, resolve_model_key
 from database import get_db
 from ws import manager as ws_manager
 from ai_providers import (
-    stream_ai, CLI_STATUS_PREFIX, MODELS,
+    stream_ai, CLI_STATUS_PREFIX,
     _messages_have_images, _sentinel_describe_images,
 )
 from chatroom import (
@@ -102,7 +102,7 @@ def _normalize_attachments(raw: Any) -> list:
 
 async def _prepare_moment_messages_for_model(messages: list[dict], model_key: str) -> list[dict]:
     model_key = resolve_model_key(model_key)
-    cfg = MODELS.get(model_key) or {}
+    cfg = model_config(model_key) or {}
     provider = str(cfg.get("provider") or "")
     key = str(model_key or "").strip().lower()
     needs_sentinel = key == "codex" or (not cfg.get("vision", True)) or provider == "codex_cli"
@@ -399,7 +399,7 @@ async def _ai_reply_to_moment(who: str, moment_id: str, target_comment_id: str =
                 )
                 _row = await _cur.fetchone()
             _model, _ = resolve_aion_model_with_pool(
-                _row["model"] if _row else DEFAULT_MODEL,
+                _row["model"] if _row else default_model_key(),
                 allow_random=True,
                 require_vision=need_vision,
             )
@@ -416,7 +416,7 @@ async def _ai_reply_to_moment(who: str, moment_id: str, target_comment_id: str =
             if result and result != "__CONNOR_STILL_PROCESSING__":
                 full_text = result
             else:
-                from routes.chatroom import _resolve_connor_chat_model
+                from services.connor import _resolve_connor_chat_model
                 cfg = load_chatroom_config()
                 _connor_key, _ = _resolve_connor_chat_model(
                     cfg.get("connor_model"),

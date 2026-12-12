@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from billiards.reports import last_active_window
-from config import DEFAULT_MODEL
+from config import default_model_key
 from database import get_db
 from phone_screen import freeze_phone_screen
 from ws import manager
@@ -66,7 +66,7 @@ async def get_context():
         room_config = get_chatroom_config()
         options = {key: value for key, value in room_config.items()
                    if key in {"connor_model", "tts_enabled", "tts_aion_voice", "tts_connor_voice"}}
-        options["model"] = room_config.get("aion_model") or DEFAULT_MODEL
+        options["model"] = room_config.get("aion_model") or default_model_key()
     encoded_id = quote(target["id"], safe="")
     return {
         "target": target,

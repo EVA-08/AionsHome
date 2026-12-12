@@ -46,7 +46,7 @@ class CardChange(BaseModel):
 async def change_card(scope: Literal['private', 'chatroom'], msg_id: str, card_id: str, body: CardChange):
     from ai_providers import simple_ai_call
     from capabilities import is_capability_enabled
-    from config import DEFAULT_MODEL
+    from config import default_model_key
     from chatroom import load_chatroom_config
     from sync_events import append_sync_event, broadcast_synced
     from ws import manager
@@ -93,9 +93,9 @@ async def change_card(scope: Literal['private', 'chatroom'], msg_id: str, card_i
         if card.get('format') != 'svg':
             raise HTTPException(409, '旧网页卡片只能改标题')
     config = load_chatroom_config()
-    model = card.get('model') or (config.get('connor_model') if author == 'connor' else config.get('aion_model')) or DEFAULT_MODEL
+    model = card.get('model') or (config.get('connor_model') if author == 'connor' else config.get('aion_model')) or default_model_key()
     if author == 'connor':
-        from routes.chatroom import _resolve_connor_model
+        from services.connor import _resolve_connor_model
         model = _resolve_connor_model(model)
     prompt = [{'role':'system', 'content':EDIT_PROMPT},
               {'role':'user', 'content':json.dumps({'原作品':card['html'], '要求':body.instruction},

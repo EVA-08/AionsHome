@@ -181,7 +181,8 @@ class RpsTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('[猜拳:', prompt)
 
     async def test_bundled_invitation_only_selected_group_actor_replies(self):
-        from routes import chatroom
+        from routes.chatroom import ai_turns as chatroom_routes
+        from services import chatroom_ai_turns as chatroom
         first = await self.rps.create_round(self.rps.RoundCreate(scope='chatroom', source_id='group', actor='connor', hand='布', topic='我赢了就吃三颗山竹'))
         user_msg = await self.saved_user_message('敢不敢来嘛')
         aion, connor = AsyncMock(), AsyncMock()
@@ -190,7 +191,7 @@ class RpsTests(unittest.IsolatedAsyncioTestCase):
              patch.object(chatroom, '_reply_aion', aion), patch.object(chatroom, '_reply_connor', connor), \
              patch.object(chatroom, '_save_msg', AsyncMock(return_value=user_msg)), \
              patch.object(chatroom.cam, 'reset_patrol_timer'):
-            response = await chatroom.send_message('group', chatroom.MsgSend(content='敢不敢来嘛', rps_round_id=first['id']))
+            response = await chatroom_routes.send_message('group', chatroom_routes.MsgSend(content='敢不敢来嘛', rps_round_id=first['id']))
             async for _ in response.body_iterator:
                 pass
         aion.assert_not_awaited()
@@ -206,7 +207,7 @@ class RpsTests(unittest.IsolatedAsyncioTestCase):
              patch.object(chatroom, '_generate_group_replies', group_reply), \
              patch.object(chatroom, '_save_msg', AsyncMock(return_value=next_msg)), \
              patch.object(chatroom.cam, 'reset_patrol_timer'):
-            response = await chatroom.send_message('group', chatroom.MsgSend(content='我赢啦'))
+            response = await chatroom_routes.send_message('group', chatroom_routes.MsgSend(content='我赢啦'))
             async for _ in response.body_iterator:
                 pass
         group_reply.assert_awaited_once()
