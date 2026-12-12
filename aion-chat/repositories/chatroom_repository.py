@@ -233,6 +233,118 @@ async def delete_dedupe_key(db, dedupe_key: str) -> None:
     await db.execute("DELETE FROM message_ingress_dedupe WHERE dedupe_key=?", (dedupe_key,))
 
 
+# ── AI turn side effects ─────────────────────────────────────────────────────
+
+async def insert_system_message(
+    db,
+    *,
+    msg_id: str,
+    room_id: str,
+    content: str,
+    now: float,
+    attachments_json: str,
+) -> None:
+    await db.execute(
+        "INSERT INTO chatroom_messages (id, room_id, sender, content, created_at, attachments) "
+        "VALUES (?,?,?,?,?,?)",
+        (msg_id, room_id, "system", content, now, attachments_json),
+    )
+
+
+async def get_system_message(db, room_id: str, msg_id: str):
+    _rows(db)
+    cursor = await db.execute(
+        "SELECT content, created_at, attachments FROM chatroom_messages "
+        "WHERE id=? AND room_id=? AND sender='system'",
+        (msg_id, room_id),
+    )
+    return await cursor.fetchone()
+
+
+async def update_system_message_attachments(
+    db, msg_id: str, room_id: str, attachments_json: str
+) -> None:
+    await db.execute(
+        "UPDATE chatroom_messages SET attachments=? WHERE id=? AND room_id=?",
+        (attachments_json, msg_id, room_id),
+    )
+
+
+async def update_system_message_content(
+    db, msg_id: str, room_id: str, content: str
+) -> None:
+    await db.execute(
+        "UPDATE chatroom_messages SET content=? WHERE id=? AND room_id=? AND sender='system'",
+        (content, msg_id, room_id),
+    )
+
+
+async def get_system_message_status(db, msg_id: str, room_id: str):
+    _rows(db)
+    cursor = await db.execute(
+        "SELECT created_at, attachments FROM chatroom_messages "
+        "WHERE id=? AND room_id=? AND sender='system'",
+        (msg_id, room_id),
+    )
+    return await cursor.fetchone()
+
+
+async def insert_main_memory(
+    db,
+    *,
+    mem_id: str,
+    content: str,
+    now: float,
+    source_conv: str,
+    embedding_blob,
+    source_msg_id: str,
+) -> None:
+    await db.execute(
+        "INSERT INTO memories "
+        "(id, content, type, created_at, source_conv, embedding, keywords, importance, "
+        "source_start_ts, source_end_ts, unresolved, source_msg_id) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        (
+            mem_id, content, "重要事件", now, source_conv,
+            embedding_blob, "", 0.5,
+            None, None, 0, source_msg_id,
+        ),
+    )
+
+
+async def insert_moment(
+    db,
+    *,
+    moment_id: str,
+    author: str,
+    content: str,
+    source_conv: str,
+    source_msg_id: str,
+    expect_reply: int,
+    now: float,
+) -> None:
+    await db.execute(
+        "INSERT INTO moments (id, author, content, source_conv, source_msg_id, expect_reply, created_at) "
+        "VALUES (?,?,?,?,?,?,?)",
+        (moment_id, author, content, source_conv, source_msg_id, expect_reply, now),
+    )
+
+
+async def insert_bookkeeping(
+    db,
+    *,
+    entry_id: str,
+    record_type: str,
+    amount: float,
+    description: str,
+    now: float,
+) -> None:
+    await db.execute(
+        "INSERT INTO bookkeeping (id, record_type, amount, description, created_at) VALUES (?,?,?,?,?)",
+        (entry_id, record_type, amount, description, now),
+    )
+
+
 # ── Image retries ────────────────────────────────────────────────────────────
 
 async def begin_immediate(db) -> None:

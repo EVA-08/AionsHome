@@ -2,7 +2,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-from routes.chatroom import legacy as chatroom_routes
+from services import chatroom_turn_followups as chatroom_routes
 
 
 def _extract_segment(source, start_marker, end_marker):
@@ -35,7 +35,7 @@ class WebSearchReplyPromptTests(unittest.TestCase):
 
         prompt_markers = {
             "services/chat_context.py": ("web_prompt = (", "messages ="),
-            "routes/chatroom/legacy.py": ("web_prompt = (", "messages ="),
+            "services/chatroom_turn_followups.py": ("web_prompt = (", "messages ="),
             "autonomy/actions.py": ("[上网冲浪搜索完成]", "reply = clean_web_command_text"),
         }
 

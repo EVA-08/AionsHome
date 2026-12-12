@@ -119,9 +119,10 @@ class ChatroomImageRetryTests(unittest.IsolatedAsyncioTestCase):
         import capabilities
         import chatroom_image_retry as retry
         import image_gen
-        from routes.chatroom import legacy as chatroom
         from routes.chatroom import uploads as chatroom_uploads
         from services import chatroom_messages as chatroom_message_service
+        from services import chatroom_turn_commands as chatroom_commands
+        from services import chatroom_turn_followups as chatroom
         from services import chatroom_uploads as chatroom_upload_service
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -154,7 +155,7 @@ class ChatroomImageRetryTests(unittest.IsolatedAsyncioTestCase):
                        for a in event['data']['attachments']):
                     delivered.set()
             with patch('chat_image_delivery.get_db', db), patch.object(chatroom.manager, 'broadcast', new_callable=AsyncMock) as live, \
-                    patch.object(chatroom, 'get_db', db), patch.object(chatroom_upload_service, 'get_db', db), \
+                    patch.object(chatroom_commands, 'get_db', db), patch.object(chatroom_upload_service, 'get_db', db), \
                     patch.object(chatroom_upload_service, 'broadcast_synced', broadcast), \
                     patch('image_anchors.resolve_chat_references', new=AsyncMock(return_value=('exact scene',refs))) as resolve, \
                     patch.object(chatroom_message_service, 'with_band_vibration_attachment', side_effect=lambda _,a:a), \

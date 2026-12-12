@@ -125,6 +125,7 @@ class GenerationControlTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_chatroom_http_stop_closes_real_reply_pipeline_without_tools(self):
         from routes import chatroom
+        from services import chatroom_ai_turns, chatroom_replies
         app = FastAPI()
         app.include_router(chatroom.router)
         ready, closed = asyncio.Event(), asyncio.Event()
@@ -143,14 +144,18 @@ class GenerationControlTests(unittest.IsolatedAsyncioTestCase):
             return []
 
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url='http://test') as client:
-            with patch.object(chatroom.legacy, '_save_msg', AsyncMock(return_value={'id': 'user'})), \
-                 patch.object(chatroom.legacy, '_load_room_and_messages', AsyncMock(return_value=({'type': 'connor_1v1'}, [{'content': 'hello'}]))), \
-                 patch.object(chatroom.legacy, 'record_chatroom_active', AsyncMock()), \
-                 patch.object(chatroom.legacy, 'build_connor_1v1_context', AsyncMock(return_value=([{'role': 'user', 'content': 'hello'}], {}))), \
-                 patch.object(chatroom.legacy, '_stream_connor_model', source), \
-                 patch.object(chatroom.legacy, 'resolve_model_transport_mode', return_value='legacy'), \
-                 patch.object(chatroom.legacy, 'save_cancelled_replies', side_effect=save), \
-                 patch.object(chatroom.legacy, '_process_chatroom_commands', AsyncMock()) as commands:
+            save_msg = AsyncMock(return_value={'id': 'user'})
+            load_room = AsyncMock(return_value=({'type': 'connor_1v1'}, [{'content': 'hello'}]))
+            with patch.object(chatroom_ai_turns, '_save_msg', save_msg), \
+                 patch.object(chatroom_replies, '_save_msg', save_msg), \
+                 patch.object(chatroom_ai_turns, '_load_room_and_messages', load_room), \
+                 patch.object(chatroom_replies, '_load_room_and_messages', load_room), \
+                 patch.object(chatroom_ai_turns, 'record_chatroom_active', AsyncMock()), \
+                 patch.object(chatroom_replies, 'build_connor_1v1_context', AsyncMock(return_value=([{'role': 'user', 'content': 'hello'}], {}))), \
+                 patch.object(chatroom_replies, '_stream_connor_model', source), \
+                 patch.object(chatroom_replies, 'resolve_model_transport_mode', return_value='legacy'), \
+                 patch.object(chatroom_ai_turns, 'save_cancelled_replies', side_effect=save), \
+                 patch.object(chatroom_replies, '_process_chatroom_commands', AsyncMock()) as commands:
                 pending = asyncio.create_task(client.post('/api/chatroom/rooms/test-room/send', json={'content': 'hello'}, headers={'X-Generation-Id': 'http-stop'}))
                 await asyncio.wait_for(ready.wait(), 3)
                 response = await client.post('/api/chatroom/rooms/test-room/abort?generation_id=http-stop')

@@ -303,7 +303,7 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
         import ai_providers
         from dataclasses import replace
         import services.chat_stream as chat
-        from routes.chatroom import legacy as chatroom
+        from services import chatroom_turn_stream as chatroom
         import safe_live_stream
         from stream_safety import StreamActivity
 
