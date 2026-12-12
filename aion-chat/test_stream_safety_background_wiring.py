@@ -7,12 +7,12 @@ ROOT = Path(__file__).resolve().parent
 
 class BackgroundStreamSafetyWiringTest(unittest.TestCase):
     def test_background_tts_routes_use_shared_guard(self):
-        for name in ("schedule.py", "camera.py", "location.py", "fund.py"):
+        for name in ("schedule.py", "camera/legacy.py", "location.py", "fund.py"):
             with self.subTest(name=name):
                 source = (ROOT / name).read_text(encoding="utf-8")
                 expected = (
                     "_consume_background_realtime_stream("
-                    if name in {"schedule.py", "camera.py"}
+                    if name in {"schedule.py", "camera/legacy.py"}
                     else "_consume_background_stream("
                 )
                 self.assertIn(expected, source)
@@ -33,7 +33,7 @@ class BackgroundStreamSafetyWiringTest(unittest.TestCase):
         )
 
     def test_ordinary_camera_analysis_stays_on_legacy_background_consumer(self):
-        source = (ROOT / "camera.py").read_text(encoding="utf-8")
+        source = (ROOT / "camera" / "legacy.py").read_text(encoding="utf-8")
         marker = "async def perform_cam_check"
         self.assertIn(marker, source)
         ordinary_section = source[source.index(marker):]

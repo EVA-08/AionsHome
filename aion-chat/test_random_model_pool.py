@@ -242,17 +242,19 @@ class RandomModelPoolRouteTests(unittest.IsolatedAsyncioTestCase):
             "aion_random_model_enabled": True,
             "aion_random_models": ["Pool-A1"],
         }
+        from services import chat_context as chat_context_service
+
         with (
-            patch.object(chat_routes, "model_catalog_entries", return_value=models),
-            patch.object(chat_routes, "resolve_model_key", side_effect=lambda k: k),
+            patch.object(chat_context_service, "model_catalog_entries", return_value=models),
+            patch.object(chat_context_service, "resolve_model_key", side_effect=lambda k: k),
             patch("chatroom.load_chatroom_config", return_value=cfg),
         ):
             self.assertEqual(
-                chat_routes._resolve_private_chat_model("Fixed-Aion", allow_random=True),
+                chat_context_service._resolve_private_chat_model("Fixed-Aion", allow_random=True),
                 ("Pool-A1", True),
             )
             self.assertEqual(
-                chat_routes._resolve_private_chat_model("Fixed-Aion", allow_random=False),
+                chat_context_service._resolve_private_chat_model("Fixed-Aion", allow_random=False),
                 ("Fixed-Aion", False),
             )
 

@@ -133,7 +133,7 @@ class PhoneCameraRouteTests(unittest.IsolatedAsyncioTestCase):
             patch.object(monitor, "_stop_current_source") as stop_source,
             patch.object(monitor, "open_camera") as open_camera,
             patch.object(monitor, "open_esp32") as open_esp32,
-            patch("camera.save_cam_config"),
+            patch("camera.legacy.save_cam_config"),
         ):
             result = monitor.switch_source("phone")
 

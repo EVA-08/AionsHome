@@ -1,4 +1,4 @@
-from toy_profiles import allow_legacy as allow_legacy_toy, state as toy_selection_state
+from toy_profiles import allow_legacy as allow_legacy_toy
 """
 聊天核心路由：对话 CRUD、消息 CRUD、send_message、regenerate
 """
@@ -14,7 +14,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from typing import Optional, List, Any
 
-from config import default_model_key, model_catalog_entries, load_worldbook, SETTINGS, UPLOADS_DIR, ALBUM_IMAGES_DIR, CODEX_UPLOADS_DIR, PUBLIC_DIR, resolve_model_key, resolve_model_transport_mode
+from config import default_model_key, load_worldbook, SETTINGS, UPLOADS_DIR, ALBUM_IMAGES_DIR, CODEX_UPLOADS_DIR, PUBLIC_DIR, resolve_model_transport_mode
 from capabilities import is_capability_enabled
 from message_reactions import (
     AUTONOMOUS_NO_REPLY_CAPABILITY_KEY,
@@ -33,8 +33,9 @@ from message_reactions import (
     upsert_message_reaction,
 )
 from database import get_db
+from services import chat_context
+from services.chat_context import TRANSFER_CMD_PATTERN, _visible_ai_text
 from ws import manager
-from chatroom import pick_random_model_from_pool
 from system_logs import emit_chat_debug
 from message_validation import (
     normalize_feedback,
@@ -42,15 +43,6 @@ from message_validation import (
     require_message,
     require_non_empty_content,
 )
-
-
-def _resolve_private_chat_model(fixed_model: str | None, *, allow_random: bool = True) -> tuple[str, bool]:
-    resolved_fixed = resolve_model_key(fixed_model)
-    if allow_random:
-        picked = pick_random_model_from_pool("aion", available_models=model_catalog_entries())
-        if picked:
-            return resolve_model_key(picked), True
-    return resolved_fixed, False
 
 
 async def _insert_private_assistant_message(db, *, msg_id: str, conv_id: str, content: str, created_at: float, attachments_json: str, reasoning_content: str, model_key: str = "") -> None:
@@ -73,13 +65,10 @@ from active_window_state import record_aion_private_active
 from ai_providers import stream_ai, CLI_STATUS_PREFIX, with_current_device_context, model_chat_idle_timeout
 from chat_web_cards import chat_stream as kitchen_stream, finish_reply as finish_kitchen_reply
 from memory import recall_memories, instant_digest, fetch_source_details, build_surfacing_memories, get_embedding, _pack_embedding, format_recalled_memories_for_prompt
-from camera import cam, CAM_CHECK_CMD, perform_cam_check, build_monitor_alert_data
-from activity import get_activity_summary_for_prompt, get_user_dynamics_for_prompt
+from camera import cam, CAM_CHECK_CMD, build_monitor_alert_data
 from message_dedup import build_message_dedupe_key, reserve_message_ingress
 from routes.files import export_conversation
 from book import ReadingContextRef, load_reading_selection_context
-from routes.music import MUSIC_CMD_PATTERN
-from music_station import record_music_request
 from song_gen import SONG_CMD_PATTERN, clean_song_visible_reply
 from stream_reply import resolve_stream_failure
 from widget_control import process_widget_control_commands
@@ -92,13 +81,7 @@ from stream_safety import (
 from safe_live_stream import consume_safe_live_stream
 from realtime_stream_transport import consume_realtime_transport
 from tts import TTSStreamer
-from wechat_bridge import (
-    dispatch_wechat_message,
-    process_wechat_outbound_commands,
-    record_wechat_route,
-)
 from band_commands import process_band_vibration, with_band_vibration_attachment
-from hug_pillow_commands import process_hug_pillow_commands
 from capabilities import process_pat_commands
 from game_invites import process_game_invites
 from chat_ambience import process_ambience_commands
@@ -116,13 +99,6 @@ from intimacy_skill import (
     set_enabled as set_intimacy_enabled,
     start_session as start_intimacy_session,
 )
-from active_memory_search import (
-    continue_memory_search,
-    MemorySearchRequest,
-    extract_memory_search_requests,
-    format_memory_search_context,
-    search_actor_memories,
-)
 
 MOMENT_CMD_PATTERN = re.compile(r'\[MOMENT:(.+?)(?:\|(true|false))?\]')
 MEMORY_CMD_PATTERN = re.compile(
@@ -132,27 +108,8 @@ MEMORY_CMD_PATTERN = re.compile(
 ACTIVITY_CHECK_PATTERN = re.compile(r'\[查看动态:(\d+)\]')
 SELFIE_CMD_PATTERN = re.compile(r'\[SELFIE:\s*([^\]]+)\]')
 DRAW_CMD_PATTERN = re.compile(r'\[DRAW:\s*([^\]]+)\]')
-TRANSFER_CMD_PATTERN = re.compile(r'\[转账[：:]\s*(-?\d+(?:\.\d+)?)\s*元\]')
-
-
-def _private_memory_search_requests(text: str) -> list[MemorySearchRequest]:
-    """Return memory requests even when the model adds a natural preface."""
-    _cleaned, requests = extract_memory_search_requests(
-        text, enabled=is_capability_enabled("memory_search")
-    )
-    return requests
-
-
-def _private_memory_search_parse(
-    text: str,
-) -> tuple[str, list[MemorySearchRequest]]:
-    return extract_memory_search_requests(
-        text, enabled=is_capability_enabled("memory_search")
-    )
-
 # ── 活跃生成任务（用于 abort 取消） ──
 active_generations: dict[str, asyncio.Event] = {}  # conv_id → cancel_event
-VIDEO_CALL_CMD = '[视频电话]'
 THEATER_STAT_PATTERN = re.compile(r'\[剧场属性[：:]([^\s]+)\s*([+\-＋－]\d+)\]')
 THEATER_ITEM_PATTERN = re.compile(r'\[剧场道具[：:]([^\]]+)\]')
 
@@ -160,15 +117,10 @@ THEATER_ITEM_PATTERN = re.compile(r'\[剧场道具[：:]([^\]]+)\]')
 _SYSTEM_MSG_CONTEXT_KEYWORDS = ('查看了监控', '搜索了', '点歌', '点了一首', '推荐了', '查看了动态', '视频通话', '本条为微信消息')
 from context_builder import (
     fetch_merged_timeline, render_merged_timeline, with_family_dynamics, build_health_summary,
-    build_ability_block, WISH_CMD_PATTERN, _build_recall_query, strip_tool_commands,
+    build_ability_block, _build_recall_query,
     BAND_VIBRATE_CMD_PATTERN, collect_user_reference_images,
 )
-from music import search_songs, get_audio_url
-from schedule import (
-    ALARM_CMD, MONITOR_CMD, REMINDER_CMD, SCHEDULE_DEL_CMD, SCHEDULE_LIST_CMD,
-    process_schedule_commands,
-)
-from mcp_client import mcp_manager
+from schedule import process_schedule_commands
 from luckin import (
     LuckinOrderError,
     handle_luckin_commands,
@@ -181,13 +133,24 @@ from web_search import (
     WEB_SEARCH_CMD_PATTERN,
     WebCommandStreamFilter,
     clean_web_command_text,
-    format_web_system_message,
-    run_web_commands,
 )
-from lounge_visit_commands import (
-    LoungeVisitCommandStreamFilter,
-    handle_lounge_visit_commands,
-    is_chat_visit_friend_allowed,
+from lounge_visit_commands import LoungeVisitCommandStreamFilter
+
+from .commands import (
+    hug_pillow_sys_msg as _hug_pillow_sys_msg,
+    process_home_commands as _process_home_commands,
+    process_lounge_visit_commands,
+    process_pillow_commands,
+    process_private_wechat_commands as _process_private_wechat_commands,
+    process_wish_commands as _process_wish_commands,
+    publish_music_cards,
+    publish_pet_command,
+    publish_toy_command,
+    publish_video_call,
+    search_music_commands,
+    strip_pet_commands,
+    strip_toy_commands,
+    strip_video_call_command,
 )
 
 
@@ -321,45 +284,11 @@ async def _finalize_private_reactions(
 router = APIRouter()
 
 POI_SEARCH_PATTERN = re.compile(r'\[POI_SEARCH:([^\]]+)\]')
-TOY_CMD_PATTERN = re.compile(r'\[TOY:(\d|STOP)\]')
-PET_CMD_PATTERN = re.compile(r'\[PET:([a-z_\-]+)\]', re.IGNORECASE)
-HOME_CMD_PATTERN = re.compile(r'\[HOME:([^\]]+)\]', re.IGNORECASE)
-META_TAG_PATTERN = re.compile(r'\s*<meta>.*?</meta>', re.DOTALL)
-ORPHAN_HOME_ARGS_PATTERN = re.compile(
-    r'(?im)^\s*[^\n\[]+\|(?:mode|hvac_mode|temperature|temp|fan_mode|fan|swing_mode|swing)\s*=[^\n\]]*\]?\s*$'
-)
 _IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
 _MD_IMAGE_PATTERN = re.compile(r'!\[[^\]]*\]\(([^)]+)\)')
 _MD_LINK_PATTERN = re.compile(r'(?<!!)\[[^\]]+\]\(([^)]+)\)')
 _BARE_HTTP_IMAGE_PATTERN = re.compile(r'(?<!["\'(])https?://[^\s<>"\']+\.(?:png|jpe?g|gif|webp)(?:\?[^\s<>"\']*)?', re.I)
 _BARE_LOCAL_IMAGE_PATTERN = re.compile(r'(?<![\w/])(?:[A-Za-z]:[\\/][^\s<>"\']+\.(?:png|jpe?g|gif|webp))', re.I)
-
-TOY_PRESET_NAMES = {1:'微风轻拂',2:'春水初生',3:'暗流涌动',4:'如梦似幻',5:'情潮渐涨',6:'烈焰焚身',7:'极乐之巅',8:'魂飞魄散',9:'失控'}
-
-HOME_ASSISTANT_SERVER_NAME = "Home Assistant"
-
-
-def _visible_ai_text(text: str) -> str:
-    """Clean local tool protocol tags from text that is shown/saved as a chat reply."""
-    if not text:
-        return ""
-
-    transfers: list[str] = []
-
-    def _hold_transfer(match: re.Match) -> str:
-        transfers.append(match.group(0))
-        return f"__AION_TRANSFER_{len(transfers) - 1}__"
-
-    cleaned = TRANSFER_CMD_PATTERN.sub(_hold_transfer, text)
-    cleaned = strip_tool_commands(cleaned)
-    for pat in (ALARM_CMD, REMINDER_CMD, MONITOR_CMD, SCHEDULE_DEL_CMD, SCHEDULE_LIST_CMD):
-        cleaned = pat.sub("", cleaned)
-    cleaned = ORPHAN_HOME_ARGS_PATTERN.sub("", cleaned)
-    cleaned = META_TAG_PATTERN.sub("", cleaned).strip()
-
-    for idx, transfer in enumerate(transfers):
-        cleaned = cleaned.replace(f"__AION_TRANSFER_{idx}__", transfer)
-    return cleaned.strip()
 
 
 def _extract_mi_band_commands(text: str) -> tuple[str, list[str]]:
@@ -585,160 +514,6 @@ def _done_streaming_response() -> StreamingResponse:
     return StreamingResponse(generate(), media_type="text/event-stream")
 
 
-def _parse_home_args(parts: list[str]) -> dict[str, str]:
-    args: dict[str, str] = {}
-    for part in parts:
-        if "=" not in part:
-            continue
-        key, value = part.split("=", 1)
-        key = key.strip().lower()
-        value = value.strip()
-        if key:
-            args[key] = value
-    return args
-
-
-def _decode_mcp_text(contents: Any) -> dict[str, Any]:
-    if not isinstance(contents, list):
-        return {"ok": False, "message": f"Unexpected MCP response: {contents!r}"}
-    for item in contents:
-        if not isinstance(item, dict) or item.get("type") != "text":
-            continue
-        text = item.get("text", "")
-        try:
-            data = json.loads(text)
-            if isinstance(data, dict):
-                return data
-        except Exception:
-            return {"ok": True, "message": text}
-    return {"ok": False, "message": "MCP response did not contain text JSON."}
-
-
-async def _call_home_tool(tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-    if not mcp_manager.is_connected(HOME_ASSISTANT_SERVER_NAME):
-        await mcp_manager.connect(HOME_ASSISTANT_SERVER_NAME)
-    contents = await mcp_manager.call_tool(HOME_ASSISTANT_SERVER_NAME, tool_name, arguments)
-    return _decode_mcp_text(contents)
-
-
-def _state_brief(entity: dict[str, Any]) -> str:
-    state = entity.get("state", "unknown")
-    attrs = entity.get("attributes") or {}
-    bits = [f"状态 {state}"]
-    temp = attrs.get("temperature")
-    current_temp = attrs.get("current_temperature")
-    unit = attrs.get("unit_of_measurement") or attrs.get("temperature_unit") or ""
-    if current_temp is not None:
-        bits.append(f"当前 {current_temp}{unit}")
-    if temp is not None:
-        bits.append(f"目标 {temp}{unit}")
-    return "，".join(bits)
-
-
-def _home_summary(action: str, alias: str, data: dict[str, Any]) -> str:
-    if not data.get("ok"):
-        return f"（智能家居：{alias} 操作失败：{data.get('message', '未知错误')}）"
-
-    group_aliases = data.get("group_aliases") if isinstance(data.get("group_aliases"), list) else None
-    entity = data.get("entity") if isinstance(data.get("entity"), dict) else None
-    if action in {"state", "status", "read", "查看", "查询"} and group_aliases:
-        return f"（智能家居：已读取 {alias}，共 {len(group_aliases)} 项。）"
-    if action in {"state", "status", "read", "查看", "查询"} and entity:
-        return f"（智能家居：{alias} 当前{_state_brief(entity)}。）"
-    if action in {"on", "turn_on", "open", "打开", "开启"}:
-        return f"（智能家居：已打开 {alias}。）"
-    if action in {"off", "turn_off", "close", "关闭", "关掉"}:
-        return f"（智能家居：已关闭 {alias}。）"
-    if action in {"climate", "temperature", "temp", "set", "空调", "温度"}:
-        if entity:
-            return f"（智能家居：已调整 {alias}，现在{_state_brief(entity)}。）"
-        return f"（智能家居：已调整 {alias}。）"
-    return f"（智能家居：已处理 {alias}。）"
-
-
-async def _process_home_commands(text: str) -> str:
-    matches = HOME_CMD_PATTERN.findall(text)
-    if not matches:
-        return text
-
-    cleaned = HOME_CMD_PATTERN.sub("", text).strip()
-    summaries: list[str] = []
-
-    for raw in matches:
-        parts = [part.strip() for part in raw.split("|") if part.strip()]
-        if len(parts) < 2:
-            summaries.append("（智能家居：指令格式不完整，需要像 [HOME:on|客厅灯] 这样写。）")
-            continue
-
-        action = parts[0].lower()
-        alias = parts[1]
-        args = _parse_home_args(parts[2:])
-
-        try:
-            if action in {"state", "status", "read", "查看", "查询"}:
-                data = await _call_home_tool("get_alias_state", {"alias": alias})
-            elif action in {"on", "turn_on", "open", "打开", "开启"}:
-                data = await _call_home_tool("turn_on_alias", {"alias": alias})
-            elif action in {"off", "turn_off", "close", "关闭", "关掉"}:
-                data = await _call_home_tool("turn_off_alias", {"alias": alias})
-            elif action in {"climate", "temperature", "temp", "set", "空调", "温度"}:
-                data = await _call_home_tool(
-                    "set_climate_alias",
-                    {
-                        "alias": alias,
-                        "hvac_mode": args.get("mode", args.get("hvac_mode", "")),
-                        "temperature": args.get("temperature", args.get("temp", "")),
-                        "fan_mode": args.get("fan_mode", args.get("fan", "")),
-                        "swing_mode": args.get("swing_mode", args.get("swing", "")),
-                    },
-                )
-            else:
-                data = {
-                    "ok": False,
-                    "message": f"不支持的智能家居动作：{parts[0]}",
-                }
-        except Exception as exc:
-            data = {"ok": False, "message": str(exc)}
-
-        summaries.append(_home_summary(action, alias, data))
-
-    if summaries:
-        cleaned = (cleaned + "\n\n" if cleaned else "") + "\n".join(summaries)
-    return cleaned.strip()
-
-
-async def _process_wish_commands(text: str, *, author: str, source_type: str, source_ref: str = "") -> str:
-    matches = WISH_CMD_PATTERN.findall(text)
-    if not matches:
-        return text
-    cleaned = WISH_CMD_PATTERN.sub("", text).strip()
-    try:
-        from wish_pool import create_wish
-    except Exception as exc:
-        print(f"[WISH_CMD] load failed: {exc}")
-        return cleaned
-    for raw_content in matches:
-        content = raw_content.strip()
-        if not content:
-            continue
-        try:
-            await create_wish(
-                author=author,
-                content=content,
-                visibility="shared",
-                origin="chat_command",
-                source_type=source_type,
-                source_ref=source_ref,
-            )
-            print(f"[WISH_CMD] {author} wished: {content[:80]}")
-        except Exception as exc:
-            print(f"[WISH_CMD] create failed: {exc}")
-    return cleaned
-
-
-def _is_pet_available() -> bool:
-    return bool(SETTINGS.get("pet_enabled", False) and manager.has_active_pet())
-
 def _dedupe_attachments(items: list) -> list:
     seen = set()
     out = []
@@ -870,270 +645,6 @@ def _extract_song_gen_prompt(text: str) -> tuple[str, str | None]:
     prompt = match.group(1).strip()
     return cleaned, prompt or None
 
-async def _toy_sys_msg(conv_id: str, commands: list):
-    """为玩具指令插入系统消息"""
-    wb = load_worldbook()
-    ai_name = wb.get("ai_name", "AI")
-    for cmd in commands:
-        if cmd == 'STOP':
-            text = f"❤️ {ai_name} 停止了玩具"
-        else:
-            n = int(cmd)
-            name = TOY_PRESET_NAMES.get(n, f'档位{n}')
-            text = f"❤️ {ai_name} · 心动{n} · {name}"
-        now = time.time()
-        msg_id = f"msg_{int(now*1000)}_toy"
-        async with get_db() as db:
-            await db.execute(
-                "INSERT INTO messages (id, conv_id, role, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
-                (msg_id, conv_id, "system", text, now, "[]"),
-            )
-            await db.commit()
-        msg = {"id": msg_id, "conv_id": conv_id, "role": "system",
-               "content": text, "created_at": now, "attachments": []}
-        await manager.broadcast({"type": "msg_created", "data": msg})
-
-async def _video_call_incoming_sys_msg(conv_id: str):
-    """AI 发起视频通话时插入系统消息"""
-    wb = load_worldbook()
-    ai_name = wb.get("ai_name", "AI")
-    text = f"📹 {ai_name}打来了视频电话"
-    now = time.time()
-    msg_id = f"msg_{int(now*1000)}_vc_in"
-    async with get_db() as db:
-        await db.execute(
-            "INSERT INTO messages (id, conv_id, role, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
-            (msg_id, conv_id, "system", text, now, "[]"),
-        )
-        await db.commit()
-    msg = {"id": msg_id, "conv_id": conv_id, "role": "system",
-           "content": text, "created_at": now, "attachments": []}
-    await manager.broadcast({"type": "msg_created", "data": msg})
-
-async def _video_call_outgoing_sys_msg(conv_id: str):
-    """用户主动发起视频通话时插入系统消息"""
-    text = "📹 你拨打了视频电话"
-    now = time.time()
-    msg_id = f"msg_{int(now*1000)}_vc_out"
-    async with get_db() as db:
-        await db.execute(
-            "INSERT INTO messages (id, conv_id, role, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
-            (msg_id, conv_id, "system", text, now, "[]"),
-        )
-        await db.commit()
-    msg = {"id": msg_id, "conv_id": conv_id, "role": "system",
-           "content": text, "created_at": now, "attachments": []}
-    await manager.broadcast({"type": "msg_created", "data": msg})
-
-async def _video_call_sys_msg(conv_id: str, duration: int):
-    """为视频通话插入系统消息，显示通话时长"""
-    wb = load_worldbook()
-    ai_name = wb.get("ai_name", "AI")
-    mins = duration // 60
-    secs = duration % 60
-    dur_str = f"{mins:02d}:{secs:02d}"
-    text = f"📹【{ai_name}视频通话 {dur_str}】"
-    now = time.time()
-    msg_id = f"msg_{int(now*1000)}_vc"
-    async with get_db() as db:
-        await db.execute(
-            "INSERT INTO messages (id, conv_id, role, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
-            (msg_id, conv_id, "system", text, now, "[]"),
-        )
-        await db.commit()
-    msg = {"id": msg_id, "conv_id": conv_id, "role": "system",
-           "content": text, "created_at": now, "attachments": []}
-    await manager.broadcast({"type": "msg_created", "data": msg})
-
-async def _music_sys_msg(conv_id: str, music_cards: list):
-    """为点歌操作插入系统消息，使后续上下文能看到点歌信息"""
-    wb = load_worldbook()
-    ai_name = wb.get("ai_name", "AI")
-    parts = [f"《{s['name']}》- {s['artist']}" for s in music_cards]
-    text = f"🎵 {ai_name}点了一首{' / '.join(parts)}"
-    now = time.time()
-    msg_id = f"msg_{int(now*1000)}_music"
-    async with get_db() as db:
-        await db.execute(
-            "INSERT INTO messages (id, conv_id, role, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
-            (msg_id, conv_id, "system", text, now, "[]"),
-        )
-        await db.commit()
-    for song in music_cards:
-        try:
-            await record_music_request(
-                song,
-                requester_identity="aion",
-                requester_name=ai_name,
-                source_type="private",
-                source_id=conv_id,
-                source_message_id=msg_id,
-            )
-        except Exception as exc:
-            print(f"[music_station] 私聊点歌记录失败: {exc}")
-    msg = {"id": msg_id, "conv_id": conv_id, "role": "system",
-           "content": text, "created_at": now, "attachments": []}
-    await manager.broadcast({"type": "msg_created", "data": msg})
-
-async def _wechat_sys_msg(conv_id: str, text: str, after_msg_id: str = None):
-    """插入微信跨通道系统消息，保留给后续上下文。"""
-    now = time.time()
-    msg_id = f"msg_{time.time_ns()}_wechat"
-    order_atts = [{"type": "system_notice_order", "after_msg_id": after_msg_id}] if after_msg_id else []
-    att_json = json.dumps(order_atts, ensure_ascii=False) if order_atts else "[]"
-    async with get_db() as db:
-        await db.execute(
-            "INSERT INTO messages (id, conv_id, role, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
-            (msg_id, conv_id, "system", text, now, att_json),
-        )
-        await db.commit()
-    msg = {"id": msg_id, "conv_id": conv_id, "role": "system",
-           "content": text, "created_at": now, "attachments": order_atts}
-    await manager.broadcast({"type": "msg_created", "data": msg})
-
-
-async def _hug_pillow_sys_msg(conv_id: str, text: str, after_msg_id: str = None):
-    """Insert a hug-pillow action notice that remains visible to later models."""
-    now = time.time()
-    msg_id = f"msg_{time.time_ns()}_hug"
-    order_atts = [{"type": "system_model_context"}]
-    if after_msg_id:
-        order_atts.append({"type": "system_notice_order", "after_msg_id": after_msg_id})
-    att_json = json.dumps(order_atts, ensure_ascii=False)
-    async with get_db() as db:
-        await db.execute(
-            "INSERT INTO messages (id, conv_id, role, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
-            (msg_id, conv_id, "system", text, now, att_json),
-        )
-        await db.commit()
-    msg = {
-        "id": msg_id,
-        "conv_id": conv_id,
-        "role": "system",
-        "content": text,
-        "created_at": now,
-        "attachments": order_atts,
-    }
-    await manager.broadcast({"type": "msg_created", "data": msg})
-
-
-async def _process_private_wechat_commands(full_text: str, conv_id: str, ai_msg_id: str) -> str:
-    async def _save_system(system_text: str):
-        await _wechat_sys_msg(conv_id, system_text, after_msg_id=ai_msg_id)
-
-    cleaned, _ = await process_wechat_outbound_commands(
-        full_text,
-        source_type="aion_private",
-        source_id=conv_id,
-        sender="aion",
-        source_msg_id=ai_msg_id,
-        save_system_message=_save_system,
-        send_wechat_message=dispatch_wechat_message,
-        record_route=record_wechat_route,
-    )
-    return cleaned
-
-
-async def _start_private_lounge_visit(
-    actor_id: str,
-    friend_id: str,
-    topic: str,
-    *,
-    conv_id: str,
-    ai_msg_id: str,
-) -> str:
-    """Validate an explicit command, then publish its background homecoming report."""
-    from lounge_visit import LoungeVisitCoordinator
-    from lounge_visit_reporting import publish_outbound_report
-    from lounge_visit_status import (
-        create_private_status,
-        downgrade_status,
-        remove_status,
-    )
-    from routes.lounge_friends import (
-        compose_lounge_message,
-        configured_actors,
-        friend_store,
-        lounge_repository_provider,
-    )
-
-    try:
-        friend = friend_store.get_owned(actor_id, friend_id)
-    except KeyError:
-        return ""
-    if not is_chat_visit_friend_allowed(friend) or not topic:
-        return ""
-
-    def actor_name(known_actor_id: str) -> str:
-        return next(
-            (
-                actor["display_name"]
-                for actor in configured_actors()
-                if actor["id"] == known_actor_id
-            ),
-            "",
-        )
-
-    status_handle = None
-    try:
-        async with get_db() as db:
-            status_handle, status_message = await create_private_status(
-                db,
-                conv_id,
-                actor_name(actor_id),
-                friend.display_name,
-                ai_msg_id,
-            )
-        await manager.broadcast({"type": "msg_created", "data": status_message})
-    except Exception:
-        status_handle = None
-
-    async def run() -> None:
-        report_message = None
-        try:
-            async with lounge_repository_provider() as repository:
-                result = await LoungeVisitCoordinator(
-                    friend_store,
-                    repository,
-                    mcp_manager,
-                    actor_name_resolver=actor_name,
-                ).run_visit(actor_id, friend_id, "chat", topic, compose_lounge_message)
-                report_message = await publish_outbound_report(
-                    actor_id,
-                    friend.display_name,
-                    result,
-                    repository,
-                    status_id=status_handle.status_id if status_handle else "",
-                )
-        except Exception:
-            report_message = None
-        if status_handle is None:
-            return
-        try:
-            async with get_db() as db:
-                if report_message:
-                    removed = await remove_status(db, status_handle)
-                    if removed:
-                        await manager.broadcast(
-                            {
-                                "type": "msg_deleted",
-                                "data": {
-                                    "id": status_handle.message_id,
-                                    "conv_id": status_handle.scope_id,
-                                },
-                            }
-                        )
-                else:
-                    updated = await downgrade_status(db, status_handle)
-                    if updated:
-                        await manager.broadcast(
-                            {"type": "msg_updated", "data": updated}
-                        )
-        except Exception:
-            pass
-
-    spawn_generation_task(run())
-    return friend.id
 
 # ── Pydantic 模型 ─────────────────────────────────
 
@@ -1287,7 +798,7 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
         db.row_factory = __import__('aiosqlite').Row
         cur = await db.execute("SELECT model FROM conversations WHERE id=?", (conv_id,))
         conv = await cur.fetchone()
-        model_key, aion_from_pool = _resolve_private_chat_model(conv["model"] if conv else default_model_key(), allow_random=True)
+        model_key, aion_from_pool = chat_context._resolve_private_chat_model(conv["model"] if conv else default_model_key(), allow_random=True)
 
     # ── 合并私聊 + 群聊消息为统一时间线 ──
     merged = await fetch_merged_timeline("aion", body.context_limit, conv_id=conv_id)
@@ -1506,27 +1017,13 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
             if safety_notice:
                 full_text = f"{full_text}\n\n[{safety_notice}]".strip()
 
-            if not has_error and await _start_private_memory_search_if_requested(
+            if not has_error and await chat_context._start_private_memory_search_if_requested(
                 full_text, conv_id=conv_id, model_key=model_key,
                 original_question=body.content, queue=_q, ai_msg_id=ai_msg_id,
             ):
                 return
 
-            music_matches = MUSIC_CMD_PATTERN.findall(full_text)
-            music_cards = []
-            if music_matches:
-                for keyword in music_matches:
-                    keyword = keyword.strip()
-                    try:
-                        results = await asyncio.to_thread(search_songs, keyword, limit=5)
-                        if results:
-                            song = results[0]
-                            song["audio_url"] = await asyncio.to_thread(get_audio_url, song["id"])
-                            song["candidates"] = results[1:4]
-                            music_cards.append(song)
-                    except Exception:
-                        pass
-                full_text = MUSIC_CMD_PATTERN.sub("", full_text).strip()
+            full_text, music_matches, music_cards = await search_music_commands(full_text)
 
             full_text = await process_pat_commands(
                 full_text, source_type="private", source_id=conv_id,
@@ -1551,29 +1048,16 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
                 source_id=conv_id,
                 source_msg_id=ai_msg_id,
             )
-            full_text = await process_hug_pillow_commands(
-                full_text,
-                source_type="private",
-                source_id=conv_id,
-                source_msg_id=ai_msg_id,
-                sender="aion",
-                save_system_message=lambda text: _hug_pillow_sys_msg(
-                    conv_id, text, after_msg_id=ai_msg_id
-                ),
+            full_text = await process_pillow_commands(
+                full_text, conv_id=conv_id, ai_msg_id=ai_msg_id
             )
 
             from svakom_ai import process_commands as process_svakom_commands
             full_text = await process_svakom_commands(full_text, ai_msg_id, conv_id=conv_id)
             from ankni_ai import process_commands as process_ankni_commands
             full_text = await process_ankni_commands(full_text, ai_msg_id, conv_id=conv_id)
-            toy_matches = TOY_CMD_PATTERN.findall(full_text) if allow_legacy_toy() else []
-            full_text = TOY_CMD_PATTERN.sub("", full_text)
-            if toy_matches and allow_legacy_toy():
-                full_text = TOY_CMD_PATTERN.sub("", full_text).strip()
-
-            pet_matches = PET_CMD_PATTERN.findall(full_text)
-            if pet_matches:
-                full_text = PET_CMD_PATTERN.sub("", full_text).strip()
+            full_text, toy_matches = strip_toy_commands(full_text)
+            full_text, pet_matches = strip_pet_commands(full_text)
 
             cam_triggered = CAM_CHECK_CMD in full_text
             if cam_triggered:
@@ -1598,9 +1082,7 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
             if poi_matches:
                 full_text = POI_SEARCH_PATTERN.sub("", full_text).strip()
 
-            video_call_triggered = VIDEO_CALL_CMD in full_text
-            if video_call_triggered:
-                full_text = full_text.replace(VIDEO_CALL_CMD, "").strip()
+            full_text, video_call_triggered = strip_video_call_command(full_text)
 
             selfie_match = SELFIE_CMD_PATTERN.search(full_text)
             draw_match = DRAW_CMD_PATTERN.search(full_text)
@@ -1622,13 +1104,12 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
             full_text = await _process_home_commands(full_text)
             full_text, luckin_results = await handle_luckin_commands(full_text)
             full_text = await _process_private_wechat_commands(full_text, conv_id, ai_msg_id)
-            full_text, _lounge_visits = await handle_lounge_visit_commands(
+            full_text = await process_lounge_visit_commands(
                 full_text,
                 actor_id="aion",
                 user_text=body.content,
-                start_visit=lambda actor_id, friend_id, topic: _start_private_lounge_visit(
-                    actor_id, friend_id, topic, conv_id=conv_id, ai_msg_id=ai_msg_id
-                ),
+                conv_id=conv_id,
+                ai_msg_id=ai_msg_id,
             )
 
             moment_matches = MOMENT_CMD_PATTERN.findall(full_text)
@@ -1751,25 +1232,21 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
             await export_conversation(conv_id)
 
             if toy_matches and allow_legacy_toy():
-                toy_data = {'type': 'toy_command', 'commands': toy_matches, 'msg_id': ai_msg_id, 'epoch': toy_selection_state()['epoch']}
-                await _q.put(toy_data)
-                await manager.broadcast({"type": "toy_command", "data": toy_data})
-                await _toy_sys_msg(conv_id, toy_matches)
+                await publish_toy_command(_q, conv_id, ai_msg_id, toy_matches)
 
-            if pet_matches and _is_pet_available():
-                await manager.broadcast({"type": "pet_command", "data": {"action": pet_matches[-1].lower()}})
+            await publish_pet_command(pet_matches)
 
             if cam_triggered:
                 cam_data = build_monitor_alert_data('监控查看', type='cam_check', conv_id=conv_id, model_key=model_key, msg_id=ai_msg_id)
                 await _q.put(cam_data)
                 await manager.broadcast({"type": "cam_check", "data": cam_data})
-                spawn_generation_task(_delayed_cam_check(conv_id, model_key), background=True)
+                spawn_generation_task(chat_context._delayed_cam_check(conv_id, model_key), background=True)
 
             if poi_matches:
                 poi_data = {'type': 'poi_search', 'conv_id': conv_id, 'categories': poi_matches, 'msg_id': ai_msg_id}
                 await _q.put(poi_data)
                 await manager.broadcast({"type": "poi_search", "data": poi_data})
-                spawn_generation_task(perform_poi_check(conv_id, model_key, poi_matches), background=True)
+                spawn_generation_task(chat_context.perform_poi_check(conv_id, model_key, poi_matches), background=True)
 
             if web_search_matches or web_extract_matches:
                 web_data = {
@@ -1781,26 +1258,20 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
                 }
                 await _q.put(web_data)
                 await manager.broadcast({"type": "web_search", "data": web_data})
-                await _web_search_sys_msg(conv_id, web_search_matches, web_extract_matches, after_msg_id=ai_msg_id)
-                spawn_generation_task(perform_web_search_check(conv_id, model_key, web_search_matches, web_extract_matches), background=True)
+                await chat_context._web_search_sys_msg(conv_id, web_search_matches, web_extract_matches, after_msg_id=ai_msg_id)
+                spawn_generation_task(chat_context.perform_web_search_check(conv_id, model_key, web_search_matches, web_extract_matches), background=True)
 
             if activity_n > 0:
                 activity_data = {'type': 'activity_check', 'conv_id': conv_id, 'n': activity_n, 'msg_id': ai_msg_id}
                 await _q.put(activity_data)
                 await manager.broadcast({"type": "activity_check", "data": activity_data})
-                spawn_generation_task(perform_activity_check(conv_id, model_key, activity_n), background=True)
+                spawn_generation_task(chat_context.perform_activity_check(conv_id, model_key, activity_n), background=True)
 
             if video_call_triggered:
-                vc_data = {'type': 'video_call_incoming', 'conv_id': conv_id, 'msg_id': ai_msg_id}
-                await _q.put(vc_data)
-                await _video_call_incoming_sys_msg(conv_id)
-                spawn_generation_task(_delayed_video_call(vc_data), background=True)
+                await publish_video_call(_q, conv_id, ai_msg_id)
 
             if music_cards:
-                music_data = {'type': 'music', 'msg_id': ai_msg_id, 'cards': music_cards}
-                await _q.put(music_data)
-                await manager.broadcast({"type": "music", "data": music_data})
-                await _music_sys_msg(conv_id, music_cards)
+                await publish_music_cards(_q, conv_id, ai_msg_id, music_cards)
 
             if image_gen_prompt:
                 spawn_generation_task(_do_image_gen(conv_id, ai_msg_id, image_gen_prompt, image_gen_is_selfie, user_references=user_ref_images), background=True)
@@ -1956,7 +1427,7 @@ async def send_message(conv_id: str, body: MsgCreate):
         db.row_factory = __import__('aiosqlite').Row
         cur = await db.execute("SELECT model FROM conversations WHERE id=?", (conv_id,))
         conv = await cur.fetchone()
-        model_key, aion_from_pool = _resolve_private_chat_model(
+        model_key, aion_from_pool = chat_context._resolve_private_chat_model(
             conv["model"] if conv else default_model_key(),
             allow_random=not bool(body.theater_session_id),
         )
@@ -2265,28 +1736,14 @@ async def send_message(conv_id: str, body: MsgCreate):
             if safety_notice:
                 full_text = f"{full_text}\n\n[{safety_notice}]".strip()
 
-            if not has_error and await _start_private_memory_search_if_requested(
+            if not has_error and await chat_context._start_private_memory_search_if_requested(
                 full_text, conv_id=conv_id, model_key=model_key,
                 original_question=body.content, queue=_q, ai_msg_id=ai_msg_id,
             ):
                 return
 
             # 检测 [MUSIC:xxx] 指令 → 搜索歌曲并推送卡片数据
-            music_matches = MUSIC_CMD_PATTERN.findall(full_text)
-            music_cards = []
-            if music_matches:
-                for keyword in music_matches:
-                    keyword = keyword.strip()
-                    try:
-                        results = await asyncio.to_thread(search_songs, keyword, limit=5)
-                        if results:
-                            song = results[0]
-                            song["audio_url"] = await asyncio.to_thread(get_audio_url, song["id"])
-                            song["candidates"] = results[1:4]
-                            music_cards.append(song)
-                    except Exception:
-                        pass
-                full_text = MUSIC_CMD_PATTERN.sub("", full_text).strip()
+            full_text, music_matches, music_cards = await search_music_commands(full_text)
 
             full_text = await process_pat_commands(
                 full_text, source_type="private", source_id=conv_id,
@@ -2311,15 +1768,8 @@ async def send_message(conv_id: str, body: MsgCreate):
                 source_id=conv_id,
                 source_msg_id=ai_msg_id,
             )
-            full_text = await process_hug_pillow_commands(
-                full_text,
-                source_type="private",
-                source_id=conv_id,
-                source_msg_id=ai_msg_id,
-                sender="aion",
-                save_system_message=lambda text: _hug_pillow_sys_msg(
-                    conv_id, text, after_msg_id=ai_msg_id
-                ),
+            full_text = await process_pillow_commands(
+                full_text, conv_id=conv_id, ai_msg_id=ai_msg_id
             )
 
             # 检测 [TOY:x] 指令
@@ -2327,15 +1777,8 @@ async def send_message(conv_id: str, body: MsgCreate):
             full_text = await process_svakom_commands(full_text, ai_msg_id, conv_id=conv_id)
             from ankni_ai import process_commands as process_ankni_commands
             full_text = await process_ankni_commands(full_text, ai_msg_id, conv_id=conv_id)
-            toy_matches = TOY_CMD_PATTERN.findall(full_text) if allow_legacy_toy() else []
-            full_text = TOY_CMD_PATTERN.sub("", full_text)
-            if toy_matches and allow_legacy_toy():
-                full_text = TOY_CMD_PATTERN.sub("", full_text).strip()
-
-            # 检测 [PET:xxx] 桌宠指令
-            pet_matches = PET_CMD_PATTERN.findall(full_text)
-            if pet_matches:
-                full_text = PET_CMD_PATTERN.sub("", full_text).strip()
+            full_text, toy_matches = strip_toy_commands(full_text)
+            full_text, pet_matches = strip_pet_commands(full_text)
 
             # 检测 [CAM_CHECK] 指令
             cam_triggered = CAM_CHECK_CMD in full_text
@@ -2364,9 +1807,7 @@ async def send_message(conv_id: str, body: MsgCreate):
                 full_text = POI_SEARCH_PATTERN.sub("", full_text).strip()
 
             # 检测 [视频电话] 指令
-            video_call_triggered = VIDEO_CALL_CMD in full_text
-            if video_call_triggered:
-                full_text = full_text.replace(VIDEO_CALL_CMD, "").strip()
+            full_text, video_call_triggered = strip_video_call_command(full_text)
 
             # 检测 [SELFIE:xxx] / [DRAW:xxx] 生图指令
             selfie_match = SELFIE_CMD_PATTERN.search(full_text)
@@ -2389,13 +1830,12 @@ async def send_message(conv_id: str, body: MsgCreate):
             full_text = await _process_home_commands(full_text)
             full_text, luckin_results = await handle_luckin_commands(full_text)
             full_text = await _process_private_wechat_commands(full_text, conv_id, ai_msg_id)
-            full_text, _lounge_visits = await handle_lounge_visit_commands(
+            full_text = await process_lounge_visit_commands(
                 full_text,
                 actor_id="aion",
                 user_text=body.content,
-                start_visit=lambda actor_id, friend_id, topic: _start_private_lounge_visit(
-                    actor_id, friend_id, topic, conv_id=conv_id, ai_msg_id=ai_msg_id
-                ),
+                conv_id=conv_id,
+                ai_msg_id=ai_msg_id,
             )
 
             # 检测 [MOMENT:...] 朋友圈指令
@@ -2563,28 +2003,24 @@ async def send_message(conv_id: str, body: MsgCreate):
 
             # 推送 [TOY:x] 指令到前端
             if toy_matches and allow_legacy_toy():
-                toy_data = {'type': 'toy_command', 'commands': toy_matches, 'msg_id': ai_msg_id, 'epoch': __import__('toy_profiles').state()['epoch']}
-                await _q.put(toy_data)
-                await manager.broadcast({"type": "toy_command", "data": toy_data})
-                await _toy_sys_msg(conv_id, toy_matches)
+                await publish_toy_command(_q, conv_id, ai_msg_id, toy_matches)
 
             # 推送 [PET:xxx] 桌宠指令到前端
-            if pet_matches and _is_pet_available():
-                await manager.broadcast({"type": "pet_command", "data": {"action": pet_matches[-1].lower()}})
+            await publish_pet_command(pet_matches)
 
             # [CAM_CHECK] 服务端直接触发，前端只显示 UI 指示器
             if cam_triggered:
                 cam_data = build_monitor_alert_data('监控查看', type='cam_check', conv_id=conv_id, model_key=model_key, msg_id=ai_msg_id)
                 await _q.put(cam_data)
                 await manager.broadcast({"type": "cam_check", "data": cam_data})
-                spawn_generation_task(_delayed_cam_check(conv_id, model_key), background=True)
+                spawn_generation_task(chat_context._delayed_cam_check(conv_id, model_key), background=True)
 
             # [POI_SEARCH] 搜索周边 → 携带结果自动追加一轮 Core 回复
             if poi_matches:
                 poi_data = {'type': 'poi_search', 'conv_id': conv_id, 'categories': poi_matches, 'msg_id': ai_msg_id}
                 await _q.put(poi_data)
                 await manager.broadcast({"type": "poi_search", "data": poi_data})
-                spawn_generation_task(perform_poi_check(conv_id, model_key, poi_matches), background=True)
+                spawn_generation_task(chat_context.perform_poi_check(conv_id, model_key, poi_matches), background=True)
 
             if web_search_matches or web_extract_matches:
                 web_data = {
@@ -2596,29 +2032,23 @@ async def send_message(conv_id: str, body: MsgCreate):
                 }
                 await _q.put(web_data)
                 await manager.broadcast({"type": "web_search", "data": web_data})
-                await _web_search_sys_msg(conv_id, web_search_matches, web_extract_matches, after_msg_id=ai_msg_id)
-                spawn_generation_task(perform_web_search_check(conv_id, model_key, web_search_matches, web_extract_matches), background=True)
+                await chat_context._web_search_sys_msg(conv_id, web_search_matches, web_extract_matches, after_msg_id=ai_msg_id)
+                spawn_generation_task(chat_context.perform_web_search_check(conv_id, model_key, web_search_matches, web_extract_matches), background=True)
 
             # [查看动态:n] 查看设备活动摘要 → 携带摘要自动追加一轮 Core 回复
             if activity_n > 0:
                 activity_data = {'type': 'activity_check', 'conv_id': conv_id, 'n': activity_n, 'msg_id': ai_msg_id}
                 await _q.put(activity_data)
                 await manager.broadcast({"type": "activity_check", "data": activity_data})
-                spawn_generation_task(perform_activity_check(conv_id, model_key, activity_n), background=True)
+                spawn_generation_task(chat_context.perform_activity_check(conv_id, model_key, activity_n), background=True)
 
             # [视频电话] 延迟 10 秒后定向推送到最后发消息的客户端
             if video_call_triggered:
-                vc_data = {'type': 'video_call_incoming', 'conv_id': conv_id, 'msg_id': ai_msg_id}
-                await _q.put(vc_data)
-                await _video_call_incoming_sys_msg(conv_id)
-                spawn_generation_task(_delayed_video_call(vc_data), background=True)
+                await publish_video_call(_q, conv_id, ai_msg_id)
 
             # 推送音乐卡片
             if music_cards:
-                music_data = {'type': 'music', 'msg_id': ai_msg_id, 'cards': music_cards}
-                await _q.put(music_data)
-                await manager.broadcast({"type": "music", "data": music_data})
-                await _music_sys_msg(conv_id, music_cards)
+                await publish_music_cards(_q, conv_id, ai_msg_id, music_cards)
 
             if image_gen_prompt:
                 spawn_generation_task(_do_image_gen(conv_id, ai_msg_id, image_gen_prompt, image_gen_is_selfie, user_references=user_ref_images), background=True)
@@ -2738,825 +2168,6 @@ async def _do_song_gen(conv_id: str, trigger_msg_id: str, prompt: str):
         await manager.broadcast({"type": "song_gen_failed", "data": {"conv_id": conv_id, "trigger_msg_id": trigger_msg_id}})
 
 
-_cam_check_active: set[str] = set()          # 去重：同一时间只允许一个 cam check
-
-async def _delayed_cam_check(conv_id: str, model_key: str, delay: float = 5.0):
-    """服务端延迟后直接执行监控查看，避免多客户端重复触发"""
-    await asyncio.sleep(delay)
-    if conv_id in _cam_check_active:
-        return  # 已有一个在进行中
-    _cam_check_active.add(conv_id)
-    try:
-        await perform_cam_check(conv_id, model_key)
-    finally:
-        _cam_check_active.discard(conv_id)
-
-# ── [视频电话] 延迟 3 秒后定向推送到最后发消息的客户端 ─────
-async def _delayed_video_call(vc_data: dict, delay: float = 3.0):
-    """等待用户阅读完回复后，定向推送视频来电到最后发消息的客户端"""
-    await asyncio.sleep(delay)
-    # 优先定向推送，如果没有记录到最后发送者则广播到所有客户端
-    if manager._last_sender_client_id:
-        await manager.send_to_last_sender({"type": "video_call_ring", "data": vc_data})
-    else:
-        await manager.broadcast({"type": "video_call_ring", "data": vc_data})
-
-# ── 视频通话结束系统消息 ─────
-class VideoCallSysMsg(BaseModel):
-    conv_id: str
-    duration: int  # 通话时长（秒）
-
-@router.post("/api/video-call-sys-msg")
-async def video_call_sys_msg(body: VideoCallSysMsg):
-    await _video_call_sys_msg(body.conv_id, body.duration)
-    return {"ok": True}
-
-class VideoCallInitSysMsg(BaseModel):
-    conv_id: str
-    direction: str = "outgoing"  # outgoing = 用户拨出
-
-@router.post("/api/video-call-init-sys-msg")
-async def video_call_init_sys_msg(body: VideoCallInitSysMsg):
-    await _video_call_outgoing_sys_msg(body.conv_id)
-    return {"ok": True}
-
-# 保留 API 端点兼容旧客户端，但加严格去重
-class CamCheckTrigger(BaseModel):
-    conv_id: str
-    model_key: str
-
-@router.post("/api/cam-check-trigger")
-async def cam_check_trigger(body: CamCheckTrigger):
-    if body.conv_id in _cam_check_active:
-        return {"ok": False, "error": "cam check already in progress"}
-    _cam_check_active.add(body.conv_id)
-    spawn_generation_task(_guarded_cam_check(body.conv_id, body.model_key))
-    return {"ok": True}
-
-async def _guarded_cam_check(conv_id: str, model_key: str):
-    try:
-        await perform_cam_check(conv_id, model_key)
-    finally:
-        _cam_check_active.discard(conv_id)
-
-
-def _private_memory_status_text(worldbook: dict) -> str:
-    return f"{worldbook.get('ai_name') or 'AI'}正在翻找记忆……"
-
-
-def _private_memory_completed_text(worldbook: dict) -> str:
-    return f"{worldbook.get('ai_name') or 'AI'}翻找了记忆"
-
-
-async def _complete_private_memory_search_status(
-    conv_id: str, msg_id: str, worldbook: dict
-) -> None:
-    if not conv_id or not msg_id:
-        return
-    content = _private_memory_completed_text(worldbook)
-    async with get_db() as db:
-        await db.execute(
-            "UPDATE messages SET content=? WHERE id=? AND conv_id=? AND role='system'",
-            (content, msg_id, conv_id),
-        )
-        cur = await db.execute(
-            "SELECT created_at, attachments FROM messages WHERE id=? AND conv_id=? AND role='system'",
-            (msg_id, conv_id),
-        )
-        row = await cur.fetchone()
-        await db.commit()
-    if not row:
-        return
-    try:
-        attachments = json.loads(row[1] or "[]")
-    except (TypeError, json.JSONDecodeError):
-        attachments = []
-    await manager.broadcast({
-        "type": "msg_updated",
-        "data": {
-            "id": msg_id,
-            "conv_id": conv_id,
-            "role": "system",
-            "content": content,
-            "created_at": row[0],
-            "attachments": attachments,
-        },
-    })
-
-
-async def _save_private_memory_preface(
-    conv_id: str, msg_id: str, content: str
-) -> None:
-    now = time.time()
-    async with get_db() as db:
-        await db.execute(
-            "INSERT INTO messages (id, conv_id, role, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
-            (msg_id, conv_id, "assistant", content, now, "[]"),
-        )
-        await db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now, conv_id))
-        await db.commit()
-    await manager.broadcast({
-        "type": "msg_created",
-        "data": {
-            "id": msg_id, "conv_id": conv_id, "role": "assistant",
-            "content": content, "created_at": now, "attachments": [],
-        },
-    })
-
-
-async def _private_memory_search_sys_msg(
-    conv_id: str, *, after_msg_id: str | None = None
-) -> str:
-    wb = load_worldbook()
-    text = _private_memory_status_text(wb)
-    now = time.time()
-    msg_id = f"msg_{time.time_ns()}_memory_search"
-    order_atts = (
-        [{"type": "system_notice_order", "after_msg_id": after_msg_id}]
-        if after_msg_id else []
-    )
-    att_json = json.dumps(order_atts, ensure_ascii=False) if order_atts else "[]"
-    async with get_db() as db:
-        await db.execute(
-            "INSERT INTO messages (id, conv_id, role, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
-            (msg_id, conv_id, "system", text, now, att_json),
-        )
-        await db.commit()
-    msg = {
-        "id": msg_id, "conv_id": conv_id, "role": "system",
-        "content": text, "created_at": now, "attachments": order_atts,
-    }
-    await manager.broadcast({"type": "msg_created", "data": msg})
-    return msg_id
-
-
-async def _start_private_memory_search_if_requested(
-    full_text: str,
-    *,
-    conv_id: str,
-    model_key: str,
-    original_question: str,
-    queue: asyncio.Queue,
-    ai_msg_id: str,
-) -> bool:
-    clean_text, requests = _private_memory_search_parse(full_text)
-    if not requests:
-        return False
-    preface = _visible_ai_text(clean_text)
-    after_msg_id = None
-    if preface:
-        await _save_private_memory_preface(conv_id, ai_msg_id, preface)
-        after_msg_id = ai_msg_id
-    status_id = await _private_memory_search_sys_msg(
-        conv_id, after_msg_id=after_msg_id
-    )
-    await queue.put({
-        "type": "memory_search",
-        "conv_id": conv_id,
-        "queries": [request.query for request in requests],
-        "msg_id": status_id,
-    })
-    spawn_generation_task(
-        perform_private_memory_search(
-            conv_id,
-            model_key,
-            requests,
-            original_question=original_question,
-            status_msg_id=status_id,
-        )
-    )
-    return True
-
-
-async def _private_memory_recent_messages(conv_id: str, limit: int = 8) -> list[dict]:
-    import aiosqlite
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute(
-            "SELECT role, content FROM messages WHERE conv_id=? AND role IN ('user','assistant') "
-            "ORDER BY created_at DESC LIMIT ?",
-            (conv_id, limit),
-        )
-        rows = await cur.fetchall()
-    return [
-        {"role": row["role"], "content": row["content"], "attachments": []}
-        for row in reversed(rows)
-    ]
-
-
-async def perform_private_memory_search(
-    conv_id: str,
-    model_key: str,
-    requests: list[MemorySearchRequest],
-    *,
-    original_question: str,
-    status_msg_id: str = "",
-):
-    try:
-        results = await asyncio.wait_for(
-            search_actor_memories("aion", requests), timeout=30.0
-        )
-        memory_context = format_memory_search_context(results, original_question)
-    except Exception as exc:
-        memory_context = (
-            "[主动记忆搜索回执]\n"
-            f"原始问题：{original_question[:500]}\n"
-            f"系统搜索失败：{type(exc).__name__}。请明确说明暂时无法核实，不要猜测。"
-        )
-
-    wb = load_worldbook()
-    user_name = wb.get("user_name", "用户")
-    ai_name = wb.get("ai_name", "AI")
-    messages: list[dict] = []
-    if wb.get("ai_persona"):
-        messages.extend([
-            {"role": "system", "content": f"[系统设定 - {ai_name}人设]\n{wb['ai_persona']}"},
-        ])
-    if wb.get("user_persona"):
-        messages.extend([
-            {"role": "system", "content": f"[系统设定 - {user_name}信息]\n{wb['user_persona']}"},
-        ])
-    if wb.get("system_prompt") and wb.get("system_prompt_enabled", True):
-        messages.extend([
-            {"role": "system", "content": f"[系统提示]\n{wb['system_prompt']}"},
-        ])
-    ability_block = await build_ability_block(
-        user_name, model_key=model_key, excluded_capabilities={"memory_search"}, profile_query=original_question
-    )
-    if ability_block:
-        messages.extend([
-            {"role": "user", "content": ability_block},
-            {"role": "assistant", "content": "好的，需要时我会使用这些指令。"},
-        ])
-    messages.extend(await _private_memory_recent_messages(conv_id))
-    messages.append({
-        "role": "user",
-        "content": (
-            f"你刚才为了回答{user_name}的这个原始问题而翻找了自己的记忆：\n"
-            f"{original_question[:1000]}\n\n{memory_context}\n\n"
-            f"现在请直接、自然地回答{user_name}。不要写成检索报告；如果证据不足或冲突就坦白说明。"
-            "需要继续核实时，按后续检索指引查找。"
-        ),
-    })
-
-    msg_id = f"msg_{int(time.time()*1000)}_memory_reply"
-    tts_streamer = None
-    if manager.any_tts_enabled():
-        voice = manager.get_tts_voice()
-        if voice:
-            tts_streamer = TTSStreamer(msg_id, voice, manager)
-    full_text = ""
-    async def generate_search_reply(search_messages):
-        nonlocal full_text
-        full_text = ''
-        async for chunk in stream_ai(search_messages, model_key, temperature=SETTINGS.get("temperature")):
-            if chunk.startswith(CLI_STATUS_PREFIX):
-                continue
-            full_text += chunk
-        return full_text
-
-    try:
-        full_text = await continue_memory_search('aion', messages, generate_search_reply, original_question)
-    except Exception as exc:
-        resolution = resolve_stream_failure(full_text, exc, "记忆搜索完成但回复生成失败")
-        full_text = resolution.visible_text
-
-    if status_msg_id:
-        await _complete_private_memory_search_status(conv_id, status_msg_id, wb)
-
-    full_text, _ignored = extract_memory_search_requests(full_text, enabled=True)
-    if not full_text.strip():
-        return
-    from schedule import _process_background_reply_commands
-    full_text = await _process_background_reply_commands(
-        full_text,
-        target={"type": "private"},
-        conv_id=conv_id,
-        sender="aion",
-        ai_msg_id=msg_id,
-    )
-    full_text = _visible_ai_text(full_text)
-    if tts_streamer:
-        tts_streamer.feed(full_text)
-    now = time.time()
-    reply_atts = await with_band_vibration_attachment(msg_id, [])
-    att_json = json.dumps(reply_atts, ensure_ascii=False) if reply_atts else "[]"
-    async with get_db() as db:
-        await _insert_private_assistant_message(
-            db,
-            msg_id=msg_id,
-            conv_id=conv_id,
-            content=full_text,
-            created_at=now,
-            attachments_json=att_json,
-            reasoning_content="",
-            model_key=model_key,
-        )
-        await db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now, conv_id))
-        await db.commit()
-    await manager.broadcast({
-        "type": "msg_created",
-        "data": {
-            "id": msg_id, "conv_id": conv_id, "role": "assistant",
-            "content": full_text, "created_at": now, "attachments": reply_atts,
-            "model_key": model_key or "",
-        },
-    })
-    if tts_streamer:
-        try:
-            await tts_streamer.flush()
-        except Exception:
-            pass
-    await export_conversation(conv_id)
-
-
-async def _web_search_sys_msg(
-    conv_id: str,
-    searches: list[str],
-    extracts: list[str],
-    *,
-    after_msg_id: str | None = None,
-):
-    wb = load_worldbook()
-    ai_name = wb.get("ai_name", "AI")
-    text = format_web_system_message(ai_name, searches, extracts)
-    now = time.time()
-    msg_id = f"msg_{time.time_ns()}_web"
-    order_atts = [{"type": "system_notice_order", "after_msg_id": after_msg_id}] if after_msg_id else []
-    att_json = json.dumps(order_atts, ensure_ascii=False) if order_atts else "[]"
-    async with get_db() as db:
-        await db.execute(
-            "INSERT INTO messages (id, conv_id, role, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
-            (msg_id, conv_id, "system", text, now, att_json),
-        )
-        await db.commit()
-    msg = {"id": msg_id, "conv_id": conv_id, "role": "system", "content": text, "created_at": now, "attachments": order_atts}
-    await manager.broadcast({"type": "msg_created", "data": msg})
-
-
-async def perform_web_search_check(conv_id: str, model_key: str, searches: list[str], extracts: list[str]):
-    if not searches and not extracts:
-        return
-
-    try:
-        context_items = await run_web_commands(searches, extracts)
-        web_context = "\n\n".join(item for item in context_items if item.strip()).strip()
-    except Exception as e:
-        web_context = f"【联网搜索结果】\n系统搜索失败：{e}"
-
-    if not web_context:
-        web_context = "【联网搜索结果】\n系统没有拿到可用结果。"
-
-    wb = load_worldbook()
-    user_name = wb.get("user_name", "用户")
-    ai_name = wb.get("ai_name", "AI")
-
-    prefix = []
-    if wb.get("ai_persona"):
-        prefix.append({"role": "system", "content": f"[系统设定 - {ai_name}人设]\n{wb['ai_persona']}"})
-    if wb.get("user_persona"):
-        prefix.append({"role": "system", "content": f"[系统设定 - {user_name}信息]\n{wb['user_persona']}"})
-    if wb.get("system_prompt") and wb.get("system_prompt_enabled", True):
-        prefix.append({"role": "system", "content": f"[系统提示]\n{wb['system_prompt']}"})
-
-    import aiosqlite
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute(
-            "SELECT role, content, attachments FROM messages WHERE conv_id=? AND role IN ('user','assistant') ORDER BY created_at DESC LIMIT 6",
-            (conv_id,),
-        )
-        rows = await cur.fetchall()
-    recent = []
-    for r in reversed(rows):
-        _c = r["content"]
-        try:
-            _atts = json.loads(r["attachments"] or "[]") if r["attachments"] else []
-        except Exception:
-            _atts = []
-        for _a in _atts:
-            if isinstance(_a, dict) and _a.get("type") == "voice" and _a.get("transcript"):
-                _orig = _c.strip() if _c else ""
-                _c = f"[语音消息] {_a['transcript']}" + (f"\n{_orig}" if _orig else "")
-            elif isinstance(_a, dict) and _a.get("type") == "video_clip" and _a.get("transcript"):
-                _orig = _c.strip() if _c else ""
-                _c = f"[视频通话] {_a['transcript']}" + (f"\n{_orig}" if _orig else "")
-        recent.append({"role": r["role"], "content": _c, "attachments": []})
-
-    web_prompt = (
-        f"你刚才为了回答{user_name}发起了联网搜索或网页读取，系统已经完成。以下是结果：\n\n"
-        f"{web_context}\n\n"
-        f"请根据这些结果自然回答{user_name}。如果信息不足，请说明不足；不要编造来源。"
-        "请先自行归纳总结搜索结果，只提供与当前问题或分享主题直接相关的关键信息。"
-        "请像平时聊天一样自然表达，不要写成搜索报告，不要逐条复述搜索结果，也不要长篇大论。"
-        f"除非确实必须继续核实，否则不要再次输出 [WEB_SEARCH:...] 或 [WEB_EXTRACT:...]。"
-    )
-    messages = prefix + recent + [{"role": "user", "content": web_prompt}]
-
-    msg_id = f"msg_{int(time.time()*1000)}_web_reply"
-    web_tts = None
-    if manager.any_tts_enabled():
-        tts_voice = manager.get_tts_voice()
-        if tts_voice:
-            web_tts = TTSStreamer(msg_id, tts_voice, manager)
-
-    full_text = ""
-    web_reply_filter = WebCommandStreamFilter()
-    try:
-        _temp = SETTINGS.get("temperature")
-        async for chunk in stream_ai(messages, model_key, temperature=_temp):
-            if chunk.startswith(CLI_STATUS_PREFIX):
-                continue
-            full_text += chunk
-            visible_chunk = web_reply_filter.feed(chunk)
-            if web_tts and visible_chunk:
-                web_tts.feed(visible_chunk)
-        visible_tail = web_reply_filter.flush()
-        if web_tts and visible_tail:
-            web_tts.feed(visible_tail)
-    except Exception as e:
-        resolution = resolve_stream_failure(full_text, e, "联网搜索完成但回复生成失败")
-        full_text = resolution.visible_text
-
-    if not full_text.strip():
-        return
-
-    from schedule import _process_background_reply_commands
-    full_text = await _process_background_reply_commands(
-        full_text,
-        target={"type": "private"},
-        conv_id=conv_id,
-        sender="aion",
-        ai_msg_id=msg_id,
-    )
-    full_text = _visible_ai_text(clean_web_command_text(full_text))
-
-    now = time.time()
-    reply_atts = await with_band_vibration_attachment(msg_id, [])
-    att_json = json.dumps(reply_atts, ensure_ascii=False) if reply_atts else "[]"
-    async with get_db() as db:
-        await _insert_private_assistant_message(
-            db,
-            msg_id=msg_id,
-            conv_id=conv_id,
-            content=full_text,
-            created_at=now,
-            attachments_json=att_json,
-            reasoning_content="",
-            model_key=model_key,
-        )
-        await db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now, conv_id))
-        await db.commit()
-
-    ai_msg = {"id": msg_id, "conv_id": conv_id, "role": "assistant", "content": full_text, "created_at": now, "attachments": reply_atts, "model_key": model_key or ""}
-    await manager.broadcast({"type": "msg_created", "data": ai_msg})
-    if web_tts:
-        try:
-            await web_tts.flush()
-        except Exception:
-            pass
-    await export_conversation(conv_id)
-    print(f"[WEB_SEARCH] 搜索完成，已自动追加回复: searches={len(searches)}, extracts={len(extracts)}")
-
-
-# ── 服务端 POI 搜索 + 自动追加 Core 回复 ─────────
-async def perform_poi_check(conv_id: str, model_key: str, categories: list[str]):
-    """Core 主动搜索周边 POI：拿最新坐标 → 搜索 → 携带结果自动追加一轮 Core 回复"""
-    from location import (
-        load_location_config, load_location_status, save_location_status,
-        amap_poi_search, amap_regeo, format_location_for_prompt, get_amap_key,
-    )
-
-    cfg = load_location_config()
-    amap_key = get_amap_key()
-    if not amap_key:
-        return
-
-    # 1. 取最新坐标（直接用缓存的最新 GPS 上报坐标，而不是上次 API 坐标）
-    status = load_location_status()
-    lng = status.get("lng", 0)
-    lat = status.get("lat", 0)
-    if not lng or not lat:
-        return
-
-    # 2. 用最新坐标重新做逆地理编码，更新地址
-    geo_info = await amap_regeo(lng, lat, amap_key)
-    if geo_info:
-        status["address"] = geo_info["address"]
-        status["adcode"] = geo_info["adcode"]
-
-    # 3. 搜索用户指定的 POI 类别
-    poi_types = cfg.get("poi_types", {})
-    search_results = {}
-    for cat in categories:
-        cat = cat.strip()
-        type_code = poi_types.get(cat)
-        if type_code:
-            pois = await amap_poi_search(lng, lat, type_code, amap_key, cfg.get("poi_radius", 2000))
-            search_results[cat] = pois
-            # 更新缓存
-            if "nearby_pois" not in status:
-                status["nearby_pois"] = {}
-            status["nearby_pois"][cat] = pois
-
-    # 更新 last_api 坐标
-    status["last_api_lng"] = lng
-    status["last_api_lat"] = lat
-    save_location_status(status)
-
-    if not search_results:
-        return
-
-    # 4. 格式化搜索结果
-    result_lines = []
-    for cat, pois in search_results.items():
-        if not pois:
-            result_lines.append(f"【{cat}】附近暂无相关结果")
-            continue
-        result_lines.append(f"【{cat}】")
-        for p in pois[:10]:
-            entry = f"  - {p['name']}"
-            if p.get("distance"):
-                entry += f"（{int(p['distance'])}m）"
-            if p.get("rating") and p["rating"] != "[]":
-                entry += f" ⭐{p['rating']}"
-            if p.get("cost") and p["cost"] != "[]":
-                entry += f" 人均¥{p['cost']}"
-            if p.get("address") and p["address"] != "[]":
-                entry += f" | {p['address']}"
-            result_lines.append(entry)
-    poi_text = "\n".join(result_lines)
-
-    # 5. 构建消息上下文，携带 POI 搜索结果，让 Core 追加一轮回复
-    wb = load_worldbook()
-    user_name = wb.get("user_name", "用户")
-    ai_name = wb.get("ai_name", "AI")
-
-    prefix = []
-    if wb.get("ai_persona"):
-        prefix.append({"role": "system", "content": f"[系统设定 - {ai_name}人设]\n{wb['ai_persona']}"})
-    if wb.get("user_persona"):
-        prefix.append({"role": "system", "content": f"[系统设定 - {user_name}信息]\n{wb['user_persona']}"})
-    if wb.get("system_prompt") and wb.get("system_prompt_enabled", True):
-        prefix.append({"role": "system", "content": f"[系统提示]\n{wb['system_prompt']}"})
-
-    # 获取最近对话上下文
-    import aiosqlite
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute(
-            "SELECT role, content, attachments FROM messages WHERE conv_id=? AND role IN ('user','assistant') ORDER BY created_at DESC LIMIT 6",
-            (conv_id,)
-        )
-        rows = await cur.fetchall()
-    recent = []
-    for r in reversed(rows):
-        _c = r["content"]
-        try:
-            _atts = json.loads(r["attachments"] or "[]") if r["attachments"] else []
-        except Exception:
-            _atts = []
-        for _a in _atts:
-            if isinstance(_a, dict) and _a.get("type") == "voice" and _a.get("transcript"):
-                _orig = _c.strip() if _c else ""
-                _c = f"[语音消息] {_a['transcript']}" + (f"\n{_orig}" if _orig else "")
-            elif isinstance(_a, dict) and _a.get("type") == "video_clip" and _a.get("transcript"):
-                _orig = _c.strip() if _c else ""
-                _c = f"[视频通话] {_a['transcript']}" + (f"\n{_orig}" if _orig else "")
-        recent.append({"role": r["role"], "content": _c, "attachments": []})
-
-    loc_prompt = format_location_for_prompt()
-    poi_prompt = (
-        f"你刚才想帮{user_name}搜索周边信息，以下是系统根据{user_name}最新实时坐标搜索到的结果：\n\n"
-        f"{poi_text}\n\n"
-        f"{loc_prompt}\n\n"
-        f"请根据搜索结果，自然地向{user_name}推荐或回答。不需要再说\"让我帮你搜一下\"之类的话，直接根据结果回复即可。"
-    )
-    messages = prefix + recent + [
-        {"role": "user", "content": poi_prompt}
-    ]
-
-    # 预生成 msg_id + TTS
-    msg_id = f"msg_{int(time.time()*1000)}_poi"
-    poi_tts = None
-    if manager.any_tts_enabled():
-        tts_voice = manager.get_tts_voice()
-        if tts_voice:
-            poi_tts = TTSStreamer(msg_id, tts_voice, manager)
-
-    full_text = ""
-    try:
-        _temp = SETTINGS.get("temperature")
-        async for chunk in stream_ai(messages, model_key, temperature=_temp):
-            if chunk.startswith(CLI_STATUS_PREFIX):
-                continue
-            full_text += chunk
-            if poi_tts:
-                poi_tts.feed(chunk)
-    except Exception as e:
-        resolution = resolve_stream_failure(full_text, e, "周边搜索完成但回复生成失败")
-        full_text = resolution.visible_text
-
-    if not full_text.strip():
-        return
-
-    from schedule import _process_background_reply_commands
-    full_text = await _process_background_reply_commands(
-        full_text,
-        target={"type": "private"},
-        conv_id=conv_id,
-        sender="aion",
-        ai_msg_id=msg_id,
-    )
-
-    # 6. 插入系统提示 + AI 回复
-    sys_now = time.time()
-    sys_msg_id = f"msg_{int(sys_now*1000)}_poi_sys"
-    searched_cats = "、".join(c.strip() for c in categories)
-    sys_content = f"{ai_name}搜索了{user_name}周边的{searched_cats}信息"
-    async with get_db() as db:
-        await db.execute(
-            "INSERT INTO messages (id, conv_id, role, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
-            (sys_msg_id, conv_id, "system", sys_content, sys_now, "[]")
-        )
-        await db.commit()
-    sys_msg = {"id": sys_msg_id, "conv_id": conv_id, "role": "system",
-               "content": sys_content, "created_at": sys_now, "attachments": []}
-    await manager.broadcast({"type": "msg_created", "data": sys_msg})
-
-    now = time.time()
-    reply_atts = await with_band_vibration_attachment(msg_id, [])
-    att_json = json.dumps(reply_atts, ensure_ascii=False) if reply_atts else "[]"
-    async with get_db() as db:
-        await _insert_private_assistant_message(
-            db,
-            msg_id=msg_id,
-            conv_id=conv_id,
-            content=full_text,
-            created_at=now,
-            attachments_json=att_json,
-            reasoning_content="",
-            model_key=model_key,
-        )
-        await db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now, conv_id))
-        await db.commit()
-
-    ai_msg = {"id": msg_id, "conv_id": conv_id, "role": "assistant",
-              "content": full_text, "created_at": now, "attachments": reply_atts, "model_key": model_key or ""}
-    await manager.broadcast({"type": "msg_created", "data": ai_msg})
-    if poi_tts:
-        try:
-            await poi_tts.flush()
-        except Exception:
-            pass
-    await export_conversation(conv_id)
-    print(f"[POI_CHECK] 搜索完成，已自动追加回复: {searched_cats}")
-
-
-# ── [查看动态:n] 查看设备活动摘要 → 自动追加 Core 回复 ─────
-async def perform_activity_check(conv_id: str, model_key: str, n: int = 6):
-    """Core 在聊天中使用 [查看动态:n]：获取摘要 → 注入 prompt → Core 回应"""
-    n = max(1, min(12, n)) if n > 0 else 6
-
-    summary_text = get_activity_summary_for_prompt(n)
-    if not summary_text:
-        summary_text = "（当前没有设备活动记录）"
-    user_dynamics_text = get_user_dynamics_for_prompt(hours=1)
-    user_dynamics_block = (
-        f"\n\n【用户关键动态】\n{user_dynamics_text}"
-        if user_dynamics_text else ""
-    )
-
-    wb = load_worldbook()
-    user_name = wb.get("user_name", "用户")
-    ai_name = wb.get("ai_name", "AI")
-    minutes = n * 10
-
-    heart_rate_block = ""
-    try:
-        from health_context import build_heart_rate_prompt_block
-        heart_rate_block = await build_heart_rate_prompt_block(user_name)
-    except Exception:
-        heart_rate_block = ""
-
-    prefix = []
-    if wb.get("ai_persona"):
-        prefix.append({"role": "system", "content": f"[系统设定 - {ai_name}人设]\n{wb['ai_persona']}"})
-    if wb.get("user_persona"):
-        prefix.append({"role": "system", "content": f"[系统设定 - {user_name}信息]\n{wb['user_persona']}"})
-    if wb.get("system_prompt") and wb.get("system_prompt_enabled", True):
-        prefix.append({"role": "system", "content": f"[系统提示]\n{wb['system_prompt']}"})
-
-    import aiosqlite
-    async with get_db() as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute(
-            "SELECT role, content, attachments FROM messages WHERE conv_id=? AND role IN ('user','assistant') ORDER BY created_at DESC LIMIT 6",
-            (conv_id,)
-        )
-        rows = await cur.fetchall()
-    recent = []
-    for r in reversed(rows):
-        _c = r["content"]
-        try:
-            _atts = json.loads(r["attachments"] or "[]") if r["attachments"] else []
-        except Exception:
-            _atts = []
-        for _a in _atts:
-            if isinstance(_a, dict) and _a.get("type") == "voice" and _a.get("transcript"):
-                _orig = _c.strip() if _c else ""
-                _c = f"[语音消息] {_a['transcript']}" + (f"\n{_orig}" if _orig else "")
-            elif isinstance(_a, dict) and _a.get("type") == "video_clip" and _a.get("transcript"):
-                _orig = _c.strip() if _c else ""
-                _c = f"[视频通话] {_a['transcript']}" + (f"\n{_orig}" if _orig else "")
-        recent.append({"role": r["role"], "content": _c, "attachments": []})
-
-    activity_prompt = (
-        f"你刚才想了解{user_name}最近在干什么，以下是系统采集到的{user_name}过去{minutes}分钟的设备使用动态（每10分钟一条摘要）：\n\n"
-        f"【设备活动动态】\n{summary_text}"
-        f"{user_dynamics_block}\n\n"
-        f"{heart_rate_block}\n\n"
-        f"请根据这些动态信息、心率摘要和上下文，自然地和{user_name}聊聊。不需要再说\"让我看看\"之类的话，直接根据动态内容回应即可。"
-    )
-    messages = prefix + recent + [
-        {"role": "user", "content": activity_prompt}
-    ]
-
-    # 预生成 msg_id + TTS
-    msg_id = f"msg_{int(time.time()*1000)}_ac"
-    ac_tts = None
-    if manager.any_tts_enabled():
-        tts_voice = manager.get_tts_voice()
-        if tts_voice:
-            ac_tts = TTSStreamer(msg_id, tts_voice, manager)
-
-    full_text = ""
-    try:
-        _temp = SETTINGS.get("temperature")
-        async for chunk in stream_ai(messages, model_key, temperature=_temp):
-            if chunk.startswith(CLI_STATUS_PREFIX):
-                continue
-            full_text += chunk
-            if ac_tts:
-                ac_tts.feed(chunk)
-    except Exception as e:
-        resolution = resolve_stream_failure(full_text, e, "查看动态失败")
-        full_text = resolution.visible_text
-
-    if not full_text.strip():
-        return
-
-    from schedule import _process_background_reply_commands
-    full_text = await _process_background_reply_commands(
-        full_text,
-        target={"type": "private"},
-        conv_id=conv_id,
-        sender="aion",
-        ai_msg_id=msg_id,
-    )
-
-    sys_now = time.time()
-    sys_msg_id = f"msg_{int(sys_now*1000)}_ac_sys"
-    sys_content = f"{ai_name}查看了{user_name}过去{minutes}分钟的动态"
-    async with get_db() as db:
-        await db.execute(
-            "INSERT INTO messages (id, conv_id, role, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
-            (sys_msg_id, conv_id, "system", sys_content, sys_now, "[]")
-        )
-        await db.commit()
-    sys_msg = {"id": sys_msg_id, "conv_id": conv_id, "role": "system",
-               "content": sys_content, "created_at": sys_now, "attachments": []}
-    await manager.broadcast({"type": "msg_created", "data": sys_msg})
-
-    now = time.time()
-    reply_atts = await with_band_vibration_attachment(msg_id, [])
-    att_json = json.dumps(reply_atts, ensure_ascii=False) if reply_atts else "[]"
-    async with get_db() as db:
-        await _insert_private_assistant_message(
-            db,
-            msg_id=msg_id,
-            conv_id=conv_id,
-            content=full_text,
-            created_at=now,
-            attachments_json=att_json,
-            reasoning_content="",
-            model_key=model_key,
-        )
-        await db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now, conv_id))
-        await db.commit()
-
-    ai_msg = {"id": msg_id, "conv_id": conv_id, "role": "assistant",
-              "content": full_text, "created_at": now, "attachments": reply_atts, "model_key": model_key or ""}
-    await manager.broadcast({"type": "msg_created", "data": ai_msg})
-    if ac_tts:
-        try:
-            await ac_tts.flush()
-        except Exception:
-            pass
-    await export_conversation(conv_id)
-    print(f"[ACTIVITY_CHECK] 查看动态完成，n={n}，已自动追加回复")
-
-
 # ── 重新生成 AI 回复 ──────────────────────────────
 @router.post("/api/conversations/{conv_id}/regenerate")
 @cancellable("private", _save_cancelled_reply)
@@ -3565,7 +2176,7 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
         db.row_factory = __import__('aiosqlite').Row
         cur = await db.execute("SELECT model FROM conversations WHERE id=?", (conv_id,))
         conv = await cur.fetchone()
-        model_key, aion_from_pool = _resolve_private_chat_model(conv["model"] if conv else default_model_key(), allow_random=True)
+        model_key, aion_from_pool = chat_context._resolve_private_chat_model(conv["model"] if conv else default_model_key(), allow_random=True)
 
     # ── 合并私聊 + 群聊消息为统一时间线 ──
     merged = await fetch_merged_timeline("aion", context_limit, conv_id=conv_id)
@@ -3804,28 +2415,14 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
             if safety_notice:
                 full_text = f"{full_text}\n\n[{safety_notice}]".strip()
 
-            if not has_error and await _start_private_memory_search_if_requested(
+            if not has_error and await chat_context._start_private_memory_search_if_requested(
                 full_text, conv_id=conv_id, model_key=model_key,
                 original_question=lounge_request_text, queue=_q, ai_msg_id=ai_msg_id,
             ):
                 return
 
             # 检测 [MUSIC:xxx] 指令 → 搜索歌曲并推送卡片数据
-            music_matches = MUSIC_CMD_PATTERN.findall(full_text)
-            music_cards = []
-            if music_matches:
-                for keyword in music_matches:
-                    keyword = keyword.strip()
-                    try:
-                        results = await asyncio.to_thread(search_songs, keyword, limit=5)
-                        if results:
-                            song = results[0]
-                            song["audio_url"] = await asyncio.to_thread(get_audio_url, song["id"])
-                            song["candidates"] = results[1:4]
-                            music_cards.append(song)
-                    except Exception:
-                        pass
-                full_text = MUSIC_CMD_PATTERN.sub("", full_text).strip()
+            full_text, music_matches, music_cards = await search_music_commands(full_text)
 
             full_text = await process_pat_commands(
                 full_text, source_type="private", source_id=conv_id,
@@ -3850,15 +2447,8 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
                 source_id=conv_id,
                 source_msg_id=ai_msg_id,
             )
-            full_text = await process_hug_pillow_commands(
-                full_text,
-                source_type="private",
-                source_id=conv_id,
-                source_msg_id=ai_msg_id,
-                sender="aion",
-                save_system_message=lambda text: _hug_pillow_sys_msg(
-                    conv_id, text, after_msg_id=ai_msg_id
-                ),
+            full_text = await process_pillow_commands(
+                full_text, conv_id=conv_id, ai_msg_id=ai_msg_id
             )
 
             # 检测 [TOY:x] 指令
@@ -3866,15 +2456,8 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
             full_text = await process_svakom_commands(full_text, ai_msg_id, conv_id=conv_id)
             from ankni_ai import process_commands as process_ankni_commands
             full_text = await process_ankni_commands(full_text, ai_msg_id, conv_id=conv_id)
-            toy_matches = TOY_CMD_PATTERN.findall(full_text) if allow_legacy_toy() else []
-            full_text = TOY_CMD_PATTERN.sub("", full_text)
-            if toy_matches and allow_legacy_toy():
-                full_text = TOY_CMD_PATTERN.sub("", full_text).strip()
-
-            # 检测 [PET:xxx] 桌宠指令
-            pet_matches = PET_CMD_PATTERN.findall(full_text)
-            if pet_matches:
-                full_text = PET_CMD_PATTERN.sub("", full_text).strip()
+            full_text, toy_matches = strip_toy_commands(full_text)
+            full_text, pet_matches = strip_pet_commands(full_text)
 
             # 检测 [CAM_CHECK] 指令
             cam_triggered = CAM_CHECK_CMD in full_text
@@ -3903,9 +2486,7 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
                 full_text = POI_SEARCH_PATTERN.sub("", full_text).strip()
 
             # 检测 [视频电话] 指令
-            video_call_triggered = VIDEO_CALL_CMD in full_text
-            if video_call_triggered:
-                full_text = full_text.replace(VIDEO_CALL_CMD, "").strip()
+            full_text, video_call_triggered = strip_video_call_command(full_text)
 
             # 检测 [SELFIE:xxx] / [DRAW:xxx] 生图指令
             selfie_match = SELFIE_CMD_PATTERN.search(full_text)
@@ -3928,13 +2509,12 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
             full_text = await _process_home_commands(full_text)
             full_text, luckin_results = await handle_luckin_commands(full_text)
             full_text = await _process_private_wechat_commands(full_text, conv_id, ai_msg_id)
-            full_text, _lounge_visits = await handle_lounge_visit_commands(
+            full_text = await process_lounge_visit_commands(
                 full_text,
                 actor_id="aion",
                 user_text=lounge_request_text,
-                start_visit=lambda actor_id, friend_id, topic: _start_private_lounge_visit(
-                    actor_id, friend_id, topic, conv_id=conv_id, ai_msg_id=ai_msg_id
-                ),
+                conv_id=conv_id,
+                ai_msg_id=ai_msg_id,
             )
 
             # 检测 [MOMENT:...] 朋友圈指令
@@ -4054,28 +2634,24 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
 
             # 推送 [TOY:x] 指令到前端
             if toy_matches and allow_legacy_toy():
-                toy_data = {'type': 'toy_command', 'commands': toy_matches, 'msg_id': ai_msg_id, 'epoch': __import__('toy_profiles').state()['epoch']}
-                await _q.put(toy_data)
-                await manager.broadcast({"type": "toy_command", "data": toy_data})
-                await _toy_sys_msg(conv_id, toy_matches)
+                await publish_toy_command(_q, conv_id, ai_msg_id, toy_matches)
 
             # 推送 [PET:xxx] 桌宠指令到前端
-            if pet_matches and _is_pet_available():
-                await manager.broadcast({"type": "pet_command", "data": {"action": pet_matches[-1].lower()}})
+            await publish_pet_command(pet_matches)
 
             # [CAM_CHECK] 服务端直接触发，前端只显示 UI 指示器
             if cam_triggered:
                 cam_data = build_monitor_alert_data('监控查看', type='cam_check', conv_id=conv_id, model_key=model_key, msg_id=ai_msg_id)
                 await _q.put(cam_data)
                 await manager.broadcast({"type": "cam_check", "data": cam_data})
-                spawn_generation_task(_delayed_cam_check(conv_id, model_key), background=True)
+                spawn_generation_task(chat_context._delayed_cam_check(conv_id, model_key), background=True)
 
             # [POI_SEARCH] 搜索周边 → 携带结果自动追加一轮 Core 回复
             if poi_matches:
                 poi_data = {'type': 'poi_search', 'conv_id': conv_id, 'categories': poi_matches, 'msg_id': ai_msg_id}
                 await _q.put(poi_data)
                 await manager.broadcast({"type": "poi_search", "data": poi_data})
-                spawn_generation_task(perform_poi_check(conv_id, model_key, poi_matches), background=True)
+                spawn_generation_task(chat_context.perform_poi_check(conv_id, model_key, poi_matches), background=True)
 
             if web_search_matches or web_extract_matches:
                 web_data = {
@@ -4087,29 +2663,23 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
                 }
                 await _q.put(web_data)
                 await manager.broadcast({"type": "web_search", "data": web_data})
-                await _web_search_sys_msg(conv_id, web_search_matches, web_extract_matches, after_msg_id=ai_msg_id)
-                spawn_generation_task(perform_web_search_check(conv_id, model_key, web_search_matches, web_extract_matches), background=True)
+                await chat_context._web_search_sys_msg(conv_id, web_search_matches, web_extract_matches, after_msg_id=ai_msg_id)
+                spawn_generation_task(chat_context.perform_web_search_check(conv_id, model_key, web_search_matches, web_extract_matches), background=True)
 
             # [查看动态:n] 查看设备活动摘要 → 携带摘要自动追加一轮 Core 回复
             if activity_n > 0:
                 activity_data = {'type': 'activity_check', 'conv_id': conv_id, 'n': activity_n, 'msg_id': ai_msg_id}
                 await _q.put(activity_data)
                 await manager.broadcast({"type": "activity_check", "data": activity_data})
-                spawn_generation_task(perform_activity_check(conv_id, model_key, activity_n), background=True)
+                spawn_generation_task(chat_context.perform_activity_check(conv_id, model_key, activity_n), background=True)
 
             # [视频电话] 延迟 10 秒后定向推送到最后发消息的客户端
             if video_call_triggered:
-                vc_data = {'type': 'video_call_incoming', 'conv_id': conv_id, 'msg_id': ai_msg_id}
-                await _q.put(vc_data)
-                await _video_call_incoming_sys_msg(conv_id)
-                spawn_generation_task(_delayed_video_call(vc_data), background=True)
+                await publish_video_call(_q, conv_id, ai_msg_id)
 
             # 推送音乐卡片
             if music_cards:
-                music_data = {'type': 'music', 'msg_id': ai_msg_id, 'cards': music_cards}
-                await _q.put(music_data)
-                await manager.broadcast({"type": "music", "data": music_data})
-                await _music_sys_msg(conv_id, music_cards)
+                await publish_music_cards(_q, conv_id, ai_msg_id, music_cards)
 
             if image_gen_prompt:
                 spawn_generation_task(_do_image_gen(conv_id, ai_msg_id, image_gen_prompt, image_gen_is_selfie, user_references=user_ref_images), background=True)
@@ -4174,7 +2744,7 @@ async def stream_read_stamp_reply(*, target, conv_model, body, state) -> Streami
             user_emoji = str(item["emoji"])
             break
 
-    model_key, aion_from_pool = _resolve_private_chat_model(
+    model_key, aion_from_pool = chat_context._resolve_private_chat_model(
         conv_model or default_model_key(),
         allow_random=True,
     )
