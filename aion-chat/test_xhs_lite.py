@@ -17,8 +17,12 @@ import autonomy
 import autonomy_niches
 import context_builder
 import link_preview
+import xhs.cache as xhs_cache
 import xhs.client as xhs_client
 import xhs.config as xhs_config
+import xhs.logs as xhs_logs
+import xhs.media as xhs_media
+import xhs.roam as xhs_roam
 import xhs_lite
 
 
@@ -55,10 +59,10 @@ class XhsConfigStoreTests(unittest.IsolatedAsyncioTestCase):
         self._root = Path(self._tmp.name)
         self._patches = [
             patch.object(xhs_config, "RUNTIME_STATE_PATH", self._root / "xhs_lite_runtime.json"),
-            patch.object(xhs_lite, "LOG_PATH", self._root / "xhs_lite_runs.jsonl"),
+            patch.object(xhs_logs, "LOG_PATH", self._root / "xhs_lite_runs.jsonl"),
             patch.object(xhs_lite, "MENTIONS_STATE_PATH", self._root / "xhs_lite_mentions_state.json"),
             patch.object(xhs_config, "ROAM_STATE_PATH", self._root / "xhs_lite_roam_state.json"),
-            patch.object(xhs_lite, "NOTE_CACHE_PATH", self._root / "xhs_lite_note_cache.json"),
+            patch.object(xhs_cache, "NOTE_CACHE_PATH", self._root / "xhs_lite_note_cache.json"),
         ]
         self._store_originals = _isolate_store(self._root)
         for p in self._patches:
@@ -151,10 +155,10 @@ class XhsReadFailureTests(unittest.IsolatedAsyncioTestCase):
         xhs_client._LAST_XHS_REQUEST_AT = 0.0
         self._patches = [
             patch.object(xhs_config, "RUNTIME_STATE_PATH", self._root / "xhs_lite_runtime.json"),
-            patch.object(xhs_lite, "LOG_PATH", self._root / "xhs_lite_runs.jsonl"),
+            patch.object(xhs_logs, "LOG_PATH", self._root / "xhs_lite_runs.jsonl"),
             patch.object(xhs_lite, "MENTIONS_STATE_PATH", self._root / "xhs_lite_mentions_state.json"),
             patch.object(xhs_config, "ROAM_STATE_PATH", self._root / "xhs_lite_roam_state.json"),
-            patch.object(xhs_lite, "NOTE_CACHE_PATH", self._root / "xhs_lite_note_cache.json"),
+            patch.object(xhs_cache, "NOTE_CACHE_PATH", self._root / "xhs_lite_note_cache.json"),
         ]
         self._store_originals = _isolate_store(Path(self._tmp.name))
         for p in self._patches:
@@ -208,7 +212,7 @@ class XhsReadFailureTests(unittest.IsolatedAsyncioTestCase):
             "risk_cooldown_minutes": 120,
         })
         worker_mock = AsyncMock(side_effect=xhs_lite.XhsApiError("登录已过期", "LOGIN_EXPIRED"))
-        with patch.object(xhs_lite, "actor_label", return_value="Test actor"), \
+        with patch.object(xhs_roam, "actor_label", return_value="Test actor"), \
              patch.object(xhs_client, "_run_worker", new=worker_mock), \
              patch.object(xhs_lite.asyncio, "sleep", new=AsyncMock()):
             with self.assertRaisesRegex(RuntimeError, "登录已过期"):
@@ -256,7 +260,7 @@ class XhsReadFailureTests(unittest.IsolatedAsyncioTestCase):
 
         # Real 300012 or 461 trips circuit breaker
         risk_mock = AsyncMock(side_effect=xhs_lite.XhsApiError("触发安全限制", "RISK_300012"))
-        with patch.object(xhs_lite, "actor_label", return_value="Test actor"), \
+        with patch.object(xhs_roam, "actor_label", return_value="Test actor"), \
              patch.object(xhs_client, "_run_worker", new=risk_mock), \
              patch.object(xhs_lite.asyncio, "sleep", new=AsyncMock()):
             with self.assertRaisesRegex(RuntimeError, "安全限制"):
@@ -272,10 +276,10 @@ class XhsAntiRiskPacingTests(unittest.IsolatedAsyncioTestCase):
         xhs_client._LAST_XHS_REQUEST_AT = 0.0
         self._patches = [
             patch.object(xhs_config, "RUNTIME_STATE_PATH", self._root / "xhs_lite_runtime.json"),
-            patch.object(xhs_lite, "LOG_PATH", self._root / "xhs_lite_runs.jsonl"),
+            patch.object(xhs_logs, "LOG_PATH", self._root / "xhs_lite_runs.jsonl"),
             patch.object(xhs_lite, "MENTIONS_STATE_PATH", self._root / "xhs_lite_mentions_state.json"),
             patch.object(xhs_config, "ROAM_STATE_PATH", self._root / "xhs_lite_roam_state.json"),
-            patch.object(xhs_lite, "NOTE_CACHE_PATH", self._root / "xhs_lite_note_cache.json"),
+            patch.object(xhs_cache, "NOTE_CACHE_PATH", self._root / "xhs_lite_note_cache.json"),
         ]
         self._store_originals = _isolate_store(Path(self._tmp.name))
         for p in self._patches:
@@ -349,11 +353,12 @@ class XhsMentionFlowTests(unittest.IsolatedAsyncioTestCase):
         xhs_client._LAST_XHS_REQUEST_AT = 0.0
         self._patches = [
             patch.object(xhs_config, "RUNTIME_STATE_PATH", root / "xhs_lite_runtime.json"),
-            patch.object(xhs_lite, "LOG_PATH", root / "xhs_lite_runs.jsonl"),
+            patch.object(xhs_logs, "LOG_PATH", root / "xhs_lite_runs.jsonl"),
             patch.object(xhs_lite, "MENTIONS_STATE_PATH", root / "xhs_lite_mentions_state.json"),
             patch.object(xhs_config, "ROAM_STATE_PATH", root / "xhs_lite_roam_state.json"),
-            patch.object(xhs_lite, "NOTE_CACHE_PATH", root / "xhs_lite_note_cache.json"),
+            patch.object(xhs_cache, "NOTE_CACHE_PATH", root / "xhs_lite_note_cache.json"),
             patch.object(xhs_lite, "actor_label", side_effect=lambda a: "Aion" if a == "aion" else "Connor"),
+            patch.object(xhs_roam, "actor_label", side_effect=lambda a: "Aion" if a == "aion" else "Connor"),
         ]
         self._store_originals = _isolate_store(Path(self._tmp.name))
         for p in self._patches:
@@ -397,7 +402,7 @@ class XhsMentionFlowTests(unittest.IsolatedAsyncioTestCase):
             worker_mock.assert_not_called()
 
         # 3) infer from local log file
-        xhs_lite.LOG_PATH.write_text(
+        xhs_logs.LOG_PATH.write_text(
             json.dumps({
                 "target": {"user_id": "65a776770000000008005bb6", "nickname": "一头小鬣狗"},
             }, ensure_ascii=False) + "\n",
@@ -413,7 +418,7 @@ class XhsMentionFlowTests(unittest.IsolatedAsyncioTestCase):
             worker_mock.assert_not_called()
 
         # 4) fallback to worker search when no log & no cache
-        xhs_lite.LOG_PATH.unlink()
+        xhs_logs.LOG_PATH.unlink()
         xhs_lite.save_config({"target_user_id": "1742747953", "target_resolved_user_id": "", "target_nickname": ""})
         worker_mock = AsyncMock(return_value={
             "feeds": [{"note_id": "n1", "author_id": "65a776770000000008005bb6", "author": "一头小鬣狗"}]
@@ -752,14 +757,15 @@ class XhsImageAttachmentTests(unittest.IsolatedAsyncioTestCase):
         xhs_client._LAST_XHS_REQUEST_AT = 0.0
         self._patches = [
             patch.object(xhs_config, "RUNTIME_STATE_PATH", self._root / "xhs_lite_runtime.json"),
-            patch.object(xhs_lite, "LOG_PATH", self._root / "xhs_lite_runs.jsonl"),
+            patch.object(xhs_logs, "LOG_PATH", self._root / "xhs_lite_runs.jsonl"),
             patch.object(xhs_lite, "MENTIONS_STATE_PATH", self._root / "xhs_lite_mentions_state.json"),
             patch.object(xhs_config, "ROAM_STATE_PATH", self._root / "xhs_lite_roam_state.json"),
-            patch.object(xhs_lite, "NOTE_CACHE_PATH", self._root / "xhs_lite_note_cache.json"),
-            patch.object(xhs_lite, "XHS_IMAGES_DIR", self._uploads / "xhs-images"),
-            patch.object(xhs_lite, "XHS_CARD_IMAGES_DIR", self._uploads / "xhs-cards"),
+            patch.object(xhs_cache, "NOTE_CACHE_PATH", self._root / "xhs_lite_note_cache.json"),
+            patch.object(xhs_media, "XHS_IMAGES_DIR", self._uploads / "xhs-images"),
+            patch.object(xhs_media, "XHS_CARD_IMAGES_DIR", self._uploads / "xhs-cards"),
             patch.object(ai_providers, "UPLOADS_DIR", self._uploads),
             patch.object(xhs_lite, "actor_label", side_effect=lambda a: "Aion" if a == "aion" else "Connor"),
+            patch.object(xhs_roam, "actor_label", side_effect=lambda a: "Aion" if a == "aion" else "Connor"),
         ]
         self._store_originals = _isolate_store(Path(self._tmp.name))
         for p in self._patches:
@@ -809,7 +815,7 @@ class XhsImageAttachmentTests(unittest.IsolatedAsyncioTestCase):
             "https://sns-webpic-qc.xhscdn.com/img4.png",
             "https://sns-webpic-qc.xhscdn.com/img5.png",
         ]
-        with patch.object(xhs_lite.httpx, "AsyncClient", FakeAsyncClient), \
+        with patch.object(xhs_media.httpx, "AsyncClient", FakeAsyncClient), \
              patch.object(xhs_lite.asyncio, "sleep", new=AsyncMock()):
             atts = await xhs_lite._download_xhs_images_as_attachments(urls, max_images=3)
 
@@ -825,7 +831,7 @@ class XhsImageAttachmentTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(loaded.format, "JPEG")
 
         # Disabled when max_images == 0
-        with patch.object(xhs_lite.httpx, "AsyncClient", FakeAsyncClient):
+        with patch.object(xhs_media.httpx, "AsyncClient", FakeAsyncClient):
             empty = await xhs_lite._download_xhs_images_as_attachments(urls, max_images=0)
         self.assertEqual(empty, [])
 
@@ -835,7 +841,7 @@ class XhsImageAttachmentTests(unittest.IsolatedAsyncioTestCase):
             "https://sns-webpic-qc.xhscdn.com/corrupt.jpg",
             "https://sns-webpic-qc.xhscdn.com/valid_after_fail.png",
         ]
-        with patch.object(xhs_lite.httpx, "AsyncClient", FakeAsyncClient), \
+        with patch.object(xhs_media.httpx, "AsyncClient", FakeAsyncClient), \
              patch.object(xhs_lite.asyncio, "sleep", new=AsyncMock()):
             partial = await xhs_lite._download_xhs_images_as_attachments(mixed, max_images=3)
         self.assertEqual(len(partial), 1)
@@ -934,7 +940,7 @@ class XhsImageAttachmentTests(unittest.IsolatedAsyncioTestCase):
         for idx in range(8):
             xhs_lite.append_log({"idx": idx}, max_entries=5)
 
-        lines = xhs_lite.LOG_PATH.read_text(encoding="utf-8").splitlines()
+        lines = xhs_logs.LOG_PATH.read_text(encoding="utf-8").splitlines()
         self.assertEqual(len(lines), 5)
         self.assertEqual([json.loads(line)["idx"] for line in lines], [3, 4, 5, 6, 7])
 
@@ -948,14 +954,15 @@ class XhsUpgradedFlowTests(unittest.IsolatedAsyncioTestCase):
         xhs_client._LAST_XHS_REQUEST_AT = 0.0
         self._patches = [
             patch.object(xhs_config, "RUNTIME_STATE_PATH", self._root / "xhs_lite_runtime.json"),
-            patch.object(xhs_lite, "LOG_PATH", self._root / "xhs_lite_runs.jsonl"),
+            patch.object(xhs_logs, "LOG_PATH", self._root / "xhs_lite_runs.jsonl"),
             patch.object(xhs_lite, "MENTIONS_STATE_PATH", self._root / "xhs_lite_mentions_state.json"),
             patch.object(xhs_config, "ROAM_STATE_PATH", self._root / "xhs_lite_roam_state.json"),
-            patch.object(xhs_lite, "NOTE_CACHE_PATH", self._root / "xhs_lite_note_cache.json"),
-            patch.object(xhs_lite, "XHS_IMAGES_DIR", self._uploads / "xhs-images"),
-            patch.object(xhs_lite, "XHS_CARD_IMAGES_DIR", self._uploads / "xhs-cards"),
+            patch.object(xhs_cache, "NOTE_CACHE_PATH", self._root / "xhs_lite_note_cache.json"),
+            patch.object(xhs_media, "XHS_IMAGES_DIR", self._uploads / "xhs-images"),
+            patch.object(xhs_media, "XHS_CARD_IMAGES_DIR", self._uploads / "xhs-cards"),
             patch.object(ai_providers, "UPLOADS_DIR", self._uploads),
             patch.object(xhs_lite, "actor_label", side_effect=lambda a: "Aion" if a == "aion" else "Connor"),
+            patch.object(xhs_roam, "actor_label", side_effect=lambda a: "Aion" if a == "aion" else "Connor"),
         ]
         self._store_originals = _isolate_store(Path(self._tmp.name))
         for p in self._patches:
@@ -1100,7 +1107,7 @@ class XhsUpgradedFlowTests(unittest.IsolatedAsyncioTestCase):
         chat_mock = AsyncMock(return_value={"id": "msg_001"})
 
         with patch.object(xhs_client, "_run_worker", new=AsyncMock(side_effect=fake_worker)), \
-             patch.object(xhs_lite, "_download_xhs_images_as_attachments", new=AsyncMock(return_value=[{"type": "image", "url": "/uploads/xhs-cards/pic1.jpg"}])), \
+             patch.object(xhs_roam, "_download_xhs_images_as_attachments", new=AsyncMock(return_value=[{"type": "image", "url": "/uploads/xhs-cards/pic1.jpg"}])), \
              patch("autonomy._ask_actor_json", new=ask_mock), \
              patch.object(autonomy_niches, "create_niche_card", new=niche_mock), \
              patch.object(autonomy, "_save_private_message", new=chat_mock), \
@@ -1158,7 +1165,7 @@ class XhsUpgradedFlowTests(unittest.IsolatedAsyncioTestCase):
             },
         })
         text = "小狗日记 http://xhslink.com/o/abc123 和另一条 http://xhslink.com/o/xyz999 复制后打开【小红书】查看笔记！"
-        with patch.object(xhs_lite.httpx, "AsyncClient", FakeRedirectClient), \
+        with patch.object(xhs_media.httpx, "AsyncClient", FakeRedirectClient), \
              patch.object(xhs_client, "_run_worker", new=worker_mock), \
              patch.object(xhs_lite, "_download_xhs_images_as_attachments", new=AsyncMock(return_value=[{"type": "image", "url": "/uploads/xhs-cards/dog.jpg"}])), \
              patch.object(xhs_lite.asyncio, "sleep", new=AsyncMock()):
@@ -1182,7 +1189,7 @@ class XhsUpgradedFlowTests(unittest.IsolatedAsyncioTestCase):
         lp_mock.assert_not_called()
 
         # Graceful fallback when worker raises
-        with patch.object(xhs_lite.httpx, "AsyncClient", FakeRedirectClient), \
+        with patch.object(xhs_media.httpx, "AsyncClient", FakeRedirectClient), \
              patch.object(xhs_client, "_run_worker", new=AsyncMock(side_effect=RuntimeError("network timeout"))), \
              patch.object(xhs_lite.asyncio, "sleep", new=AsyncMock()):
             fallback = await xhs_lite.resolve_xhs_share_card(
@@ -1300,6 +1307,146 @@ class XhsUpgradedFlowTests(unittest.IsolatedAsyncioTestCase):
             "先复制文字，再进【小红书】看看这篇宝贝笔记~\n再试试看！"
         )
         self.assertEqual(xhs_lite.strip_xhs_share_text(new_phrase_text, [untitled_card]), "再试试看！")
+
+
+class XhsRoamCharacterizationTests(unittest.IsolatedAsyncioTestCase):
+    """Behavioural baseline for the roam / publish split (P4-T07)."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self._root = Path(self._tmp.name)
+        xhs_client._LAST_XHS_REQUEST_AT = 0.0
+        self._patches = [
+            patch.object(xhs_config, "RUNTIME_STATE_PATH", self._root / "xhs_lite_runtime.json"),
+            patch.object(xhs_logs, "LOG_PATH", self._root / "xhs_lite_runs.jsonl"),
+            patch.object(xhs_config, "ROAM_STATE_PATH", self._root / "xhs_lite_roam_state.json"),
+            patch.object(xhs_lite, "actor_label", side_effect=lambda a: "Aion" if a == "aion" else "Connor"),
+            patch.object(xhs_roam, "actor_label", side_effect=lambda a: "Aion" if a == "aion" else "Connor"),
+        ]
+        self._store_originals = _isolate_store(self._root)
+        for p in self._patches:
+            p.start()
+
+    def tearDown(self):
+        for p in reversed(self._patches):
+            p.stop()
+        _restore_store(self._store_originals)
+        self._tmp.cleanup()
+
+    async def test_roam_plan_prompt_and_route_normalization(self):
+        ask_mock = AsyncMock(return_value={
+            "route": "search_topic", "keyword": "露营咖啡", "reason": "想看看",
+        })
+        with patch("autonomy._ask_actor_json", new=ask_mock), \
+             patch.object(xhs_lite.asyncio, "sleep", new=AsyncMock()):
+            plan = await xhs_lite._ask_actor_roam_plan(
+                "aion",
+                {"target_user_id": "65a776770000000008005bb6", "target_nickname": "小鬣狗"},
+                [{"route": "search_topic", "keyword": "露营", "title": "露营装备"}],
+            )
+        self.assertEqual(plan["route"], "search_topic")
+        self.assertEqual(plan["keyword"], "露营咖啡")
+        instruction = ask_mock.await_args.args[1]
+        self.assertIn("小鬣狗", instruction)
+        self.assertIn("target_profile", instruction)
+        self.assertIn("「露营」", instruction)
+
+        # A target profile plan without a keyword is not a valid search route.
+        ask_mock = AsyncMock(return_value={"route": "target_profile", "keyword": "", "reason": "看主页"})
+        with patch("autonomy._ask_actor_json", new=ask_mock):
+            plan = await xhs_lite._ask_actor_roam_plan(
+                "aion", {"target_nickname": "小鬣狗"}, [],
+            )
+        self.assertEqual(plan, {"route": "target_profile", "keyword": "", "reason": "看主页"})
+
+        # With no target the plan is forced onto free search, defaulting the keyword.
+        ask_mock = AsyncMock(return_value={"route": "target_profile", "keyword": "", "reason": "随便"})
+        with patch("autonomy._ask_actor_json", new=ask_mock):
+            plan = await xhs_lite._ask_actor_roam_plan("connor", {}, [])
+        self.assertEqual(plan["route"], "search_topic")
+        self.assertEqual(plan["keyword"], "日常有趣")
+        self.assertNotIn("去「", ask_mock.await_args.args[1])
+
+    def test_roam_error_payload_shape_is_stable(self):
+        started = time.time() - 1.5
+        payload = xhs_lite._roam_error_payload(
+            "connor", "free_search", RuntimeError("风控"), manual=True, started=started,
+        )
+        self.assertEqual(payload["mode"], "free_search")
+        self.assertEqual(payload["actor"], "connor")
+        self.assertEqual(payload["actor_name"], "Connor")
+        self.assertEqual(payload["status"], "blocked")
+        self.assertIs(payload["wrote"], False)
+        self.assertIs(payload["manual"], True)
+        self.assertEqual(payload["error"], "风控")
+        self.assertGreaterEqual(payload["elapsed_seconds"], 1.0)
+
+    async def test_profile_roam_reply_and_comment_paths_record_writes(self):
+        xhs_lite.save_config({
+            "enabled": True,
+            "cookie": "a1=offline",
+            "target_user_id": "65a776770000000008005bb6",
+            "target_nickname": "一头小鬣狗",
+            "allow_write_comments": True,
+            "max_writes_per_day": 5,
+            "comment_signature_template": " ——{actor_name}",
+        })
+        note_id = "6b9999990000000000000001"
+
+        async def fake_worker(endpoint, body, **kwargs):
+            if endpoint == "user-profile":
+                return {
+                    "success": True,
+                    "basic_info": {"user_id": "65a776770000000008005bb6", "nickname": "一头小鬣狗"},
+                    "notes": [{"note_id": note_id, "title": "新帖", "author_id": "65a776770000000008005bb6", "xsec_token": "tok"}],
+                }
+            if endpoint == "get-feed-detail":
+                return {
+                    "success": True,
+                    "data": {
+                        "note": {
+                            "note_id": note_id,
+                            "title": "新帖",
+                            "author": "一头小鬣狗",
+                            "author_id": "65a776770000000008005bb6",
+                            "xsec_token": "tok",
+                        },
+                        "comments": {"list": [{"comment_id": "cmt_1", "author": "路人", "content": "好看", "likes": "1"}]},
+                    },
+                }
+            if endpoint in ("reply-comment", "post-comment"):
+                return {"success": True, "msg": "ok"}
+            self.fail(f"Unexpected worker endpoint: {endpoint}")
+
+        decision_mock = AsyncMock(side_effect=[
+            {"action": "reply", "comment_id": "cmt_1", "comment": "谢谢喜欢", "reason": "回复评论"},
+            {"action": "comment", "comment_id": "", "comment": "拍得真好", "reason": "留言"},
+        ])
+        with patch.object(xhs_client, "_run_worker", new=AsyncMock(side_effect=fake_worker)) as worker_mock, \
+             patch.object(xhs_roam, "_download_xhs_images_as_attachments", new=AsyncMock(return_value=[])), \
+             patch("autonomy._ask_actor_json", new=decision_mock), \
+             patch.object(xhs_lite.asyncio, "sleep", new=AsyncMock()):
+            res_reply = await xhs_lite.run_actor_roam("aion", manual=True, mode="profile")
+            res_comment = await xhs_lite.run_actor_roam("connor", manual=True, mode="profile")
+
+        self.assertEqual(res_reply["status"], "replied")
+        self.assertTrue(res_reply["wrote"])
+        self.assertTrue(res_reply["comment_text"].endswith("——Aion"))
+        reply_call = next(c for c in worker_mock.await_args_list if c.args[0] == "reply-comment")
+        self.assertEqual(reply_call.args[1]["feed_id"], note_id)
+        self.assertEqual(reply_call.args[1]["comment_id"], "cmt_1")
+        self.assertTrue(reply_call.args[1]["content"].endswith("——Aion"))
+
+        self.assertEqual(res_comment["status"], "commented")
+        self.assertTrue(res_comment["wrote"])
+        self.assertTrue(res_comment["comment_text"].endswith("——Connor"))
+        post_call = next(c for c in worker_mock.await_args_list if c.args[0] == "post-comment")
+        self.assertEqual(post_call.args[1]["feed_id"], note_id)
+        self.assertTrue(post_call.args[1]["content"].endswith("——Connor"))
+
+        state = xhs_lite.load_roam_state()
+        self.assertEqual(state["commented_notes"][note_id]["actors"], ["aion", "connor"])
+        self.assertEqual(state["daily_counts"][xhs_lite._today_str()]["writes"], 2)
 
 
 if __name__ == "__main__":

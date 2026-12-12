@@ -35,6 +35,19 @@ _IDENTITY_NAMES = (
     "_compute_read_delay",
     "_compute_write_delay",
     "_worker_subprocess_env",
+    "run_actor_roam",
+    "_ask_actor_roam_plan",
+    "_ask_actor_decision",
+    "_run_target_profile_roam",
+    "_run_free_search_roam",
+    "post_comment",
+    "reply_comment",
+    "record_comment_write",
+    "append_log",
+    "read_logs",
+    "LOG_PATH",
+    "NOTE_CACHE_PATH",
+    "_download_xhs_images_as_attachments",
 )
 
 
@@ -118,3 +131,31 @@ def test_package_login_without_cookie_keeps_its_reason(isolated_data_dir):
 
     with pytest.raises(RuntimeError, match="未配置小红书 cookie"):
         asyncio.run(xhs.check_login())
+
+
+def test_run_once_route_keeps_manual_roam_contract(app_client, monkeypatch):
+    """HTTP seam: /api/xhs-lite/run-once still triggers a manual roam entry."""
+    import xhs_lite
+
+    seen = {}
+
+    async def fake_roam(actor, *, manual=False, mode="auto", deliver_outputs=False):
+        seen.update(
+            actor=actor, manual=manual, mode=mode, deliver_outputs=deliver_outputs,
+        )
+        return {"mode": "free_search", "status": "browsed", "wrote": False}
+
+    monkeypatch.setattr(xhs_lite, "run_actor_roam", fake_roam)
+
+    resp = app_client.post(
+        "/api/xhs-lite/run-once", json={"actor": "connor", "mode": "free"},
+    )
+
+    assert resp.status_code == 200
+    assert resp.json() == {
+        "ok": True,
+        "result": {"mode": "free_search", "status": "browsed", "wrote": False},
+    }
+    assert seen == {
+        "actor": "connor", "manual": True, "mode": "free", "deliver_outputs": True,
+    }
