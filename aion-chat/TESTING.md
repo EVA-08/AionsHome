@@ -60,6 +60,27 @@ python -m pytest -m smoke
 测试）会被视为失败。只有调用 `check` 时额外传入了 pytest 过滤参数（例如 `-k`）导致
 smoke 被筛掉，脚本才接受退出码 5。
 
+## P6 结构守卫与标准门禁
+
+P6 删除了旧的 `ai_providers.py`，把聊天业务层收口到 `chat_runtime/`。以下守卫都在默认套件中运行，只读源码（`ast`）或启动子进程，不访问网络或数据库：
+
+- **旧模块不存在 / 禁止 import**：`test_structural_guard.py` 把 `ai_providers.py` 列入 `FORBIDDEN_ROOT_MODULES`，并静态扫描全仓库（生产 + 测试）不得 import 它；`test_p3_acceptance.py` 与 `test_chat_runtime_package.py` 再用子进程断言 `find_spec` 为 `None`、模块不可导入。
+- **Provider 边界**：`test_p3_acceptance.py` 用 AST 审计 `providers/` 不得 import `ai_providers` / `ai_runtime` / `chat_runtime`（函数内惰性 import 也算违规），并用子进程确认 `import providers` 后 `config`、旧模块、`ai_runtime`、`chat_runtime` 均未加载；同时断言 `chat_runtime` 无 `httpx.AsyncClient(` / `subprocess.*` / `websockets.connect(`，外部调用只在 `providers/`。
+- **`chat_runtime` 规模与形态**：`test_structural_guard.py` 把 `chat_runtime` 纳入普通运行时包，每个模块 ≤1000 行，并禁止模块级 `__getattr__` 与纯 re-export shim（包根 `__init__.py` 的公开 re-export 除外）。
+- **行为与导入契约**：`test_chat_runtime_package.py` 固定兼容名字集合，验证导入不触发 npm 查询、原始响应清理或 Registry 构建；`test_core_install_acceptance.py` 继续覆盖 core 安装的启动验收。
+
+**标准门禁**：`scripts/check.sh`（POSIX）或 `scripts\check.ps1`（Windows）运行默认套件 + smoke，任一步失败立即非零。Provider 契约与核心验收可显式选择：
+
+```bash
+cd aion-chat
+python -m pytest -q test_p3_acceptance.py test_p3_convergence.py test_p3_fallbacks.py \
+  test_p3_provider_chat.py test_p3_provider_chat_http.py test_p3_provider_tts.py \
+  test_p3_provider_asr.py test_p3_provider_image.py test_p3_provider_search.py \
+  test_p3_embedding_provider.py test_p3_cli_chat.py test_p3_image_cli.py \
+  test_p3_sentinel.py test_structural_guard.py test_core_install_acceptance.py \
+  test_chat_runtime_package.py
+```
+
 ## 配置与密钥
 
 服务运行时只读 `aion-chat/data/config.json`（非密钥覆盖项）与

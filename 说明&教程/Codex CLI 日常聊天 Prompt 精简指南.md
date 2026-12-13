@@ -249,7 +249,7 @@ skills.config = [
 
 | 文件 | 本次相关内容 |
 |---|---|
-| `aion-chat/ai_providers.py` | 日常聊天命令、隔离环境、Skills 禁用、应用能力指令 |
+| `aion-chat/chat_runtime/codex.py` | 日常聊天命令、隔离环境、Skills 禁用、应用能力指令（进程/环境原语在 `ai_runtime.py`） |
 | `aion-chat/codex_chat_profile.py` | 生成聊天专用模型目录副本 |
 | `aion-chat/prompts/codex_companion_base.md` | 短的陪伴聊天基础指令，之前已添加 |
 | `aion-chat/codex_app_server.py` | 原有传输层，继续直接发送 `localImage` |

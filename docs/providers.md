@@ -7,7 +7,8 @@ do not open HTTP/WebSocket connections or start CLI processes themselves.
 
 ```
 caller
-  → business module (old entry point: stream_ai, synthesize_text_to_mp3, …)
+  → chat_runtime (chat entry points: stream_ai, simple_ai_call, …)
+    / other business modules (synthesize_text_to_mp3, generate_image, …)
   → ProviderRegistry (readiness, defaults, explicit fallback, UsageSink)
   → Adapter (providers/<capability>/…)
   → external service / local CLI
@@ -82,25 +83,30 @@ registry resolves `chat(model_key)`, `tts(voice)`, `asr(provider_id)`,
 
 ## Compatibility entry points
 
-Callers keep importing the old names; these are thin delegates only:
+Callers keep importing the old names; these are thin delegates only. Chat
+compatibility names live in the `aion-chat/chat_runtime/` business package; the
+other capabilities keep their names in their own business modules:
 
-- chat: `stream_ai`, `simple_ai_call`, `call_gemini`, `call_vertex`,
-  `call_custom_openai`, `call_custom_openai_completion`, `call_codex_cli`,
-  `call_antigravity_acp`, `call_codex_sentinel`, `build_multimodal_messages`,
-  `build_gemini_contents`, `CLI_STATUS_PREFIX`, `StreamActivity`, think-tag
-  filtering.
+- chat (`chat_runtime`): `stream_ai`, `simple_ai_call`, `call_gemini`,
+  `call_vertex`, `call_custom_openai`, `call_custom_openai_completion`,
+  `call_codex_cli`, `call_antigravity_acp`, `call_codex_sentinel`,
+  `build_multimodal_messages`, `build_gemini_contents`, `CLI_STATUS_PREFIX`,
+  `StreamActivity`, think-tag filtering.
 - tts: `synthesize_text_to_mp3`, `_request_tts_audio`, `TTSStreamer`.
 - asr: `transcribe_audio`.
 - image: `generate_image`, `generate_chat_image`, `describe_image_routes`.
 - embedding: `get_embedding`.
 - search: `tavily_search`, `tavily_extract`, `run_web_commands`.
 
-`ai_providers.py` contains no provider branch that selects a transport, no
-`httpx` calls, no subprocess calls and no per-adapter `@logged_ai_call`
-decorators. Process/environment helpers that still belong to the business side
-(Codex environment construction, CLI event bridging) live in `ai_runtime.py`;
-the compatibility wrappers call into that module so the old AI provider module
-stays free of those I/O primitives. Codex CLI discovery is shared through
+`chat_runtime` contains no provider branch that selects a transport, no `httpx`
+calls, no subprocess calls and no per-adapter `@logged_ai_call` decorators. Its
+helpers are split by responsibility (`entrypoints`, `attachments`, `streaming`,
+`codex`, `device_context`, `sentinel`, `raw_responses`, `registry`; see
+`docs/architecture/p6-chat-runtime.md`). Process/environment helpers that
+belong to the business side (Codex environment construction, CLI event
+bridging) live in `ai_runtime.py`; the compatibility wrappers call into that
+module so the business runtime stays free of those I/O primitives. Codex CLI
+discovery is shared through
 `providers/codex_paths.py`, so the Flow AI adapter can resolve the script and
 `CODEX_HOME` without importing the business layer;
 `ai_runtime.find_codex_script` delegates to it. FFmpeg audio conversion is split
