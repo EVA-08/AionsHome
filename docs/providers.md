@@ -19,6 +19,16 @@ starts a subprocess or writes a file. The business layer composes a registry
 from a read-only config snapshot, a `get_secret(name)` callable and optional
 probes/transports.
 
+The provider boundary is precise: `providers/` must not import the deleted
+legacy business module, `ai_runtime`, or `chat_runtime` (statically or inside a
+function). The pre-existing P3 lazy-injection defaults are explicit, documented
+exceptions outside P6's scope: `providers/cli.py`, `providers/image/codex.py`
+and `providers/image/flowai_session.py` lazily import `codex_image_gen` /
+`codex_app_server`. P6's spec only removed the Flow AI → legacy-module edge, so
+do not treat these as a pattern for new code. The `chat_runtime` → `memory`
+sentinel-vision seam is documented in
+`docs/architecture/p6-chat-runtime.md`.
+
 ## Capabilities and adapters
 
 | Capability | Adapters | External boundary |
@@ -109,8 +119,10 @@ module so the business runtime stays free of those I/O primitives. Codex CLI
 discovery is shared through
 `providers/codex_paths.py`, so the Flow AI adapter can resolve the script and
 `CODEX_HOME` without importing the business layer;
-`ai_runtime.find_codex_script` delegates to it. FFmpeg audio conversion is split
-by purpose:
+`ai_runtime.find_codex_script` delegates to it. Both entry points use the same
+project-local root (`<repo>/Connor-Codex`); see
+`docs/architecture/p6-chat-runtime.md` for the deliberate correction. FFmpeg
+audio conversion is split by purpose:
 ASR PCM normalization belongs to the ASR adapter
 (`providers/asr/base.py::to_pcm`), while `ai_runtime.openai_input_audio` is the
 chat-attachment conversion and stays in the business layer. There is no

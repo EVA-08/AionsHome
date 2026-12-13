@@ -9,98 +9,22 @@ registry factory.
 Importing :mod:`chat_runtime` performs no Codex/package-manager discovery, no raw-response
 cleanup and no config snapshot.  The registry and ``_CODEX_SCRIPT`` resolve
 lazily on first use.
+
+Only the documented compatibility surface is re-exported here; helpers stay in
+their defining sibling modules.
 """
 
 from __future__ import annotations
 
-# Compatibility names that used to be attributes of the former business module.
-import asyncio
-import base64
-import hashlib
-import io
-import json
-import mimetypes
-import os
-import re
-import shutil
-import tempfile
-import time
-import uuid
-from pathlib import Path
-
-import ai_runtime
 import antigravity_acp
 import antigravity_cli
-from codex_app_server import stream_codex_app_server
-from config import (
-    ALBUM_IMAGES_DIR,
-    CODEX_UPLOADS_DIR,
-    DATA_DIR,
-    SCREENSHOTS_DIR,
-    SETTINGS,
-    UPLOADS_DIR,
-    antigravity_model_supports_audio,
-    config_snapshot,
-    get_key,
-    get_sentinel_config,
-    is_model_deprecated,
-    model_catalog_entries,
-    model_config,
-    openai_compatible_url,
-    resolve_model_key,
-)
-from generation_control import own_stream
-from providers import (
-    ActivityChunk,
-    CancelledError as ProviderCancelledError,
-    ChatMessage,
-    ChatPart,
-    ChatRequest,
-    ProviderError as RegistryProviderError,
-    ReasoningChunk,
-    StatusChunk,
-    TextChunk,
-    ToolCallChunk,
-    UsageChunk,
-    build_registry,
-    stream_fallback,
-)
-from providers.chat.cli_common import (
-    build_cli_prompt as _build_cli_prompt_impl,
-    collect_cli_media_paths as _collect_cli_media_paths_impl,
-    split_leading_system_messages as _split_leading_system_messages_impl,
-    strip_replacement_chars as _strip_replacement_chars_impl,
-)
+from config import get_key
+from providers import ChatMessage, ChatPart, ChatRequest, TextChunk
 from stream_safety import StreamActivity
-from system_logs import (
-    SystemLogUsageSink,
-    provider_call,
-    record_cli_prompt,
-    record_sent_messages,
-)
-
-from ai_runtime import (
-    build_codex_chat_command as _runtime_build_codex_chat_command,
-    build_codex_sentinel_command as _runtime_build_codex_sentinel_command,
-    find_codex_script as _runtime_find_codex_script,
-    openai_input_audio as _runtime_openai_input_audio,
-)
 
 from .attachments import (
-    _RelayAttachmentError,
     _attachment_file_ref,
-    _attachment_mime_type,
-    _build_custom_openai_request,
-    _chat_messages_for_gemini,
-    _custom_openai_request,
-    _decode_data_url,
-    _gemini_chat_request,
-    _gemini_log_messages,
-    _is_audio_attachment,
-    _openai_chat_message,
-    _openai_chat_request,
     _openai_input_audio,
-    _openai_route_config,
     _resolve_attachment_path,
     build_gemini_contents,
     build_multimodal_messages,
@@ -108,23 +32,14 @@ from .attachments import (
     prepare_image_context_attachment,
 )
 from .codex import (
-    _ANTIGRAVITY_CHAT_IDLE_TIMEOUT,
-    _ANTIGRAVITY_DEFAULT_PRINT_TIMEOUT,
-    _ANTIGRAVITY_PRINT_TIMEOUT_RE,
     _CODEX_CHAT_DEVELOPER_INSTRUCTIONS,
     _CODEX_CHAT_HOME,
     _CODEX_COMPANION_INSTRUCTIONS_FILE,
     _CODEX_HOME,
-    _CODEX_REASONING_SUMMARIES,
     _CODEX_SCRIPT,
-    _CODEX_SEMAPHORE,
-    _CODEX_SEMAPHORE_LIMIT,
-    _CODEX_SEMAPHORE_LOOP,
     _CODEX_SENTINEL_INSTRUCTIONS,
     _CODEX_WORKSPACE,
     _acp_adapter_options,
-    _acp_preflight,
-    _antigravity_print_timeout,
     _apply_codex_usage_meta,
     _build_cli_prompt,
     _build_codex_chat_command,
@@ -132,7 +47,6 @@ from .codex import (
     _build_codex_sentinel_command,
     _cli_chat_request,
     _codex_adapter_options,
-    _codex_cli_event_stream,
     _codex_max_concurrency,
     _codex_reasoning_summary,
     _codex_semaphore,
@@ -140,23 +54,13 @@ from .codex import (
     _collect_cli_image_paths,
     _collect_cli_media_paths,
     _find_codex_script,
-    _normalize_codex_app_server_usage,
     _sentinel_prompt,
     _split_codex_chat_messages,
-    _split_leading_system_messages_impl,
-    _strip_replacement_chars,
-    _strip_replacement_chars_impl,
-    _usage_int,
     model_chat_idle_timeout,
 )
 from .device_context import with_current_device_context
 from .entrypoints import (
-    _CHAT_REQUEST_BUILDERS,
-    _attempt_config,
-    _build_cli_request,
-    _build_gemini_request,
     _build_relay_request,
-    _chunk_is_visible,
     _request_builder,
     _stream_ai_chunks,
     call_antigravity_acp,
@@ -176,175 +80,74 @@ from .raw_responses import (
     _save_model_raw_response,
     cleanup_model_raw_responses,
 )
-from .registry import (
-    _RUNTIME_REGISTRY,
-    _RUNTIME_REGISTRY_GENERATION,
-    _runtime_registry,
-)
+from .registry import _runtime_registry
 from .sentinel import _messages_have_images, _sentinel_describe_images
 from .streaming import (
     CLI_STATUS_PREFIX,
-    THINK_TAG_CLOSE,
-    THINK_TAG_OPEN,
     ThinkTagReasoningFilter,
-    _THINK_TAG_RE,
-    _THINKING_STATUS_PROVIDERS,
-    _USAGE_ACTIVITY_PROVIDERS,
-    _USAGE_MODE,
     _filter_think_tags,
-    _format_acp_error,
-    _format_codex_error,
     _format_custom_openai_error,
     _format_gemini_error,
-    _format_provider_error,
     _format_vertex_error,
     _map_chat_events,
     _stream_provider_chunks,
-    _tag_prefix_suffix_len,
     extract_think_tag_reasoning,
 )
 
 __all__ = [
-    # external compatibility attributes
-    "Path",
-    "SETTINGS",
-    "StreamActivity",
-    "SystemLogUsageSink",
-    "ai_runtime",
+    # modules that legacy tests patch through the compatibility name
     "antigravity_acp",
     "antigravity_cli",
-    "antigravity_model_supports_audio",
-    "asyncio",
-    "base64",
-    "build_registry",
-    "config_snapshot",
     "get_key",
-    "get_sentinel_config",
-    "hashlib",
-    "io",
-    "is_model_deprecated",
-    "json",
-    "mimetypes",
-    "model_catalog_entries",
-    "model_config",
-    "openai_compatible_url",
-    "os",
-    "own_stream",
-    "provider_call",
-    "record_cli_prompt",
-    "record_sent_messages",
-    "re",
-    "resolve_model_key",
-    "shutil",
-    "stream_codex_app_server",
-    "stream_fallback",
-    "tempfile",
-    "time",
-    "uuid",
-    # config path constants
-    "ALBUM_IMAGES_DIR",
-    "CODEX_UPLOADS_DIR",
-    "DATA_DIR",
-    "SCREENSHOTS_DIR",
-    "UPLOADS_DIR",
-    # provider contract names
-    "ActivityChunk",
+    # provider contract names used by callers/tests
     "ChatMessage",
     "ChatPart",
     "ChatRequest",
-    "ProviderCancelledError",
-    "ReasoningChunk",
-    "RegistryProviderError",
-    "StatusChunk",
     "TextChunk",
-    "ToolCallChunk",
-    "UsageChunk",
+    "StreamActivity",
     # attachments / requests
     "build_gemini_contents",
     "build_multimodal_messages",
     "filter_audio_attachments_for_model",
     "prepare_image_context_attachment",
-    "_RelayAttachmentError",
     "_attachment_file_ref",
-    "_attachment_mime_type",
-    "_build_custom_openai_request",
-    "_chat_messages_for_gemini",
-    "_custom_openai_request",
-    "_decode_data_url",
-    "_gemini_chat_request",
-    "_gemini_log_messages",
-    "_is_audio_attachment",
-    "_openai_chat_message",
-    "_openai_chat_request",
     "_openai_input_audio",
-    "_openai_route_config",
     "_resolve_attachment_path",
     # stream mapping / think tags / errors
     "CLI_STATUS_PREFIX",
-    "THINK_TAG_CLOSE",
-    "THINK_TAG_OPEN",
     "ThinkTagReasoningFilter",
     "extract_think_tag_reasoning",
-    "_THINK_TAG_RE",
-    "_THINKING_STATUS_PROVIDERS",
-    "_USAGE_ACTIVITY_PROVIDERS",
-    "_USAGE_MODE",
     "_filter_think_tags",
-    "_format_acp_error",
-    "_format_codex_error",
     "_format_custom_openai_error",
     "_format_gemini_error",
-    "_format_provider_error",
     "_format_vertex_error",
     "_map_chat_events",
     "_stream_provider_chunks",
-    "_tag_prefix_suffix_len",
     # Codex / ACP business assembly
-    "_ANTIGRAVITY_CHAT_IDLE_TIMEOUT",
-    "_ANTIGRAVITY_DEFAULT_PRINT_TIMEOUT",
-    "_ANTIGRAVITY_PRINT_TIMEOUT_RE",
     "_CODEX_CHAT_DEVELOPER_INSTRUCTIONS",
     "_CODEX_CHAT_HOME",
     "_CODEX_COMPANION_INSTRUCTIONS_FILE",
     "_CODEX_HOME",
-    "_CODEX_REASONING_SUMMARIES",
     "_CODEX_SCRIPT",
-    "_CODEX_SEMAPHORE",
-    "_CODEX_SEMAPHORE_LIMIT",
-    "_CODEX_SEMAPHORE_LOOP",
     "_CODEX_SENTINEL_INSTRUCTIONS",
     "_CODEX_WORKSPACE",
     "_acp_adapter_options",
-    "_acp_preflight",
-    "_antigravity_print_timeout",
     "_apply_codex_usage_meta",
     "_build_cli_prompt",
-    "_build_cli_prompt_impl",
     "_build_codex_chat_command",
     "_build_codex_chat_environment",
     "_build_codex_sentinel_command",
     "_cli_chat_request",
     "_codex_adapter_options",
-    "_codex_cli_event_stream",
     "_codex_max_concurrency",
     "_codex_reasoning_summary",
     "_codex_semaphore",
     "_codex_sentinel_adapter_options",
     "_collect_cli_image_paths",
     "_collect_cli_media_paths",
-    "_collect_cli_media_paths_impl",
     "_find_codex_script",
-    "_normalize_codex_app_server_usage",
-    "_runtime_build_codex_chat_command",
-    "_runtime_build_codex_sentinel_command",
-    "_runtime_find_codex_script",
-    "_runtime_openai_input_audio",
     "_sentinel_prompt",
     "_split_codex_chat_messages",
-    "_split_leading_system_messages_impl",
-    "_strip_replacement_chars",
-    "_strip_replacement_chars_impl",
-    "_usage_int",
     "model_chat_idle_timeout",
     # device context / sentinel
     "with_current_device_context",
@@ -357,16 +160,9 @@ __all__ = [
     "_save_model_raw_response",
     "cleanup_model_raw_responses",
     # registry
-    "_RUNTIME_REGISTRY",
-    "_RUNTIME_REGISTRY_GENERATION",
     "_runtime_registry",
     # entry points
-    "_CHAT_REQUEST_BUILDERS",
-    "_attempt_config",
-    "_build_cli_request",
-    "_build_gemini_request",
     "_build_relay_request",
-    "_chunk_is_visible",
     "_request_builder",
     "_stream_ai_chunks",
     "call_antigravity_acp",

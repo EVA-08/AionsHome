@@ -29,7 +29,7 @@ Registry 边界每次尝试记录一条 `UsageRecord` 的出口；业务侧 `Sys
 _Avoid_: 用量表、token 日志
 
 **Chat runtime（聊天业务运行时）**:
-`aion-chat/chat_runtime/`，聊天能力的业务层包：兼容入口、请求与附件归一化、流过滤（think-tag/状态行/错误文案）、Codex 业务装配、设备上下文、哨兵看图、原始响应留存与运行时 Registry 工厂。调用方向固定为 `callers -> chat_runtime -> providers`，外部调用只在 `providers/`。
+`aion-chat/chat_runtime/`，聊天能力的业务层包：兼容入口、请求与附件归一化、流过滤（think-tag/状态行/错误文案）、Codex 业务装配、设备上下文、哨兵看图、原始响应留存与运行时 Registry 工厂。调用方向固定为 `callers -> chat_runtime -> providers`，外部调用只在 `providers/`。`providers/` 不得 import 已删除的旧业务模块、`ai_runtime` 或 `chat_runtime`；P3 在 `providers/cli.py`、`providers/image/codex.py`、`providers/image/flowai_session.py` 中惰性 import `codex_image_gen` / `codex_app_server` 是 P6 范围外的明确例外。`chat_runtime` 对 `memory` 哨兵看图的惰性调用是已记录的反向缝隙，见 `docs/architecture/p6-chat-runtime.md`。
 _Avoid_: AI provider 模块、旧 `ai_providers.py`
 
 **Compatibility entry point（兼容入口）**:

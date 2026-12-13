@@ -61,8 +61,13 @@ def model_chat_idle_timeout(model_key: str) -> float | None:
 
 # ── Codex CLI discovery (lazy) ────────────────────────────────
 def _find_codex_script() -> str | None:
-    """Compatibility alias; discovery lives in :mod:`ai_runtime`."""
-    return ai_runtime.find_codex_script(Path(__file__).resolve().parents[2])
+    """Compatibility alias; discovery lives in :mod:`ai_runtime`.
+
+    ``find_codex_script`` treats its argument as the directory whose *parent*
+    holds ``Connor-Codex``.  Pass ``aion-chat`` so the project-local install is
+    ``<repo>/Connor-Codex`` -- the same root the Flow AI adapter resolves.
+    """
+    return ai_runtime.find_codex_script(Path(__file__).resolve().parents[1])
 
 
 class _LazyCodexScript:

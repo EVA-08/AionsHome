@@ -64,6 +64,29 @@ from .streaming import (
 )
 
 # ── Gemini / Vertex compatibility delegates ───────
+async def _stream_provider_compat(
+    provider: str,
+    model: str,
+    messages: list,
+    meta: dict,
+    request,
+    log_messages=None,
+):
+    """Stream one provider turn, yielding normalized compatibility chunks.
+
+    Gemini/Vertex pass ``log_messages`` for the legacy sent-message log; the
+    CLI adapters do not.  ``provider_call`` / ``record_sent_messages`` /
+    ``_runtime_registry`` stay module-level so existing patches keep working.
+    """
+    async with provider_call(provider, model=model, messages=messages, meta=meta) as tracker:
+        if log_messages is not None:
+            await record_sent_messages(log_messages())
+        events = _runtime_registry().chat_by_provider(provider, model=model).stream(request)
+        async for chunk in _stream_provider_chunks(provider, events, meta):
+            tracker.observe(chunk)
+            yield chunk
+
+
 async def call_gemini(
     messages: list, model: str, meta: dict | None = None, temperature: float | None = None,
     max_tokens: int | None = None, include_audio: bool = False, include_thoughts: bool = False,
@@ -79,12 +102,11 @@ async def call_gemini(
         include_thoughts=include_thoughts,
         thinking_level=thinking_level,
     )
-    async with provider_call("gemini", model=model, messages=messages, meta=meta) as tracker:
-        await record_sent_messages(_gemini_log_messages(request))
-        events = _runtime_registry().chat_by_provider("gemini", model=model).stream(request)
-        async for chunk in _stream_provider_chunks("gemini", events, meta):
-            tracker.observe(chunk)
-            yield chunk
+    async for chunk in _stream_provider_compat(
+        "gemini", model, messages, meta, request,
+        log_messages=lambda: _gemini_log_messages(request),
+    ):
+        yield chunk
 
 
 async def call_vertex(
@@ -102,12 +124,11 @@ async def call_vertex(
         include_thoughts=include_thoughts,
         thinking_level=thinking_level,
     )
-    async with provider_call("vertex", model=model, messages=messages, meta=meta) as tracker:
-        await record_sent_messages(_gemini_log_messages(request))
-        events = _runtime_registry().chat_by_provider("vertex", model=model).stream(request)
-        async for chunk in _stream_provider_chunks("vertex", events, meta):
-            tracker.observe(chunk)
-            yield chunk
+    async for chunk in _stream_provider_compat(
+        "vertex", model, messages, meta, request,
+        log_messages=lambda: _gemini_log_messages(request),
+    ):
+        yield chunk
 
 
 # ── 自定义 OpenAI 兼容中转站 ─────────────────────────
@@ -212,14 +233,11 @@ async def call_antigravity_acp(messages, model, meta=None):
     """Compatibility delegate: ACP streaming through the Provider Registry."""
     if meta is None:
         meta = {}
-    async with provider_call("antigravity_acp", model=model, messages=messages, meta=meta) as tracker:
-        request = _cli_chat_request(messages, model, meta)
-        events = _runtime_registry().chat_by_provider(
-            "antigravity_acp", model=model
-        ).stream(request)
-        async for chunk in _stream_provider_chunks("antigravity_acp", events, meta):
-            tracker.observe(chunk)
-            yield chunk
+    request = _cli_chat_request(messages, model, meta)
+    async for chunk in _stream_provider_compat(
+        "antigravity_acp", model, messages, meta, request
+    ):
+        yield chunk
 
 
 async def call_codex_cli(messages: list, model: str, meta: dict | None = None,
@@ -227,14 +245,11 @@ async def call_codex_cli(messages: list, model: str, meta: dict | None = None,
     """Compatibility delegate: Codex CLI streaming through the Provider Registry."""
     if meta is None:
         meta = {}
-    async with provider_call("codex_cli", model=model, messages=messages, meta=meta) as tracker:
-        request = _cli_chat_request(messages, model, meta)
-        events = _runtime_registry().chat_by_provider(
-            "codex_cli", model=model
-        ).stream(request)
-        async for chunk in _stream_provider_chunks("codex_cli", events, meta):
-            tracker.observe(chunk)
-            yield chunk
+    request = _cli_chat_request(messages, model, meta)
+    async for chunk in _stream_provider_compat(
+        "codex_cli", model, messages, meta, request
+    ):
+        yield chunk
 
 
 async def call_codex_sentinel(
