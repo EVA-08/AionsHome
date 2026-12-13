@@ -650,9 +650,9 @@ def image_model_label():
 
 def _image_codex_script() -> str:
     """Read the patched CLI script at call time (tests replace the module value)."""
-    import ai_providers
+    import chat_runtime
 
-    return str(ai_providers._CODEX_SCRIPT or '')
+    return str(chat_runtime._CODEX_SCRIPT or '')
 
 
 def _image_status_snapshot() -> dict:

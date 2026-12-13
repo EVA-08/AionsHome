@@ -166,7 +166,7 @@ def codex_quota_groups(report: dict) -> list[dict]:
 
 
 async def query_codex_quota():
-    from ai_providers import _CODEX_SCRIPT, _build_codex_chat_environment
+    from chat_runtime import _CODEX_SCRIPT, _build_codex_chat_environment
     from agy_usage import UsageError
 
     if not _CODEX_SCRIPT:

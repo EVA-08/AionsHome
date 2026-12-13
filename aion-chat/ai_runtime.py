@@ -2,7 +2,7 @@
 
 These are process/environment concerns that must not live inside the
 ``providers`` package (which stays import-safe) and must not stay in
-``ai_providers`` (which is now a compatibility re-export / business-glue
+``chat_runtime`` (which is now the compatibility re-export / business-glue
 module with no direct HTTP or subprocess calls):
 
 * FFmpeg audio conversion for OpenAI-compatible ``input_audio`` parts.

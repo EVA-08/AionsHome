@@ -37,7 +37,7 @@ class GeneratedImageContextTests(unittest.TestCase):
                 {'type': 'image', 'url': second, 'generated_at': 3},
                 {'type': 'image', 'url': third, 'generated_at': 3}]),
         ]
-        with patch('ai_providers.prepare_image_context_attachment',
+        with patch('chat_runtime.prepare_image_context_attachment',
                    side_effect=ai_providers._attachment_file_ref):
             self.assertEqual(image_urls(context_builder.render_merged_timeline(rows, 'aion')), [])
             rows.append(message('user', 4))
@@ -115,7 +115,7 @@ class RetriedImageContextTests(unittest.IsolatedAsyncioTestCase):
                                    ('next', 'room', 'user', '看到刚出的图了', 101, '[]'))
                 await conn.commit()
             with patch.object(context_builder, 'get_db', db), \
-                    patch('ai_providers.prepare_image_context_attachment',
+                    patch('chat_runtime.prepare_image_context_attachment',
                           side_effect=ai_providers._attachment_file_ref):
                 for actor in ('aion', 'connor'):
                     merged = await context_builder.fetch_merged_timeline(actor, 3, room_id='room')
@@ -146,7 +146,7 @@ class UserReferenceCollectionTests(unittest.TestCase):
             message('user', 4, [{'type': 'image', 'url': quoted_album}]),
             message('aion', 5, [{'type': 'image', 'url': ai_generated, 'generated_at': 5}]),
         ]
-        with patch('ai_providers.prepare_image_context_attachment',
+        with patch('chat_runtime.prepare_image_context_attachment',
                    return_value='/uploads/image-context/compressed.jpg'):
             # Simulates second AI responder (Connor) after Aion replied in the same turn.
             history = context_builder.render_merged_timeline(rows, 'connor')

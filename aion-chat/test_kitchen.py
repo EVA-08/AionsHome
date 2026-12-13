@@ -848,7 +848,7 @@ class KitchenChatTests(KitchenFixture):
         self.assertNotEqual(attachments[0]['menu_id'],old['id'])
         self.assertEqual(len((await self.k.get_menu(attachments[0]['menu_id']))['meals']),2)
     async def test_swap_button_returns_new_dish_with_authors_other_meal(self):
-        import ai_providers, context_builder, kitchen_chat as chat
+        import chat_runtime, context_builder, kitchen_chat as chat
         epoch = (await self.k.state())['epoch']
         await self.k.upsert_item({'name':'鸡蛋','amount':8,'unit':'颗'})
         lunch = {'meal':'lunch','name':'原午餐','ingredients':[{'name':'鸡蛋','amount':1,'unit':'颗'}],'steps':['蒸熟。']}
@@ -868,7 +868,7 @@ class KitchenChatTests(KitchenFixture):
             self.assertEqual(context['reserved'][0]['ingredients'][0]['amount'],2)
             yield '[KITCHEN_CARD:'+p['id']+']' + self.menu_protocol()
         with patch.object(context_builder,'fetch_merged_timeline',AsyncMock(return_value=[])), \
-             patch.object(ai_providers,'stream_ai',generate), patch.object(self.k,'notify',AsyncMock()):
+             patch.object(chat_runtime,'stream_ai',generate), patch.object(self.k,'notify',AsyncMock()):
             result = await chat.generate_plan(actor='aion',meal='lunch',proposal_id=p['id'])
         self.assertEqual([m['name'] for m in result['menu']['meals']], ['青椒肥牛','原晚餐'])
         self.assertNotEqual(result['menu']['id'], p['id'])
@@ -991,7 +991,7 @@ class KitchenChatTests(KitchenFixture):
     async def test_kitchen_button_uses_recent_chat_and_saves_personal_message(self):
         import kitchen_chat as chat
         import context_builder
-        import ai_providers
+        import chat_runtime
         await self.k.upsert_item({'name':'鸡蛋','amount':3,'unit':'个'})
         seen=[]
         async def generate(messages, *args, **kwargs):
@@ -1003,7 +1003,7 @@ class KitchenChatTests(KitchenFixture):
         recent=[{'role':'user','content':'今天忙得有点累，想早点休息。'}]
         with patch.object(context_builder, 'fetch_merged_timeline', AsyncMock(return_value=[])), \
              patch.object(context_builder, 'render_merged_timeline', return_value=recent), \
-             patch.object(ai_providers, 'stream_ai', generate), patch.object(self.k,'notify',AsyncMock()):
+             patch.object(chat_runtime, 'stream_ai', generate), patch.object(self.k,'notify',AsyncMock()):
             result = await chat.generate_plan(actor='aion')
         first = '\n'.join(seen[0])
         self.assertEqual(first.count(chat.ABILITY), 1)
@@ -1014,7 +1014,7 @@ class KitchenChatTests(KitchenFixture):
         async def no_plan(*args, **kwargs):
             yield '这次没能整理好菜单。'
         with patch.object(context_builder,'fetch_merged_timeline',AsyncMock(return_value=[])), \
-             patch.object(ai_providers,'stream_ai',no_plan), \
+             patch.object(chat_runtime,'stream_ai',no_plan), \
              patch.object(chat,'read_context',AsyncMock(side_effect=AssertionError('button lookup without model request'))):
             with self.assertRaisesRegex(ValueError,'这次没能整理好菜单'):
                 await chat.generate_plan(actor='aion')

@@ -128,7 +128,7 @@ class ImageStudioTests(unittest.IsolatedAsyncioTestCase):
                 {"id": "anchor_1", "name": "Aion", "aliases": "阿恩", "image": "/image-anchors/aion.png"},
                 {"id": "anchor_2", "name": "Missing", "aliases": "", "image": ""},
             ])),
-            patch("ai_providers._CODEX_SCRIPT", "/fake/codex.js"),
+            patch("chat_runtime._CODEX_SCRIPT", "/fake/codex.js"),
         ):
             client = TestClient(main.app)
             page = client.get("/image-studio")

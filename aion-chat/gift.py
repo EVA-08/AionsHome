@@ -35,7 +35,7 @@ async def judge_and_send_gift(
     在记忆总结完成后调用，让 AI 判断是否需要给用户送礼。
     如果是，则生成图片并入库，通过 WebSocket 通知前端。
     """
-    from ai_providers import simple_ai_call
+    from chat_runtime import simple_ai_call
 
     now = datetime.now()
     time_str = now.strftime("%Y年%m月%d日 %A %H:%M:%S")

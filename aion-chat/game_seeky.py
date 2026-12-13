@@ -1,6 +1,6 @@
 """Stateless (persona-only, no memory bank) adapter for Seeky in multi-player games."""
 
-from ai_providers import CLI_STATUS_PREFIX, stream_ai
+from chat_runtime import CLI_STATUS_PREFIX, stream_ai
 from config import default_model_key, model_catalog_entries
 from routes.seeky import DEFAULT_SEEKY_MODEL, DEFAULT_SEEKY_PERSONA, _get_config
 

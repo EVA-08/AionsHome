@@ -3,7 +3,7 @@ import asyncio
 import json
 import re
 
-from ai_providers import simple_ai_call, call_codex_cli
+from chat_runtime import simple_ai_call, call_codex_cli
 from generation_control import own_stream
 
 

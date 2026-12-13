@@ -129,7 +129,7 @@ def _build_summon_prompt(
 
 
 async def _default_call_actor(actor: str, messages: list[dict[str, Any]]) -> str:
-    from ai_providers import stream_ai
+    from chat_runtime import stream_ai
     from autonomy import _actor_context, _collect, _messages_have_images
     from services.connor import _resolve_aion_chat_model, _resolve_connor_chat_model, _stream_connor_model
 

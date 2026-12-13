@@ -17,7 +17,7 @@ from typing import Iterable
 
 import aiosqlite
 
-from ai_providers import simple_ai_call
+from chat_runtime import simple_ai_call
 from config import model_catalog_entries, is_model_deprecated, load_worldbook
 from database import get_db
 

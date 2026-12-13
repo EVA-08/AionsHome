@@ -637,8 +637,8 @@ async def build_surfacing_memories(topic: str = "", keywords: list[str] = None,
 
 # ── 哨兵/前置模型统一调用 ────────────────────────
 def _sentinel_registry():
-    """Compatibility seam: the runtime registry lives in ``ai_providers``."""
-    from ai_providers import _runtime_registry
+    """Compatibility seam: the runtime registry lives in ``chat_runtime``."""
+    from chat_runtime import _runtime_registry
     return _runtime_registry()
 
 
@@ -1181,7 +1181,7 @@ async def _generate_digest_diary(
     primary_model: str,
 ) -> tuple[dict | None, dict]:
     """生成一次日记 JSON；失败即熔断，不重试、不切换线路。"""
-    from ai_providers import simple_ai_call
+    from chat_runtime import simple_ai_call
     from diary import diary_response_error, normalize_diary_payload, parse_diary_payload
 
     raw = ""
@@ -1226,7 +1226,7 @@ async def _do_digest(min_messages: int = 0, allow_ai_wishes: bool = False) -> di
     min_messages: 最低消息数阈值，0=不限制（手动），20=自动
     返回 { ok, message, new_memories_count, processed_messages }
     """
-    from ai_providers import simple_ai_call
+    from chat_runtime import simple_ai_call
     from profile_digest import prepare as prepare_profile_digest, store_result as store_profile_result
 
     try:

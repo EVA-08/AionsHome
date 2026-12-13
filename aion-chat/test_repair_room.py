@@ -128,7 +128,7 @@ class RepairRoomTests(unittest.TestCase):
         for chunk in [answer[:18], answer[18:35], answer[35:]]:
             messages.insert(-2, {'method':'item/agentMessage/delta', 'params':{'itemId':'msg_1','delta':chunk}})
         process = _FakeProcess(messages)
-        with patch('repair_context.build_context', new_callable=AsyncMock, return_value=('','')), patch('repair_codex.command', return_value=['codex']), patch('repair_codex.model_name', return_value='test'), patch('repair_codex.prepare_repair_skills', new_callable=AsyncMock, return_value=[]), patch('ai_providers._CODEX_HOME', self.tmp.name), patch('repair_codex.asyncio.create_subprocess_exec', new_callable=AsyncMock, return_value=process):
+        with patch('repair_context.build_context', new_callable=AsyncMock, return_value=('','')), patch('repair_codex.command', return_value=['codex']), patch('repair_codex.model_name', return_value='test'), patch('repair_codex.prepare_repair_skills', new_callable=AsyncMock, return_value=[]), patch('chat_runtime._CODEX_HOME', self.tmp.name), patch('repair_codex.asyncio.create_subprocess_exec', new_callable=AsyncMock, return_value=process):
             asyncio.run(discuss(self.store, job))
         turn = next(m['params'] for m in process.stdin.messages if m.get('method') == 'turn/start')
         self.assertEqual(json.loads(self.store.runtime('active_model'))['name'], 'test')
@@ -173,7 +173,7 @@ class RepairRoomTests(unittest.TestCase):
             self.assertEqual(sent.status_code, 200)
         job = self.store.claim()
         process = _FakeProcess(_happy_messages('看到了截图。'))
-        with patch('repair_context.build_context', new_callable=AsyncMock, return_value=('', '')), patch('repair_codex.command', return_value=['codex']), patch('repair_codex.model_name', return_value='test'), patch('repair_codex.prepare_repair_skills', new_callable=AsyncMock, return_value=[]), patch('ai_providers._CODEX_HOME', self.tmp.name), patch('repair_codex.asyncio.create_subprocess_exec', new_callable=AsyncMock, return_value=process):
+        with patch('repair_context.build_context', new_callable=AsyncMock, return_value=('', '')), patch('repair_codex.command', return_value=['codex']), patch('repair_codex.model_name', return_value='test'), patch('repair_codex.prepare_repair_skills', new_callable=AsyncMock, return_value=[]), patch('chat_runtime._CODEX_HOME', self.tmp.name), patch('repair_codex.asyncio.create_subprocess_exec', new_callable=AsyncMock, return_value=process):
             asyncio.run(discuss(self.store, job))
         turn = next(m['params'] for m in process.stdin.messages if m.get('method') == 'turn/start')
         images = [item for item in turn['input'] if item['type'] == 'localImage']
@@ -214,7 +214,7 @@ class RepairRoomTests(unittest.TestCase):
         messages.insert(3, {'id':900, 'method':'item/tool/call', 'params':{'tool':'repair_deliver_file','arguments':{'path':str(source)}}})
         messages.insert(4, {'id':901, 'method':'item/tool/call', 'params':{'tool':'repair_restart_home','arguments':{}}})
         process = _FakeProcess(messages)
-        with patch('repair_context.build_context', new_callable=AsyncMock, return_value=('','')), patch('repair_codex.command', return_value=['codex']), patch('repair_codex.model_name', return_value='test'), patch('repair_codex.prepare_repair_skills', new_callable=AsyncMock, return_value=[]), patch('ai_providers._CODEX_HOME', self.tmp.name), patch('repair_codex.asyncio.create_subprocess_exec', new_callable=AsyncMock, return_value=process), patch('repair_worker.restart_home', new_callable=AsyncMock) as restart:
+        with patch('repair_context.build_context', new_callable=AsyncMock, return_value=('','')), patch('repair_codex.command', return_value=['codex']), patch('repair_codex.model_name', return_value='test'), patch('repair_codex.prepare_repair_skills', new_callable=AsyncMock, return_value=[]), patch('chat_runtime._CODEX_HOME', self.tmp.name), patch('repair_codex.asyncio.create_subprocess_exec', new_callable=AsyncMock, return_value=process), patch('repair_worker.restart_home', new_callable=AsyncMock) as restart:
             asyncio.run(handle(self.store, job))
             restart.assert_not_awaited()
         replies = {m['id']:m['result'] for m in process.stdin.messages if 'result' in m}
@@ -247,7 +247,7 @@ class RepairRoomTests(unittest.TestCase):
             self.assertEqual(store.messages(job['task_id'])[-1]['who'], 'aion')
         self.store.enqueue(self.task_id, 'discuss', {'recipient':'both','text':'这个按钮好像不对'})
         job = self.store.claim()
-        with patch('repair_context.build_context', new_callable=AsyncMock, return_value=('','')), patch('ai_providers.stream_ai', response), patch('repair_codex.run_codex', new_callable=AsyncMock, side_effect=investigate) as run:
+        with patch('repair_context.build_context', new_callable=AsyncMock, return_value=('','')), patch('chat_runtime.stream_ai', response), patch('repair_codex.run_codex', new_callable=AsyncMock, side_effect=investigate) as run:
             asyncio.run(discuss(self.store, job))
             run.assert_awaited_once()
 
@@ -265,7 +265,7 @@ class RepairRoomTests(unittest.TestCase):
                 task = self.store.create('讨论线路故障')
                 self.store.enqueue(task['id'], 'discuss', {'recipient':'both', 'text':'找那个文件夹里的最新照片'})
                 job = self.store.claim()
-                with patch('repair_context.build_context', new_callable=AsyncMock, return_value=('','')), patch('ai_providers.stream_ai', response), patch('repair_worker.AION_DISCUSSION_TIMEOUT', 0.01), patch('repair_codex.run_codex', new_callable=AsyncMock) as run:
+                with patch('repair_context.build_context', new_callable=AsyncMock, return_value=('','')), patch('chat_runtime.stream_ai', response), patch('repair_worker.AION_DISCUSSION_TIMEOUT', 0.01), patch('repair_codex.run_codex', new_callable=AsyncMock) as run:
                     asyncio.run(discuss(self.store, job))
                     run.assert_awaited_once()
                 self.assertTrue(any(m['who'] == 'system' and '继续处理' in m['text'] for m in self.store.messages(task['id'])))
@@ -321,7 +321,7 @@ class RepairRoomTests(unittest.TestCase):
     def test_full_access_applies_to_every_turn_including_resumed_old_tasks(self):
         from repair_codex import run_codex
         from test_codex_app_server import _FakeProcess, _happy_messages
-        with patch("repair_codex.command", return_value=["node", "codex.js"]), patch("repair_codex.model_name", return_value="test-model"), patch("repair_codex.prepare_repair_skills", new_callable=AsyncMock, return_value=[]), patch("ai_providers._CODEX_HOME", self.tmp.name):
+        with patch("repair_codex.command", return_value=["node", "codex.js"]), patch("repair_codex.model_name", return_value="test-model"), patch("repair_codex.prepare_repair_skills", new_callable=AsyncMock, return_value=[]), patch("chat_runtime._CODEX_HOME", self.tmp.name):
             for kind in ("discuss", "execute", "inspect", "plan"):
                 if kind == "execute":
                     task = self.store.task(self.task_id)

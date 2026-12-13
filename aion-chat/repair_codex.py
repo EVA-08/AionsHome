@@ -46,7 +46,7 @@ def command():
     exe = shutil.which('codex')
     if exe:
         return [exe]
-    from ai_providers import _CODEX_SCRIPT
+    from chat_runtime import _CODEX_SCRIPT
     if _CODEX_SCRIPT:
         return [shutil.which("node") or "node", _CODEX_SCRIPT]
     raise RuntimeError("未找到 Codex CLI，请在电脑上检查安装和登录。")
@@ -101,7 +101,7 @@ async def run_codex(store, job, instructions, context):
             prompt += '\n请结合工作讨论和必要调查整理简短方案，明确范围和验收方式，使用方案协议保存，等待用户确认。'
 
     # A separate home preserves work threads while sharing only authentication.
-    from ai_providers import _CODEX_HOME
+    from chat_runtime import _CODEX_HOME
     work_home = store.directory / "codex-home"
     work_home.mkdir(exist_ok=True)
     auth = Path(_CODEX_HOME) / "auth.json"

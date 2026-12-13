@@ -571,7 +571,7 @@ class PlanARandomPoolAndBadgeTests(unittest.IsolatedAsyncioTestCase):
             patch("context_builder.fetch_merged_timeline", new=AsyncMock(return_value=[])),
             patch("chatroom.recall_main_chat_memories", new=AsyncMock(return_value=[])),
             patch("chatroom.recall_chatroom_memories", new=AsyncMock(return_value=[])),
-            patch("ai_providers.stream_ai", side_effect=fake_stream_ai),
+            patch("chat_runtime.stream_ai", side_effect=fake_stream_ai),
             patch.object(book_routes, "stream_ai", side_effect=fake_stream_ai),
             patch.object(book_routes, "load_chatroom_config", return_value=cfg),
             patch.object(moments_routes, "stream_ai", side_effect=fake_stream_ai),

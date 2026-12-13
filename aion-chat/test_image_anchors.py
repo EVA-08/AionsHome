@@ -120,7 +120,7 @@ class ChatAnchorTests(unittest.IsolatedAsyncioTestCase):
 
         decision = '{"givegift":true,"image_prompt":"characters=月亮,星星,云朵 | Group portrait","message":"给你"}'
         self.generate.return_value = None
-        with patch('ai_providers.simple_ai_call', AsyncMock(return_value=decision)) as judge:
+        with patch('chat_runtime.simple_ai_call', AsyncMock(return_value=decision)) as judge:
             status = await judge_and_send_gift([], [], '', '星星', '月亮', 'model', 'conv', force=True)
         self.assertEqual(status, 'image_failed')
         self.assertEqual(self.generate.await_count, 2)
