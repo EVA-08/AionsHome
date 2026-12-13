@@ -17,7 +17,7 @@ from ghost_forest import (
     list_personas, get_persona, save_persona, delete_persona,
     maybe_compress_history,
 )
-from ai_providers import stream_ai
+from chat_runtime import stream_ai
 from config import load_settings
 
 router = APIRouter(prefix="/api/ghost-forest", tags=["ghost-forest"])

@@ -62,10 +62,10 @@ async def _refresh_agy_catalog():
 
 def _provider_registry():
     """Registry for read-only status endpoints (no network/subprocess work)."""
-    import ai_providers
+    from chat_runtime import _CODEX_SCRIPT
 
     probe = {
-        "codex_script": lambda: ai_providers._CODEX_SCRIPT,
+        "codex_script": lambda: _CODEX_SCRIPT,
         "which": shutil.which,
         "find_spec": importlib.util.find_spec,
     }

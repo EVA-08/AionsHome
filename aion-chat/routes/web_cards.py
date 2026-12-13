@@ -44,7 +44,7 @@ class CardChange(BaseModel):
 
 @router.post('/{scope}/{msg_id}/{card_id}')
 async def change_card(scope: Literal['private', 'chatroom'], msg_id: str, card_id: str, body: CardChange):
-    from ai_providers import simple_ai_call
+    from chat_runtime import simple_ai_call
     from capabilities import is_capability_enabled
     from config import default_model_key
     from chatroom import load_chatroom_config

@@ -17,7 +17,7 @@ from datetime import datetime
 from typing import Any
 
 import config
-from ai_providers import stream_ai
+from chat_runtime import stream_ai
 from database import get_db
 from lounge_friends import LoungeFriend, redact_visitor_key
 from lounge_visit_reporting import publish_outbound_report

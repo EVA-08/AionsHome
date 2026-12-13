@@ -18,7 +18,7 @@ import aiosqlite
 from fastapi import APIRouter
 from pydantic import BaseModel
 
-from ai_providers import CLI_STATUS_PREFIX, stream_ai
+from chat_runtime import CLI_STATUS_PREFIX, stream_ai
 from chatroom import build_aion_group_context, build_connor_group_context, get_chatroom_names, load_chatroom_config, resolve_aion_model_with_pool, stream_connor_cli
 from config import DATA_DIR, default_model_key, SETTINGS
 from database import get_db

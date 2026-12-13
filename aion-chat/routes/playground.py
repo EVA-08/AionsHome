@@ -13,7 +13,7 @@ from pydantic import BaseModel
 from typing import Optional
 
 from config import load_worldbook, model_config, CUSTOM_OPENAI_PROVIDER, visible_models, resolve_model_key
-from ai_providers import call_custom_openai_completion
+from chat_runtime import call_custom_openai_completion
 from database import get_db
 from ws import manager
 from mcp_client import mcp_manager
