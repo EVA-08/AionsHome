@@ -1,7 +1,7 @@
 """Business-layer chat runtime.
 
-This package owns the chat compatibility surface that used to live in
-``ai_providers``: entry points, request/attachment normalization, stream
+This package owns the chat compatibility surface that used to live in the
+former business module: entry points, request/attachment normalization, stream
 mapping (think tags / CLI status / provider errors), Codex business assembly,
 device context, sentinel vision, raw-response retention and the runtime
 registry factory.
@@ -13,7 +13,7 @@ lazily on first use.
 
 from __future__ import annotations
 
-# Compatibility names that used to be module attributes of ``ai_providers``.
+# Compatibility names that used to be attributes of the former business module.
 import asyncio
 import base64
 import hashlib

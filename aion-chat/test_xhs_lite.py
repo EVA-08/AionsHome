@@ -786,7 +786,7 @@ class XhsImageAttachmentTests(unittest.IsolatedAsyncioTestCase):
         Image.new("RGBA", (120, 80), color).save(buf, format=fmt)
         return buf.getvalue()
 
-    async def test_download_limits_to_max_3_and_resolves_via_ai_providers(self):
+    async def test_download_limits_to_max_3_and_resolves_via_chat_runtime(self):
         png_bytes = self._make_image_bytes("PNG", "navy")
         webp_bytes = self._make_image_bytes("WEBP", "green")
         requested_urls: list[str] = []
@@ -1210,7 +1210,7 @@ class XhsUpgradedFlowTests(unittest.IsolatedAsyncioTestCase):
             "怎么打消想谈恋爱的想法???",
         )
 
-    def test_context_builder_and_ai_providers_inject_xhs_card_text_and_images(self):
+    def test_context_builder_and_chat_runtime_inject_xhs_card_text_and_images(self):
         card_img = self._uploads / "xhs-cards" / "card_pic.jpg"
         card_img.parent.mkdir(parents=True, exist_ok=True)
         buf = io.BytesIO()

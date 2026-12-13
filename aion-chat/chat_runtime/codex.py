@@ -68,7 +68,7 @@ def _find_codex_script() -> str | None:
 class _LazyCodexScript:
     """Path-like value for ``_CODEX_SCRIPT`` resolved on first use.
 
-    ``ai_providers`` historically ran Codex discovery while being imported.
+    The former business module historically ran Codex discovery at import.
     The compatibility value must keep working for direct readers (including
     ``providers/image`` until #110 lands) without paying that cost at import.
     """

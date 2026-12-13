@@ -1,7 +1,7 @@
 """Pure helpers shared by the CLI chat adapters.
 
 Prompt shaping, attachment collection, persona/system-message splitting and
-noise cleanup are provider concerns that used to live in ``ai_providers``.
+noise cleanup are provider concerns that used to live in the business layer.
 Filesystem roots are injected as a ``resolve_attachment`` callable so this
 module never imports the root ``config`` module.
 """

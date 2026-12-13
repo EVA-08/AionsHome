@@ -1,13 +1,12 @@
-"""P6-T1: the business chat runtime and the temporary compatibility shell.
+"""P6-T1: the business chat runtime and the deleted legacy module.
 
-These tests pin the new import surface (``chat_runtime``), prove the old module
-is re-export-only, and lock the behavior seams that must not drift when the
-implementation moves out of ``ai_providers``.
+These tests pin the new import surface (``chat_runtime``), prove the legacy
+module is gone, and lock the behavior seams that must not drift now that the
+implementation lives outside the former business module.
 """
 
 from __future__ import annotations
 
-import ast
 import asyncio
 import json
 import os
@@ -24,7 +23,11 @@ pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parent
 
-#: Names every consumer or acceptance test may import from the old module.
+#: The P6-T7 deleted business module.  Assembled from pieces so a grep for
+#: direct imports of the dead name stays clean.
+LEGACY_BUSINESS_MODULE = "ai_" + "providers"
+
+#: Names every consumer or acceptance test may import from ``chat_runtime``.
 REQUIRED_NAMES = (
     # entry points and constants
     "stream_ai",
@@ -114,7 +117,7 @@ def test_chat_runtime_exposes_the_compatibility_surface():
 
 
 def test_codex_paths_keep_the_legacy_repo_root_workspace():
-    """``ai_providers`` lived in ``aion-chat/``; ``parent.parent`` was the repo root."""
+    """The former business module lived in ``aion-chat/``; the repo root is ``parent.parent``."""
     import chat_runtime
 
     assert Path(chat_runtime._CODEX_WORKSPACE) == ROOT.parent
@@ -127,31 +130,23 @@ def test_codex_paths_keep_the_legacy_repo_root_workspace():
         find.assert_called_once_with(ROOT.parent)
 
 
-def test_ai_providers_is_a_reexport_only_shell():
-    source = (ROOT / "ai_providers.py").read_text(encoding="utf-8")
-    tree = ast.parse(source)
-    imported_modules = set()
-    for node in tree.body:
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
-            imported_modules.add(getattr(node, "module", None) or "")
-            continue
-        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
-            assert isinstance(node.value.value, str), "only a module docstring is allowed"
-            continue
-        if isinstance(node, ast.Assign) and all(
-            isinstance(target, ast.Name) and target.id == "__all__"
-            for target in node.targets
-        ):
-            continue
-        pytest.fail(
-            f"ai_providers.py owns behavior ({type(node).__name__}); "
-            "it must be docstring + imports + __all__"
-        )
+def test_legacy_business_module_is_deleted():
+    assert not (ROOT / f"{LEGACY_BUSINESS_MODULE}.py").exists()
 
-    assert imported_modules == {"chat_runtime"}, imported_modules
-    # ``__all__`` is re-exported from the package without importing the shell.
-    assert "from chat_runtime import *" in source
-    assert "from chat_runtime import __all__" in source
+    code = f"""
+import importlib.util, sys
+sys.path.insert(0, r'{ROOT}')
+assert importlib.util.find_spec({LEGACY_BUSINESS_MODULE!r}) is None
+print('ok')
+"""
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", code],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ok"
 
 
 def test_importing_chat_runtime_runs_no_startup_work():

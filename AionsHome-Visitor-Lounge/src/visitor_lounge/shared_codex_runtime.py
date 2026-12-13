@@ -140,7 +140,7 @@ class SharedCodexRuntime:
             return candidate
         for candidate in lounge_root.parents:
             if (
-                (candidate / "aion-chat/ai_providers.py").is_file()
+                (candidate / "aion-chat/chat_runtime/__init__.py").is_file()
                 and (
                     candidate
                     / "Connor-Codex/node_modules/@openai/codex/bin/codex.js"

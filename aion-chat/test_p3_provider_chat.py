@@ -385,12 +385,14 @@ class ModelCatalogTests(unittest.TestCase):
 
 class ProviderImportTests(unittest.TestCase):
     def test_providers_import_does_not_import_config_or_start_work(self):
+        legacy_business_module = "ai_" + "providers"
         code = (
             "import sys;"
             f"sys.path.insert(0, r'{ROOT}');"
             "import providers;"
             "assert 'config' not in sys.modules, 'providers imported config';"
-            "assert 'ai_providers' not in sys.modules, 'providers imported ai_providers';"
+            f"assert {legacy_business_module!r} not in sys.modules, "
+            "'providers imported the legacy business module';"
             "assert 'generation_control' not in sys.modules;"
             "print('ok')"
         )
