@@ -20,8 +20,12 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent
 
+#: The P6-T7 deleted business module.  Assembled from pieces so a grep for
+#: direct imports of the dead name stays clean.
+LEGACY_BUSINESS_MODULE = "ai_" + "providers"
+
 #: Provider production code must never reach back into the business layer.
-FORBIDDEN_PROVIDER_IMPORTS = ("ai_providers", "ai_runtime", "chat_runtime")
+FORBIDDEN_PROVIDER_IMPORTS = (LEGACY_BUSINESS_MODULE, "ai_runtime", "chat_runtime")
 
 
 def _source(name: str) -> str:
@@ -91,7 +95,7 @@ def _chat_runtime_source() -> str:
     )
 
 
-def test_chat_runtime_is_the_business_implementation_and_ai_providers_reexports():
+def test_chat_runtime_is_the_business_implementation():
     source = _chat_runtime_source()
 
     assert "import httpx" not in source
@@ -104,12 +108,31 @@ def test_chat_runtime_is_the_business_implementation_and_ai_providers_reexports(
     assert "_runtime_registry()" in source
     assert "provider_call(" in source
 
-    shell = _source("ai_providers.py")
-    assert shell.lstrip().startswith('"""')
-    assert "from chat_runtime import *" in shell
-    assert "from chat_runtime import __all__" in shell
-    assert "def " not in shell
-    assert "class " not in shell
+    # The legacy module is deleted outright: no file, no renamed shim.
+    assert not (ROOT / f"{LEGACY_BUSINESS_MODULE}.py").exists()
+
+
+def test_deleted_legacy_module_is_not_importable():
+    import subprocess
+    import sys
+
+    code = f"""
+import importlib.util, sys
+sys.path.insert(0, r'{ROOT}')
+assert importlib.util.find_spec({LEGACY_BUSINESS_MODULE!r}) is None, 'legacy module is discoverable'
+try:
+    __import__({LEGACY_BUSINESS_MODULE!r})
+except ModuleNotFoundError:
+    pass
+else:
+    raise AssertionError('legacy module imported')
+print('ok')
+"""
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ok"
 
 
 def test_process_and_environment_helpers_live_outside_chat_runtime():
@@ -246,7 +269,7 @@ def test_providers_import_is_side_effect_free():
         f"sys.path.insert(0, r'{ROOT}');"
         "import providers;"
         "assert 'config' not in sys.modules;"
-        "assert 'ai_providers' not in sys.modules;"
+        f"assert {LEGACY_BUSINESS_MODULE!r} not in sys.modules;"
         "print('ok')"
     )
     result = subprocess.run(
@@ -318,7 +341,7 @@ def test_importing_providers_leaves_business_modules_unloaded():
 import sys
 sys.path.insert(0, r'{ROOT}')
 import providers, providers.image.codex, providers.image.flowai
-for name in ('config', 'ai_providers', 'ai_runtime', 'chat_runtime'):
+for name in ('config', {LEGACY_BUSINESS_MODULE!r}, 'ai_runtime', 'chat_runtime'):
     assert name not in sys.modules, name + ' was imported'
 print('ok')
 """

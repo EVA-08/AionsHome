@@ -18,12 +18,12 @@ def main() -> int:
     lounge_root = Path(sys.argv[2]).resolve()
     model = sys.argv[3]
     sys.path.insert(0, str(aionshome_root / "aion-chat"))
-    import ai_providers  # type: ignore[import-not-found]
+    import chat_runtime  # type: ignore[import-not-found]
 
-    script = str(getattr(ai_providers, "_CODEX_SCRIPT", ""))
-    builder = getattr(ai_providers, "_build_codex_chat_command", None)
+    script = str(getattr(chat_runtime, "_CODEX_SCRIPT", ""))
+    builder = getattr(chat_runtime, "_build_codex_chat_command", None)
     environment_builder = getattr(
-        ai_providers,
+        chat_runtime,
         "_build_codex_chat_environment",
         None,
     )

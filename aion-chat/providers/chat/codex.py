@@ -3,7 +3,7 @@
 The adapter owns the companion-chat shape (developer instructions, prompt,
 image paths, reasoning summary), the process-wide concurrency slot, and the
 mapping from the :mod:`providers.cli` event vocabulary to chat chunks.  It
-never imports ``ai_providers`` or ``config``.
+never imports the business chat runtime or ``config``.
 """
 
 from __future__ import annotations

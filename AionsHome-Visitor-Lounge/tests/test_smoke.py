@@ -668,7 +668,7 @@ def _diagnose_fixture_project(
     chat_home = aionshome / "fixture-chat-home"
     chat_home.mkdir()
     (chat_home / "auth.json").write_text("{}", encoding="utf-8")
-    provider = aionshome / "aion-chat/ai_providers.py"
+    provider = aionshome / "aion-chat/chat_runtime/__init__.py"
     provider.parent.mkdir(parents=True)
     provider.write_text(
         "\n".join(

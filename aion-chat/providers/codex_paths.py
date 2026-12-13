@@ -3,7 +3,7 @@
 The providers layer must never import the business layer, but the Flow AI
 adapter still needs the same Codex script and home resolution as the chat
 runtime.  This module owns that discovery so adapters can find the CLI without
-reaching back into ``ai_providers`` / ``ai_runtime``.
+reaching back into the business chat runtime / ``ai_runtime``.
 
 Discovery is import-safe: importing this module only imports the standard
 library.  ``find_codex_script`` performs the project-local and ``npm root -g``
