@@ -13,7 +13,7 @@
 | 要查什么 | 入口 |
 | --- | --- |
 | HTTP 页面、静态文件与启动 | [main.py](../main.py) 注册 FastAPI 页面、静态目录和路由，默认端口为 8080；[static/](../static/) 放浏览器和 WebView 共用的页面。 |
-| 聊天模型、提示词与多端同步 | [config.py](../config.py) 定义内置模型和数据目录，[ai_providers.py](../ai_providers.py) 对接服务商，[context_builder.py](../context_builder.py) 组装上下文，[ws.py](../ws.py) 负责 WebSocket 通知。 |
+| 聊天模型、提示词与多端同步 | [config.py](../config.py) 定义内置模型和数据目录，[chat_runtime/](../chat_runtime/) 是聊天业务入口（兼容入口、附件/流处理与 Codex 装配），外部调用经 [providers/](../providers/) 发出，[context_builder.py](../context_builder.py) 组装上下文，[ws.py](../ws.py) 负责 WebSocket 通知。 |
 | 两个聊天入口 | [routes/chat.py](../routes/chat.py) 处理主聊天，[routes/chatroom.py](../routes/chatroom.py) 处理群聊及聊天室私聊。改两边共用的卡片或语音表现时，分别从这两个入口核对。 |
 | 原生能力 | [Android 工程](../../AionApp/) 负责通知、语音、本机传感器和 WebView 桥。摄像头、手环、红外等功能的准备条件见[设备说明](devices.md)。 |
 
