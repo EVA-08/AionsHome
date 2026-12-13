@@ -7,6 +7,9 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import aiosqlite
+from chat_runtime import codex as chat_codex
+from chat_runtime import entrypoints as chat_entrypoints
+from chat_runtime import registry as chat_registry
 
 
 class PostSentinelTests(unittest.IsolatedAsyncioTestCase):
@@ -356,12 +359,14 @@ class PostSentinelTests(unittest.IsolatedAsyncioTestCase):
         from types import SimpleNamespace
         async def stream(*args, **kwargs):
             yield SimpleNamespace(kind='text_delta', text='{"updates":[],"state":null}')
-        with patch.object(self.service, 'get_sentinel_config', return_value={
+        with patch.object(chat_registry, '_RUNTIME_REGISTRY', None), patch.object(
+            chat_registry, '_RUNTIME_REGISTRY_GENERATION', None
+        ), patch.object(self.service, 'get_sentinel_config', return_value={
             'ready': True, 'provider': 'codex', 'model': 'configured-luna'
-        }), patch.object(ai_providers, '_CODEX_SCRIPT', 'fixture-script'), patch.object(
-            ai_providers, '_codex_semaphore', return_value=asyncio.Semaphore(0)
-        ), patch.object(ai_providers, '_build_codex_chat_environment', return_value={}), patch.object(
-            ai_providers, 'stream_codex_app_server', side_effect=stream
+        }), patch.object(chat_codex, '_CODEX_SCRIPT', 'fixture-script'), patch.object(
+            chat_codex, '_codex_semaphore', return_value=asyncio.Semaphore(0)
+        ), patch.object(chat_codex, '_build_codex_chat_environment', return_value={}), patch.object(
+            chat_codex, 'stream_codex_app_server', side_effect=stream
         ):
             self.assertEqual(await asyncio.wait_for(self.service._call_model('test'), timeout=2),
                              {'updates': [], 'state': None})
@@ -578,7 +583,7 @@ class PostSentinelTests(unittest.IsolatedAsyncioTestCase):
             kwargs['meta'].update(prompt_tokens=123,completion_tokens=45)
             yield '{}'
         usage = {}
-        with patch.object(ai_providers, 'stream_ai', stream), patch.object(ai_providers, '_save_model_raw_response') as save:
+        with patch.object(chat_entrypoints, 'stream_ai', stream), patch.object(chat_entrypoints, '_save_model_raw_response') as save:
             self.assertEqual(await ai_providers.simple_ai_call([], 'Codex-5.6-Sol', usage=usage), '{}')
         self.assertEqual(usage['prompt_tokens'],123)
         self.assertEqual(save.call_args.kwargs['usage']['completion_tokens'],45)

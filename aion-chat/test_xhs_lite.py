@@ -14,6 +14,7 @@ from PIL import Image
 
 import ai_providers
 import autonomy
+from chat_runtime import attachments as chat_attachments
 from autonomy import niches as autonomy_niches
 import context_builder
 import link_preview
@@ -765,7 +766,7 @@ class XhsImageAttachmentTests(unittest.IsolatedAsyncioTestCase):
             patch.object(xhs_cache, "NOTE_CACHE_PATH", self._root / "xhs_lite_note_cache.json"),
             patch.object(xhs_media, "XHS_IMAGES_DIR", self._uploads / "xhs-images"),
             patch.object(xhs_media, "XHS_CARD_IMAGES_DIR", self._uploads / "xhs-cards"),
-            patch.object(ai_providers, "UPLOADS_DIR", self._uploads),
+            patch.object(chat_attachments, "UPLOADS_DIR", self._uploads),
             patch.object(xhs_mentions, "actor_label", side_effect=lambda a: "Aion" if a == "aion" else "Connor"),
             patch.object(xhs_roam, "actor_label", side_effect=lambda a: "Aion" if a == "aion" else "Connor"),
         ]
@@ -962,7 +963,7 @@ class XhsUpgradedFlowTests(unittest.IsolatedAsyncioTestCase):
             patch.object(xhs_cache, "NOTE_CACHE_PATH", self._root / "xhs_lite_note_cache.json"),
             patch.object(xhs_media, "XHS_IMAGES_DIR", self._uploads / "xhs-images"),
             patch.object(xhs_media, "XHS_CARD_IMAGES_DIR", self._uploads / "xhs-cards"),
-            patch.object(ai_providers, "UPLOADS_DIR", self._uploads),
+            patch.object(chat_attachments, "UPLOADS_DIR", self._uploads),
             patch.object(xhs_mentions, "actor_label", side_effect=lambda a: "Aion" if a == "aion" else "Connor"),
             patch.object(xhs_roam, "actor_label", side_effect=lambda a: "Aion" if a == "aion" else "Connor"),
         ]

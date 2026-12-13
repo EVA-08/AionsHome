@@ -3,6 +3,7 @@ from unittest.mock import patch
 
 import ai_providers
 import chatroom
+from chat_runtime import entrypoints as chat_entrypoints
 from providers import TextChunk
 from providers.chat.openai import OpenAICompatibleChatProvider
 
@@ -50,11 +51,11 @@ class RoleDeviceContextInjectionTest(unittest.IsolatedAsyncioTestCase):
             "audio": False,
         }
         with (
-            patch.object(ai_providers, "model_config", side_effect=lambda key: model if key == "role-test" else None),
-            patch.object(ai_providers, "model_catalog_entries", return_value={"role-test": model}),
-            patch.object(ai_providers, "resolve_model_key", return_value="role-test"),
-            patch.object(ai_providers, "is_model_deprecated", return_value=False),
-            patch.object(ai_providers, "_build_relay_request", new=fake_builder),
+            patch.object(chat_entrypoints, "model_config", side_effect=lambda key: model if key == "role-test" else None),
+            patch.object(chat_entrypoints, "model_catalog_entries", return_value={"role-test": model}),
+            patch.object(chat_entrypoints, "resolve_model_key", return_value="role-test"),
+            patch.object(chat_entrypoints, "is_model_deprecated", return_value=False),
+            patch.object(chat_entrypoints, "_build_relay_request", new=fake_builder),
             patch.object(OpenAICompatibleChatProvider, "stream", new=fake_stream),
             patch(
                 "activity.get_device_context_for_prompt",
@@ -92,11 +93,11 @@ class RoleDeviceContextInjectionTest(unittest.IsolatedAsyncioTestCase):
         }
         existing = "【设备当前状态】\n手机：亮屏、前台为 微信。"
         with (
-            patch.object(ai_providers, "model_config", side_effect=lambda key: model if key == "role-test" else None),
-            patch.object(ai_providers, "model_catalog_entries", return_value={"role-test": model}),
-            patch.object(ai_providers, "resolve_model_key", return_value="role-test"),
-            patch.object(ai_providers, "is_model_deprecated", return_value=False),
-            patch.object(ai_providers, "_build_relay_request", new=fake_builder),
+            patch.object(chat_entrypoints, "model_config", side_effect=lambda key: model if key == "role-test" else None),
+            patch.object(chat_entrypoints, "model_catalog_entries", return_value={"role-test": model}),
+            patch.object(chat_entrypoints, "resolve_model_key", return_value="role-test"),
+            patch.object(chat_entrypoints, "is_model_deprecated", return_value=False),
+            patch.object(chat_entrypoints, "_build_relay_request", new=fake_builder),
             patch.object(OpenAICompatibleChatProvider, "stream", new=fake_stream),
             patch(
                 "activity.get_device_context_for_prompt",
@@ -162,13 +163,13 @@ class RoleDeviceContextInjectionTest(unittest.IsolatedAsyncioTestCase):
             "audio": False,
         }
         with (
-            patch.object(ai_providers, "model_config", side_effect=lambda key: model if key == "role-test" else None),
-            patch.object(ai_providers, "model_catalog_entries", return_value={"role-test": model}),
-            patch.object(ai_providers, "resolve_model_key", return_value="role-test"),
-            patch.object(ai_providers, "is_model_deprecated", return_value=False),
-            patch.object(ai_providers, "_build_relay_request", new=fake_builder),
+            patch.object(chat_entrypoints, "model_config", side_effect=lambda key: model if key == "role-test" else None),
+            patch.object(chat_entrypoints, "model_catalog_entries", return_value={"role-test": model}),
+            patch.object(chat_entrypoints, "resolve_model_key", return_value="role-test"),
+            patch.object(chat_entrypoints, "is_model_deprecated", return_value=False),
+            patch.object(chat_entrypoints, "_build_relay_request", new=fake_builder),
             patch.object(OpenAICompatibleChatProvider, "stream", new=fake_stream),
-            patch.object(ai_providers, "_save_model_raw_response"),
+            patch.object(chat_entrypoints, "_save_model_raw_response"),
             patch(
                 "activity.get_device_context_for_prompt",
                 return_value="【设备当前状态】\n手机：亮屏、前台为 微信。",

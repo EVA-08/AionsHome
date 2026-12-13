@@ -171,6 +171,10 @@ async def _auto_digest_loop():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await init_db()
+    # Raw-response retention runs explicitly at startup; importing the chat
+    # runtime no longer deletes files as an import side effect.
+    from chat_runtime import cleanup_model_raw_responses
+    await asyncio.to_thread(cleanup_model_raw_responses)
     from routine_schedule import init_routine_storage
     await init_routine_storage()
     from image_anchors import migrate_anchor_images

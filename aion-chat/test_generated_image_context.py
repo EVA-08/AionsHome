@@ -12,6 +12,7 @@ from PIL import Image
 
 import ai_providers
 import context_builder
+from chat_runtime import attachments as chat_attachments
 from database import ensure_timeline_indexes
 
 
@@ -62,8 +63,8 @@ class GeneratedImageContextTests(unittest.TestCase):
             image.save(source)
             original = source.read_bytes()
             self.assertGreater(len(original), 2 * 1024 * 1024)
-            with patch.object(ai_providers, 'ALBUM_IMAGES_DIR', root), \
-                    patch.object(ai_providers, 'UPLOADS_DIR', root):
+            with patch.object(chat_attachments, 'ALBUM_IMAGES_DIR', root), \
+                    patch.object(chat_attachments, 'UPLOADS_DIR', root):
                 rows = [message('connor', 1, ['/uploads/album/large.png']), message('user', 2)]
                 history = context_builder.render_merged_timeline(rows, 'aion')
                 urls = image_urls(history)

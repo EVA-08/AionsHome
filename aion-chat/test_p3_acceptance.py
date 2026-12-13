@@ -79,9 +79,16 @@ def test_antigravity_replacement_only_updates_source_state():
         config.replace_antigravity_models(before)
 
 
-# ── ai_providers: no transport branches, HTTP, subprocess or log decorators ──
-def test_ai_providers_is_a_thin_compatibility_module():
-    source = _source("ai_providers.py")
+# ── chat_runtime: no transport branches, HTTP, subprocess or log decorators ──
+def _chat_runtime_source() -> str:
+    return "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in sorted((ROOT / "chat_runtime").glob("*.py"))
+    )
+
+
+def test_chat_runtime_is_the_business_implementation_and_ai_providers_reexports():
+    source = _chat_runtime_source()
 
     assert "import httpx" not in source
     assert "subprocess" not in source
@@ -93,9 +100,14 @@ def test_ai_providers_is_a_thin_compatibility_module():
     assert "_runtime_registry()" in source
     assert "provider_call(" in source
 
+    shell = _source("ai_providers.py")
+    assert "from chat_runtime import *" in shell
+    assert "def " not in shell
+    assert "class " not in shell
 
-def test_process_and_environment_helpers_live_outside_ai_providers():
-    source = _source("ai_providers.py")
+
+def test_process_and_environment_helpers_live_outside_chat_runtime():
+    source = _chat_runtime_source()
     runtime = _source("ai_runtime.py")
 
     assert "npm" not in source
@@ -139,13 +151,14 @@ class _Registry:
 
 def test_call_gemini_delegates_to_registry_and_maps_chunks():
     import ai_providers
+    from chat_runtime import entrypoints
     from providers import TextChunk
 
     registry = _Registry("gemini", [TextChunk("hello")])
-    with patch.object(ai_providers, "model_config", return_value={"provider": "gemini"}), \
-            patch.object(ai_providers, "resolve_model_key", side_effect=lambda key: key), \
-            patch.object(ai_providers, "is_model_deprecated", return_value=False), \
-            patch.object(ai_providers, "_runtime_registry", return_value=registry):
+    with patch.object(entrypoints, "model_config", return_value={"provider": "gemini"}), \
+            patch.object(entrypoints, "resolve_model_key", side_effect=lambda key: key), \
+            patch.object(entrypoints, "is_model_deprecated", return_value=False), \
+            patch.object(entrypoints, "_runtime_registry", return_value=registry):
         chunks = asyncio.run(_collect(ai_providers.call_gemini(
             [{"role": "user", "content": "hi"}], "unit"
         )))
@@ -155,15 +168,16 @@ def test_call_gemini_delegates_to_registry_and_maps_chunks():
 
 def test_stream_ai_uses_the_registry_fallback_chain():
     import ai_providers
+    from chat_runtime import entrypoints
     from providers import TextChunk
 
     registry = _Registry("custom_openai", [TextChunk("reply")])
     route = {"provider": "custom_openai", "model": "unit", "vision": True, "audio": False}
-    with patch.object(ai_providers, "model_config", side_effect=lambda key: route), \
-            patch.object(ai_providers, "model_catalog_entries", return_value={"unit": route}), \
-            patch.object(ai_providers, "resolve_model_key", side_effect=lambda key: key), \
-            patch.object(ai_providers, "is_model_deprecated", return_value=False), \
-            patch.object(ai_providers, "_runtime_registry", return_value=registry):
+    with patch.object(entrypoints, "model_config", side_effect=lambda key: route), \
+            patch.object(entrypoints, "model_catalog_entries", return_value={"unit": route}), \
+            patch.object(entrypoints, "resolve_model_key", side_effect=lambda key: key), \
+            patch.object(entrypoints, "is_model_deprecated", return_value=False), \
+            patch.object(entrypoints, "_runtime_registry", return_value=registry):
         chunks = asyncio.run(_collect(ai_providers.stream_ai(
             [{"role": "user", "content": "hi"}], "unit",
             include_device_context=False,
@@ -304,10 +318,10 @@ def test_external_call_primitives_are_confined_to_providers():
     assert ".post(" not in memory_source
     assert ".stream(" not in memory_source
 
-    # ai_providers delegates every external call to providers.
-    ai_source = _source("ai_providers.py")
+    # chat_runtime delegates every external call to providers.
+    ai_source = _chat_runtime_source()
     for marker in forbidden_calls:
-        assert marker not in ai_source, f"ai_providers still calls {marker}"
+        assert marker not in ai_source, f"chat_runtime still calls {marker}"
 
     # providers owns the actual httpx client and subprocess transports.
     http_source = _source("providers/http.py")

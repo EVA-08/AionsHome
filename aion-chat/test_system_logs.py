@@ -8,6 +8,8 @@ from unittest.mock import AsyncMock, patch
 import httpx
 from fastapi import FastAPI
 import ai_providers
+from chat_runtime import entrypoints as chat_entrypoints
+from chat_runtime import registry as runtime_registry
 import memory
 import system_logs
 
@@ -165,12 +167,12 @@ class SystemLogTests(unittest.IsolatedAsyncioTestCase):
         def generate(messages):
             return ai_providers.stream_ai(messages,"test-model",meta)
         route = {"provider":"custom_openai","model":"test","base_url":"https://relay.example/v1"}
-        with patch.object(ai_providers, "model_config", side_effect=lambda key: route if key == "test-model" else None), \
-             patch.object(ai_providers, "model_catalog_entries", return_value={"test-model": route}), \
-             patch.object(ai_providers, "resolve_model_key", side_effect=lambda key: key), \
-             patch.object(ai_providers, "is_model_deprecated", return_value=False), \
+        with patch.object(chat_entrypoints, "model_config", side_effect=lambda key: route if key == "test-model" else None), \
+             patch.object(runtime_registry, "model_catalog_entries", return_value={"test-model": route}), \
+             patch.object(chat_entrypoints, "resolve_model_key", side_effect=lambda key: key), \
+             patch.object(chat_entrypoints, "is_model_deprecated", return_value=False), \
              patch("providers.http.httpx.AsyncClient", side_effect=client), \
-             patch.object(ai_providers,"with_current_device_context",side_effect=lambda msgs:msgs+[{"role":"user","content":"当前设备样例"}]), \
+             patch.object(chat_entrypoints,"with_current_device_context",side_effect=lambda msgs:msgs+[{"role":"user","content":"当前设备样例"}]), \
              patch.object(kitchen_chat.kitchen,"enabled",return_value=True), \
              patch.object(kitchen_chat.kitchen,"state",AsyncMock(return_value=snapshot)), \
              patch.object(kitchen_chat.kitchen,"snapshot",AsyncMock(return_value=snapshot)), \
