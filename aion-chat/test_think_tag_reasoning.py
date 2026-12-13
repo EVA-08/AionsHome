@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from ai_providers import ThinkTagReasoningFilter, _apply_codex_usage_meta, extract_think_tag_reasoning
+from chat_runtime import ThinkTagReasoningFilter, _apply_codex_usage_meta, extract_think_tag_reasoning
 
 
 class ThinkTagReasoningTests(unittest.TestCase):
@@ -56,7 +56,7 @@ class ThinkTagReasoningTests(unittest.TestCase):
 
 class ThinkTagStreamActivityTests(unittest.IsolatedAsyncioTestCase):
     async def test_filtered_thinking_still_reaches_idle_watchdog(self):
-        import ai_providers
+        import chat_runtime
         from chat_runtime import entrypoints, registry as runtime_registry
         from stream_safety import StreamActivity
         from providers import TextChunk
@@ -72,7 +72,7 @@ class ThinkTagStreamActivityTests(unittest.IsolatedAsyncioTestCase):
         ), patch.object(entrypoints, 'resolve_model_key', side_effect=lambda key: key), patch.object(
             entrypoints, 'is_model_deprecated', return_value=False
         ), patch.object(OpenAICompatibleChatProvider, 'stream', new=relay):
-            chunks = [c async for c in ai_providers.stream_ai([], 'test-relay', meta, include_device_context=False)]
+            chunks = [c async for c in chat_runtime.stream_ai([], 'test-relay', meta, include_device_context=False)]
         self.assertEqual(''.join(chunks), 'reply')
         self.assertEqual(meta['reasoning_content'], 'working')
         self.assertEqual(sum(isinstance(c, StreamActivity) for c in chunks), 3)

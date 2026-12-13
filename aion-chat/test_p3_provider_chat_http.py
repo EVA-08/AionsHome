@@ -551,7 +551,7 @@ class VertexChatAdapterTests(unittest.IsolatedAsyncioTestCase):
 
 class StreamAiVisibleEquivalenceTests(unittest.IsolatedAsyncioTestCase):
     async def test_stream_ai_custom_openai_keeps_status_activity_and_meta(self):
-        import ai_providers
+        import chat_runtime
         from chat_runtime import entrypoints, registry as runtime_registry
         from stream_safety import StreamActivity
 
@@ -583,7 +583,7 @@ class StreamAiVisibleEquivalenceTests(unittest.IsolatedAsyncioTestCase):
         ):
             chunks = [
                 chunk
-                async for chunk in ai_providers.stream_ai(
+                async for chunk in chat_runtime.stream_ai(
                     [{"role": "user", "content": "你好"}],
                     "unit-relay",
                     meta,
@@ -591,7 +591,7 @@ class StreamAiVisibleEquivalenceTests(unittest.IsolatedAsyncioTestCase):
                 )
             ]
 
-        self.assertTrue(chunks[0].startswith(ai_providers.CLI_STATUS_PREFIX))
+        self.assertTrue(chunks[0].startswith(chat_runtime.CLI_STATUS_PREFIX))
         self.assertIn("正在思考", chunks[0])
         self.assertEqual(sum(isinstance(chunk, StreamActivity) for chunk in chunks), 1)
         self.assertEqual(chunks[-1], "你好")
@@ -600,7 +600,7 @@ class StreamAiVisibleEquivalenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(SECRET, json.dumps(meta, ensure_ascii=False))
 
     async def test_stream_ai_vertex_auth_failure_keeps_legacy_visible_text(self):
-        import ai_providers
+        import chat_runtime
         from chat_runtime import entrypoints, registry as runtime_registry
 
         from providers.chat.vertex import VertexChatProvider
@@ -618,7 +618,7 @@ class StreamAiVisibleEquivalenceTests(unittest.IsolatedAsyncioTestCase):
         ):
             chunks = [
                 chunk
-                async for chunk in ai_providers.stream_ai(
+                async for chunk in chat_runtime.stream_ai(
                     [{"role": "user", "content": "你好"}],
                     "unit-vertex",
                     include_device_context=False,

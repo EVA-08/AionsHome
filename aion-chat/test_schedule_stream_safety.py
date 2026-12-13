@@ -34,7 +34,7 @@ class _TTSProbe:
 
 class ScheduleStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
     async def test_peer_wake_preserves_public_spacing_and_multiple_tool_rounds(self):
-        from ai_providers import CLI_STATUS_PREFIX
+        from chat_runtime import CLI_STATUS_PREFIX
         from peer_dm_wake import WakePeerReply
 
         reply = WakePeerReply()

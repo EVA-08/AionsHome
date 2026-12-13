@@ -1038,7 +1038,7 @@ class KitchenChatTests(KitchenFixture):
 
     async def test_meal_query_reads_stock_and_returns_card_without_protocol_leaking(self):
         import kitchen_chat as chat
-        from ai_providers import CLI_STATUS_PREFIX
+        from chat_runtime import CLI_STATUS_PREFIX
         await self.k.upsert_item({'name': '肥牛', 'amount': '1', 'unit': '盒'})
         seen, statuses = [], []
         async def generate(messages):

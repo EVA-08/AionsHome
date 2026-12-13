@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-from ai_providers import (
+from chat_runtime import (
     MODEL_RAW_RESPONSE_RETENTION_SECONDS,
     _cleanup_model_raw_responses,
     _save_model_raw_response,

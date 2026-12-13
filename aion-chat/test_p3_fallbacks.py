@@ -276,7 +276,7 @@ class ImageFallbackTests(unittest.IsolatedAsyncioTestCase):
 
 class ChatFallbackTests(unittest.IsolatedAsyncioTestCase):
     async def test_stream_ai_does_not_replay_bad_request_on_fallback(self):
-        import ai_providers
+        import chat_runtime
         from chat_runtime import entrypoints
 
         calls = []
@@ -324,7 +324,7 @@ class ChatFallbackTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(entrypoints, "is_model_deprecated", return_value=False), \
                 patch.object(entrypoints, "_runtime_registry", return_value=Registry()), \
                 patch.object(entrypoints, "_request_builder", return_value=builder):
-            chunks = [chunk async for chunk in ai_providers.stream_ai(
+            chunks = [chunk async for chunk in chat_runtime.stream_ai(
                 [{"role": "user", "content": "hi"}], "unit-a",
                 include_device_context=False,
             )]

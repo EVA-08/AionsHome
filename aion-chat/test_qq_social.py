@@ -156,7 +156,7 @@ class QQContextTests(unittest.TestCase):
             clean_reply('[CodexCLI错误] timeout')
 
     def test_private_qq_image_reference_cannot_escape_media_directory(self):
-        from ai_providers import _resolve_attachment_path
+        from chat_runtime import _resolve_attachment_path
         path=_resolve_attachment_path('/qq-media/test.jpg')
         self.assertEqual(path.parent.name,'media')
         self.assertEqual(path.parent.parent.name,'qq_social')
@@ -166,7 +166,7 @@ class QQContextTests(unittest.TestCase):
 class QQProviderTests(unittest.IsolatedAsyncioTestCase):
     async def test_qq_calls_agy_and_vertex_through_their_existing_providers(self):
         from unittest.mock import patch
-        import ai_providers
+        import chat_runtime
         from chat_runtime import entrypoints as chat_entrypoints
         from qq_social.context import call_model
         from stream_safety import StreamActivity

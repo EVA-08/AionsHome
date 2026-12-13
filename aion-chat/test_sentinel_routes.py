@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import ai_providers
+import chat_runtime
 from chat_runtime import entrypoints as chat_entrypoints
 from chat_runtime import registry as runtime_registry
 from chat_runtime import sentinel as chat_sentinel
@@ -158,7 +158,7 @@ class SentinelLunaDispatchTests(unittest.TestCase):
         route = {"provider": "custom_openai", "model": "unit-model", "vision": False}
 
         async def collect():
-            return [chunk async for chunk in ai_providers.stream_ai(
+            return [chunk async for chunk in chat_runtime.stream_ai(
                 [{"role": "user", "content": "吃完了"}],
                 "unit-non-vision", include_device_context=False,
             )]
@@ -175,7 +175,7 @@ class SentinelLunaDispatchTests(unittest.TestCase):
             chunks = asyncio.run(collect())
 
         self.assertIn("识别图片", chunks[0])
-        self.assertTrue(chunks[1].startswith(ai_providers.CLI_STATUS_PREFIX))
+        self.assertTrue(chunks[1].startswith(chat_runtime.CLI_STATUS_PREFIX))
         self.assertIn("等待模型回复", chunks[1])
         self.assertEqual(chunks[-1], "回复正文")
 
@@ -242,7 +242,7 @@ class SentinelLunaDispatchTests(unittest.TestCase):
                     patch.object(chat_sentinel, "get_sentinel_config", return_value={
                         "provider": "codex", "model": "gpt-6-luna",
                     }):
-                result = asyncio.run(ai_providers._sentinel_describe_images([
+                result = asyncio.run(chat_runtime._sentinel_describe_images([
                     {"role": "user", "content": "这是什么", "attachments": ["input.jpg"]},
                 ]))
 
@@ -254,7 +254,7 @@ class SentinelLunaDispatchTests(unittest.TestCase):
         self.assertEqual(fallback_cfg["model"], "gemini-3.1-flash-lite")
 
     def test_codex_sentinel_command_disables_reasoning_and_extra_context(self):
-        command = ai_providers._build_codex_sentinel_command(
+        command = chat_runtime._build_codex_sentinel_command(
             "node",
             "codex.js",
         )

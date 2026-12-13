@@ -1,6 +1,6 @@
 import unittest
 
-from ai_providers import build_gemini_contents, build_multimodal_messages, _messages_have_images
+from chat_runtime import build_gemini_contents, build_multimodal_messages, _messages_have_images
 from link_preview import link_preview_fallback
 
 
