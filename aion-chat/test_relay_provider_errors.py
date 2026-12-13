@@ -13,6 +13,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from ai_providers import build_multimodal_messages, call_custom_openai, call_gemini
+from chat_runtime import attachments as chat_attachments
+from chat_runtime import entrypoints as chat_entrypoints
+from chat_runtime import registry as runtime_registry
 import services.chat_stream as chat_routes
 from stream_safety import StreamActivity
 
@@ -149,10 +152,10 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
                         lines=['data: ' + json.dumps(frame) for frame in frames]))
                     meta = {}
                     with (
-                        patch.object(ai_providers, 'model_config', side_effect=lambda key: route if key == 'test-thinking' else None),
-                        patch.object(ai_providers, 'model_catalog_entries', return_value={'test-thinking': route}),
-                        patch.object(ai_providers, 'resolve_model_key', side_effect=lambda key: key),
-                        patch.object(ai_providers, 'is_model_deprecated', return_value=False),
+                        patch.object(chat_entrypoints, 'model_config', side_effect=lambda key: route if key == 'test-thinking' else None),
+                        patch.object(runtime_registry, 'model_catalog_entries', return_value={'test-thinking': route}),
+                        patch.object(chat_entrypoints, 'resolve_model_key', side_effect=lambda key: key),
+                        patch.object(chat_entrypoints, 'is_model_deprecated', return_value=False),
                         patch.object(VertexChatProvider, '_token_endpoint', return_value=('https://vertex.example/stream', {})),
                         patch('providers.http.httpx.AsyncClient', new=factory),
                     ):
@@ -220,10 +223,10 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
             seen.append(request.include_thoughts)
             yield TextChunk('OK')
         route = {'provider': 'gemini', 'model': 'unit'}
-        with patch.object(ai_providers, 'model_config', side_effect=lambda key: route if key == 'unit-gemini' else None), \
-             patch.object(ai_providers, 'model_catalog_entries', return_value={'unit-gemini': route}), \
-             patch.object(ai_providers, 'resolve_model_key', side_effect=lambda key: key), \
-             patch.object(ai_providers, 'is_model_deprecated', return_value=False), \
+        with patch.object(chat_entrypoints, 'model_config', side_effect=lambda key: route if key == 'unit-gemini' else None), \
+             patch.object(runtime_registry, 'model_catalog_entries', return_value={'unit-gemini': route}), \
+             patch.object(chat_entrypoints, 'resolve_model_key', side_effect=lambda key: key), \
+             patch.object(chat_entrypoints, 'is_model_deprecated', return_value=False), \
              patch.object(GeminiChatProvider, 'stream', new=provider):
             for wanted in (False, True):
                 _ = [chunk async for chunk in ai_providers.stream_ai(
@@ -272,7 +275,7 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
             video_path = Path(tmpdir) / "clip.mp4"
             video_path.write_bytes(b"unit video bytes")
 
-            with patch("ai_providers._resolve_attachment_path", return_value=video_path):
+            with patch("chat_runtime.attachments._resolve_attachment_path", return_value=video_path):
                 messages = build_multimodal_messages([{
                     "role": "user",
                     "content": "please inspect",
@@ -296,7 +299,7 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
             }
 
             with (
-                patch("ai_providers._resolve_attachment_path", return_value=video_path),
+                patch("chat_runtime.attachments._resolve_attachment_path", return_value=video_path),
                 patch("providers.http.httpx.AsyncClient", new=factory),
             ):
                 chunks = [
@@ -438,7 +441,7 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
             audio_bytes = b"RIFF-provider-audio"
             audio_path.write_bytes(audio_bytes)
             with (
-                patch("ai_providers._resolve_attachment_path", return_value=audio_path),
+                patch("chat_runtime.attachments._resolve_attachment_path", return_value=audio_path),
                 patch("providers.http.httpx.AsyncClient", new=factory),
             ):
                 chunks = [

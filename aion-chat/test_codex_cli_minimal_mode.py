@@ -15,6 +15,8 @@ if str(ROOT) not in sys.path:
 
 import ai_providers
 import ai_runtime
+from chat_runtime import codex as chat_codex
+from chat_runtime import registry as chat_codex_registry
 from codex_app_server import CodexAppServerEvent
 from stream_safety import StreamActivity
 
@@ -35,8 +37,8 @@ class CodexCliMinimalModeTests(unittest.TestCase):
         )
         with (
             tempfile.TemporaryDirectory() as tmpdir,
-            patch.object(ai_providers, "_CODEX_HOME", str(Path(tmpdir) / "desktop")),
-            patch.object(ai_providers, "_CODEX_CHAT_HOME", tmpdir),
+            patch.object(chat_codex, "_CODEX_HOME", str(Path(tmpdir) / "desktop")),
+            patch.object(chat_codex, "_CODEX_CHAT_HOME", tmpdir),
             patch.object(ai_runtime, "_discover_codex_skill_files", return_value=skill_files),
             patch.object(ai_runtime, "prepare_chat_model_catalog"),
         ):
@@ -161,7 +163,7 @@ class CodexCliMinimalModeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             from codex_chat_profile import prepare_chat_model_catalog
             prepare_chat_model_catalog(Path(tmpdir), "node", script)
-            with patch.object(ai_providers, "_CODEX_CHAT_HOME", tmpdir):
+            with patch.object(chat_codex, "_CODEX_CHAT_HOME", tmpdir):
                 command = ai_providers._build_codex_chat_command(
                     "node", script, ai_providers._CODEX_WORKSPACE, "",
                 )
@@ -233,8 +235,8 @@ class CodexCliMinimalModeTests(unittest.TestCase):
             desktop_config.write_text('model = "desktop-model"', encoding="utf-8")
 
             with (
-                patch.object(ai_providers, "_CODEX_HOME", str(desktop_home)),
-                patch.object(ai_providers, "_CODEX_CHAT_HOME", str(chat_home)),
+                patch.object(chat_codex, "_CODEX_HOME", str(desktop_home)),
+                patch.object(chat_codex, "_CODEX_CHAT_HOME", str(chat_home)),
                 patch.object(ai_runtime, "prepare_chat_model_catalog", create=True),
                 patch.object(ai_runtime, "_discover_codex_skill_files", return_value=()),
             ):
@@ -265,13 +267,31 @@ class CodexCliMinimalModeTests(unittest.TestCase):
 
 
 class CodexCliMinimalModeAsyncTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        # The runtime registry is a generation-keyed cache; a registry built by
+        # an earlier test under patched transports must not leak into this one.
+        self._registry = chat_codex_registry
+        self._registry_original = (
+            self._registry._RUNTIME_REGISTRY,
+            self._registry._RUNTIME_REGISTRY_GENERATION,
+        )
+        self._registry._RUNTIME_REGISTRY = None
+        self._registry._RUNTIME_REGISTRY_GENERATION = None
+        self.addCleanup(self._restore_registry)
+
+    def _restore_registry(self):
+        (
+            self._registry._RUNTIME_REGISTRY,
+            self._registry._RUNTIME_REGISTRY_GENERATION,
+        ) = self._registry_original
+
     async def test_missing_companion_prompt_does_not_spawn_codex(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             missing_prompt = Path(tmpdir) / "missing.md"
             with (
-                patch.object(ai_providers, "_CODEX_SCRIPT", "codex.js"),
+                patch.object(chat_codex, "_CODEX_SCRIPT", "codex.js"),
                 patch.object(
-                    ai_providers,
+                    chat_codex,
                     "_CODEX_COMPANION_INSTRUCTIONS_FILE",
                     missing_prompt,
                 ),
@@ -307,14 +327,14 @@ class CodexCliMinimalModeAsyncTests(unittest.IsolatedAsyncioTestCase):
 
         meta = {}
         with (
-            patch.object(ai_providers, "_CODEX_SCRIPT", "codex.js"),
+            patch.object(chat_codex, "_CODEX_SCRIPT", "codex.js"),
             patch.object(
-                ai_providers,
+                chat_codex,
                 "_CODEX_COMPANION_INSTRUCTIONS_FILE",
                 Path(__file__),
             ),
-            patch.object(ai_providers, "stream_codex_app_server", fake_stream),
-            patch.object(ai_providers, "_build_codex_chat_environment", return_value={}),
+            patch.object(chat_codex, "stream_codex_app_server", fake_stream),
+            patch.object(chat_codex, "_build_codex_chat_environment", return_value={}),
         ):
             chunks = [
                 chunk
@@ -355,11 +375,11 @@ class CodexCliMinimalModeAsyncTests(unittest.IsolatedAsyncioTestCase):
         ]
 
         with (
-            patch.object(ai_providers, "_CODEX_SCRIPT", "codex.js"),
-            patch.object(ai_providers, "_CODEX_COMPANION_INSTRUCTIONS_FILE", Path(__file__)),
-            patch.object(ai_providers, "stream_codex_app_server", fake_stream),
-            patch.object(ai_providers, "_build_codex_chat_environment", return_value={}),
-            patch.object(ai_providers, "record_cli_prompt", fake_record_cli_prompt),
+            patch.object(chat_codex, "_CODEX_SCRIPT", "codex.js"),
+            patch.object(chat_codex, "_CODEX_COMPANION_INSTRUCTIONS_FILE", Path(__file__)),
+            patch.object(chat_codex, "stream_codex_app_server", fake_stream),
+            patch.object(chat_codex, "_build_codex_chat_environment", return_value={}),
+            patch.object(chat_codex, "record_cli_prompt", fake_record_cli_prompt),
         ):
             chunks = [
                 chunk
@@ -390,11 +410,11 @@ class CodexCliMinimalModeAsyncTests(unittest.IsolatedAsyncioTestCase):
             yield CodexAppServerEvent("completed")
 
         with (
-            patch.object(ai_providers, "_CODEX_SCRIPT", "codex.js"),
-            patch.object(ai_providers, "_CODEX_COMPANION_INSTRUCTIONS_FILE", Path(__file__)),
-            patch.object(ai_providers, "stream_codex_app_server", fake_stream),
-            patch.object(ai_providers, "_build_codex_chat_environment", return_value={}),
-            patch.object(ai_providers, "record_cli_prompt", AsyncMock()),
+            patch.object(chat_codex, "_CODEX_SCRIPT", "codex.js"),
+            patch.object(chat_codex, "_CODEX_COMPANION_INSTRUCTIONS_FILE", Path(__file__)),
+            patch.object(chat_codex, "stream_codex_app_server", fake_stream),
+            patch.object(chat_codex, "_build_codex_chat_environment", return_value={}),
+            patch.object(chat_codex, "record_cli_prompt", AsyncMock()),
         ):
             chunks = [
                 chunk

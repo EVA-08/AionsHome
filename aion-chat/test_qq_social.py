@@ -167,6 +167,7 @@ class QQProviderTests(unittest.IsolatedAsyncioTestCase):
     async def test_qq_calls_agy_and_vertex_through_their_existing_providers(self):
         from unittest.mock import patch
         import ai_providers
+        from chat_runtime import entrypoints as chat_entrypoints
         from qq_social.context import call_model
         from stream_safety import StreamActivity
 
@@ -204,11 +205,11 @@ class QQProviderTests(unittest.IsolatedAsyncioTestCase):
             def chat_by_provider(self, provider, model='', model_key=''):
                 return Bound(provider)
 
-        with patch.object(ai_providers, 'model_config', side_effect=lambda key: models.get(key)), \
-             patch.object(ai_providers, 'model_catalog_entries', return_value=models), \
-             patch.object(ai_providers, '_runtime_registry', return_value=Registry()), \
-             patch.object(ai_providers, 'resolve_model_key', side_effect=lambda key: key), \
-             patch.object(ai_providers, 'is_model_deprecated', return_value=False), \
+        with patch.object(chat_entrypoints, 'model_config', side_effect=lambda key: models.get(key)), \
+             patch.object(chat_entrypoints, 'model_catalog_entries', return_value=models), \
+             patch.object(chat_entrypoints, '_runtime_registry', return_value=Registry()), \
+             patch.object(chat_entrypoints, 'resolve_model_key', side_effect=lambda key: key), \
+             patch.object(chat_entrypoints, 'is_model_deprecated', return_value=False), \
              patch('config.model_config', side_effect=lambda key: models.get(key)):
             for key, expected in [('qq-agy','AGY:agy-model'), ('qq-vertex','Vertex:vertex-model')]:
                 with self.subTest(model=key):

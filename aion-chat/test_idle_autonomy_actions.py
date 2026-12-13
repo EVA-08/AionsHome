@@ -15,6 +15,7 @@ if str(ROOT) not in sys.path:
 import autonomy
 import camera
 import ai_providers
+from chat_runtime import attachments as chat_attachments
 
 
 class _FakeCursor:
@@ -147,7 +148,7 @@ class IdleAutonomyRuntimeStateTests(unittest.TestCase):
 class SharedMonitorContextTests(unittest.IsolatedAsyncioTestCase):
     def test_model_attachment_resolves_screenshots_directory(self):
         with tempfile.TemporaryDirectory() as temp_dir, \
-             patch.object(ai_providers, "SCREENSHOTS_DIR", Path(temp_dir)):
+             patch.object(chat_attachments, "SCREENSHOTS_DIR", Path(temp_dir)):
             resolved = ai_providers._resolve_attachment_path("/screenshots/monitor_test.jpg")
 
         self.assertEqual(Path(temp_dir) / "monitor_test.jpg", resolved)

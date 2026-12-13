@@ -57,6 +57,7 @@ class ThinkTagReasoningTests(unittest.TestCase):
 class ThinkTagStreamActivityTests(unittest.IsolatedAsyncioTestCase):
     async def test_filtered_thinking_still_reaches_idle_watchdog(self):
         import ai_providers
+        from chat_runtime import entrypoints, registry as runtime_registry
         from stream_safety import StreamActivity
         from providers import TextChunk
         from providers.chat.openai import OpenAICompatibleChatProvider
@@ -66,10 +67,10 @@ class ThinkTagStreamActivityTests(unittest.IsolatedAsyncioTestCase):
                 yield TextChunk(chunk)
         route = {'provider': 'custom_openai', 'model': 'fake'}
         meta = {}
-        with patch.object(ai_providers, 'model_config', side_effect=lambda key: route if key == 'test-relay' else None), patch.object(
-            ai_providers, 'model_catalog_entries', return_value={'test-relay': route}
-        ), patch.object(ai_providers, 'resolve_model_key', side_effect=lambda key: key), patch.object(
-            ai_providers, 'is_model_deprecated', return_value=False
+        with patch.object(entrypoints, 'model_config', side_effect=lambda key: route if key == 'test-relay' else None), patch.object(
+            runtime_registry, 'model_catalog_entries', return_value={'test-relay': route}
+        ), patch.object(entrypoints, 'resolve_model_key', side_effect=lambda key: key), patch.object(
+            entrypoints, 'is_model_deprecated', return_value=False
         ), patch.object(OpenAICompatibleChatProvider, 'stream', new=relay):
             chunks = [c async for c in ai_providers.stream_ai([], 'test-relay', meta, include_device_context=False)]
         self.assertEqual(''.join(chunks), 'reply')

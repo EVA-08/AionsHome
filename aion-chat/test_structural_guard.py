@@ -29,7 +29,7 @@ ROUTE_LIMIT = 400
 #: the upper bound is enforceable because several cohesive services are smaller.
 SERVICE_LIMIT = 800
 
-NORMAL_PACKAGES = ("camera", "xhs", "autonomy", "services", "repositories")
+NORMAL_PACKAGES = ("camera", "xhs", "autonomy", "services", "repositories", "chat_runtime")
 ROUTE_PACKAGES = ("routes/chat", "routes/chatroom")
 P4_PACKAGES = NORMAL_PACKAGES + ROUTE_PACKAGES
 

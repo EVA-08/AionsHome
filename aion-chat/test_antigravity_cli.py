@@ -12,6 +12,8 @@ import pytest
 
 import antigravity_cli as agy
 import antigravity_image_hook
+from chat_runtime import attachments as chat_attachments
+from chat_runtime import codex as chat_codex
 
 
 
@@ -337,9 +339,9 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
             'test-relay': {'provider': 'custom_openai', 'model': 'fake'},
         }
         with patch.object(
-            ai_providers, 'model_config', side_effect=lambda key: routes.get(key)
-        ), patch.object(ai_providers, 'resolve_model_key', side_effect=lambda key: key), patch.object(
-            ai_providers, '_ANTIGRAVITY_CHAT_IDLE_TIMEOUT', .15, create=True
+            chat_codex, 'model_config', side_effect=lambda key: routes.get(key)
+        ), patch.object(chat_codex, 'resolve_model_key', side_effect=lambda key: key), patch.object(
+            chat_codex, '_ANTIGRAVITY_CHAT_IDLE_TIMEOUT', .15, create=True
         ), patch.object(
             chat, 'CHAT_STREAM_POLICY', policy
         ), patch.object(chatroom, 'CHAT_STREAM_POLICY', policy), patch.object(
@@ -504,7 +506,7 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual('（语音附件：音频1）' in args[0], bool(expected))
                     yield 'text', '收到'
 
-                with self.subTest(key=key), patch.object(ai_providers, 'UPLOADS_DIR', Path(directory)), patch.object(
+                with self.subTest(key=key), patch.object(chat_attachments, 'UPLOADS_DIR', Path(directory)), patch.object(
                     ai_providers.antigravity_acp, 'stream', stream
                 ):
                     chunks = [chunk async for chunk in ai_providers.stream_ai(history, key, include_device_context=False)]
