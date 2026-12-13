@@ -11,7 +11,7 @@ import time
 import aiosqlite
 
 from active_window_state import last_user_private_conversation
-from ai_providers import CLI_STATUS_PREFIX, stream_ai
+from chat_runtime import CLI_STATUS_PREFIX, stream_ai
 from config import (
     SCREENSHOTS_DIR,
     SETTINGS,

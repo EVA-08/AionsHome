@@ -15,7 +15,7 @@ from pydantic import BaseModel
 from config import default_model_key, model_config, SETTINGS, load_worldbook, resolve_model_key
 from database import get_db
 from ws import manager as ws_manager
-from ai_providers import (
+from chat_runtime import (
     stream_ai, CLI_STATUS_PREFIX,
     _messages_have_images, _sentinel_describe_images,
 )
