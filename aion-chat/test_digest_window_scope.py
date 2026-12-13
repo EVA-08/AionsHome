@@ -63,7 +63,7 @@ class DigestWindowScopeTests(unittest.IsolatedAsyncioTestCase):
             raise MessagesCaptured()
 
         with patch('homecoming.summary_coverage.filter_uncovered', side_effect=capture), patch(
-            'ai_providers.simple_ai_call', new_callable=AsyncMock
+            'chat_runtime.simple_ai_call', new_callable=AsyncMock
         ) as model:
             with self.assertRaises(MessagesCaptured):
                 await env[function_name]()
@@ -136,7 +136,7 @@ class DigestWindowScopeTests(unittest.IsolatedAsyncioTestCase):
                 if target == 'main':
                     with patch.object(memory, 'load_digest_anchor', return_value=10), patch.object(
                         memory, '_get_active_model_and_conv', AsyncMock(return_value=('test', 'new'))
-                    ), patch('ai_providers.simple_ai_call', side_effect=capture):
+                    ), patch('chat_runtime.simple_ai_call', side_effect=capture):
                         await memory._do_digest()
                 else:
                     with patch.object(chatroom, 'get_chatroom_names', return_value=('Mira', 'Sol', 'Nova')), patch.object(

@@ -164,7 +164,7 @@ class ProfileDigestTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(post_sentinel, 'load_worldbook', return_value={'user_name': 'Mira'}), patch(
             'chatroom.get_chatroom_names', return_value=('Mira', 'Sol', 'Nova')
         ), patch('chatroom.load_chatroom_config', return_value={'connor_model': 'configured-strong'}), patch(
-            'ai_providers.simple_ai_call', model
+            'chat_runtime.simple_ai_call', model
         ):
             await profile_initialize.run()
             data = await post_sentinel.snapshot()

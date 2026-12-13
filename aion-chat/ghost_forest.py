@@ -241,7 +241,7 @@ COMPRESS_PROMPT = """你是一位剧情档案整理员。请将以下TRPG游戏�
 
 async def maybe_compress_history(sid: str):
     """检查并在需要时压缩 ai_history，后台异步执行"""
-    from ai_providers import stream_ai
+    from chat_runtime import stream_ai
 
     session = load_session(sid)
     if not session or session["status"] != "playing":

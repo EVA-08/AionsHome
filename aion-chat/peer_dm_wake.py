@@ -2,7 +2,7 @@
 
 import logging
 
-from ai_providers import CLI_STATUS_PREFIX
+from chat_runtime import CLI_STATUS_PREFIX
 from peer_dm import extract_peer_dm, start_peer_dm
 from stream_safety import StreamActivity
 

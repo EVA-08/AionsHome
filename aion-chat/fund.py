@@ -19,7 +19,7 @@ from config import (
 )
 from database import get_db
 from ws import manager
-from ai_providers import stream_ai, CLI_STATUS_PREFIX
+from chat_runtime import stream_ai, CLI_STATUS_PREFIX
 from tts import TTSStreamer
 from web_search import WebCommandStreamFilter
 

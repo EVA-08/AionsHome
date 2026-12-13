@@ -167,7 +167,8 @@ def _new_entry(arguments, provider):
     try:
         while frame:
             module = frame.f_globals.get("__name__", "")
-            if module not in (__name__, "ai_providers") and (
+            is_runtime_layer = module == "chat_runtime" or module.startswith("chat_runtime.")
+            if module != __name__ and not is_runtime_layer and (
                 frame.f_code.co_filename.replace("\\", "/").startswith(str(BASE_DIR).replace("\\", "/"))
                 or module.startswith("routes.") or module in ("camera", "schedule", "memory", "chatroom", "autonomy", "post_sentinel")
             ):
@@ -230,7 +231,7 @@ def logged_ai_call(provider, *, model=None):
         if inspect.isasyncgenfunction(func):
             @wraps(func)
             async def stream(*args, **kwargs):
-                from ai_providers import CLI_STATUS_PREFIX
+                from chat_runtime import CLI_STATUS_PREFIX
                 bound, entry, meta = prepare(args, kwargs)
                 status, error = "success", ""
                 response = []
@@ -308,7 +309,7 @@ class _ProviderCallTracker:
     def observe(self, chunk) -> None:
         if not isinstance(chunk, str) or not chunk:
             return
-        from ai_providers import CLI_STATUS_PREFIX
+        from chat_runtime import CLI_STATUS_PREFIX
 
         if chunk.startswith(CLI_STATUS_PREFIX):
             return

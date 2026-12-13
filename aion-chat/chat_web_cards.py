@@ -168,7 +168,7 @@ def strip_drawings(text):
 
 
 async def prose_chunks(source, attachments, *, enabled, model_key=None, on_open=None, prefix=''):
-    from ai_providers import CLI_STATUS_PREFIX
+    from chat_runtime import CLI_STATUS_PREFIX
     from stream_safety import StreamActivity
     parser = WebCardFilter(prefix)
     spoke = False

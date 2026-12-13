@@ -16,7 +16,7 @@ from memory import (
     get_embedding, cosine_similarity, _pack_embedding, _unpack_embedding, _keyword_match_score,
     _memory_time_payload, _format_raw_evidence_block, chat_source_label,
 )
-from ai_providers import (
+from chat_runtime import (
     CLI_STATUS_PREFIX,
     _build_cli_prompt,
     call_codex_cli,
@@ -490,7 +490,7 @@ async def simple_connor_cli_call(
             if not chunk.startswith(CLI_STATUS_PREFIX):
                 full_text += chunk
     else:
-        from ai_providers import simple_ai_call
+        from chat_runtime import simple_ai_call
         messages = [{"role": "user", "content": prompt}]
         full_text = await simple_ai_call(
             messages,

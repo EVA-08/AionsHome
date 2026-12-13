@@ -691,7 +691,7 @@ def _prepare_user_timeline_attachment(attachment):
             else str(attachment.get("url") or "").strip()
         )
         if url.startswith("/uploads/album/"):
-            from ai_providers import prepare_image_context_attachment
+            from chat_runtime import prepare_image_context_attachment
             return prepare_image_context_attachment(attachment)
     return attachment
 
@@ -1289,7 +1289,7 @@ def render_merged_timeline(
                 for img in xhs_card_images
             ]
         elif include_image_attachments and (ai_images or (raw_sender in ("assistant", "aion", "connor") and xhs_card_images)):
-            from ai_providers import prepare_image_context_attachment
+            from chat_runtime import prepare_image_context_attachment
             window = image_user_windows.get((source, msg.get("_timeline_channel")))
             if window:
                 for attachment in ai_images:

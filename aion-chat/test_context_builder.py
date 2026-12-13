@@ -396,7 +396,7 @@ class UserImageTurnRetentionTest(unittest.TestCase):
         rows = [
             {"source": "private", "sender": "user", "content": "看这两张", "created_at": 1, "attachments": [album_url, normal_url]},
         ]
-        with patch("ai_providers.prepare_image_context_attachment", return_value="/uploads/image-context/cached.jpg") as prep:
+        with patch("chat_runtime.prepare_image_context_attachment", return_value="/uploads/image-context/cached.jpg") as prep:
             rendered = render_merged_timeline(rows, "aion")[1:]
         prep.assert_called_once_with(album_url)
         self.assertEqual(rendered[0]["attachments"], ["/uploads/image-context/cached.jpg", normal_url])

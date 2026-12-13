@@ -74,7 +74,7 @@ class GiftDecisionJsonExtractionTests(unittest.IsolatedAsyncioTestCase):
             )
 
         send_gift = AsyncMock()
-        with patch("ai_providers.simple_ai_call", new=fake_call), patch(
+        with patch("chat_runtime.simple_ai_call", new=fake_call), patch(
             "gift.send_gift_from_decision", new=send_gift
         ):
             await judge_and_send_gift(

@@ -11,7 +11,7 @@ import shutil
 from contextlib import aclosing
 from functools import lru_cache
 
-from ai_providers import (
+from chat_runtime import (
     _CODEX_SCRIPT, _build_codex_chat_command, _build_codex_chat_environment,
 )
 from album import save_generated_image

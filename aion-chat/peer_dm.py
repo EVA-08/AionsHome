@@ -84,7 +84,7 @@ def _other(actor):
 async def _next_reply(actor, transcript):
     from autonomy import _actor_context, _collect
     from chatroom import get_chatroom_names, recall_chatroom_memories, recall_main_chat_memories
-    from ai_providers import stream_ai
+    from chat_runtime import stream_ai
     from context_builder import fetch_merged_timeline, render_merged_timeline
     from services.connor import _resolve_aion_chat_model, _resolve_connor_chat_model, _stream_connor_model
 

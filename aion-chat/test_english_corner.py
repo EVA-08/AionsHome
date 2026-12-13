@@ -450,7 +450,7 @@ class EnglishCornerGenerationTests(unittest.IsolatedAsyncioTestCase):
                 return_value={"connor_model": "Configured-Second-Model"},
             ),
             patch("chatroom._read_connor_persona", return_value=""),
-            patch("ai_providers.simple_ai_call", new=main_call),
+            patch("chat_runtime.simple_ai_call", new=main_call),
         ):
             options = await english_corner.get_context_options(
                 "aion",
@@ -540,7 +540,7 @@ class EnglishCornerGenerationTests(unittest.IsolatedAsyncioTestCase):
                 },
             ),
             patch("chatroom._read_connor_persona", return_value="second profile"),
-            patch("ai_providers.simple_ai_call", new=main_call),
+            patch("chat_runtime.simple_ai_call", new=main_call),
             patch("chatroom.simple_connor_cli_call", new=second_call),
         ):
             first = await english_corner.generate_learning_pack(
@@ -657,7 +657,7 @@ class EnglishCornerGenerationTests(unittest.IsolatedAsyncioTestCase):
                 },
             ),
             patch("chatroom._read_connor_persona", return_value="second profile"),
-            patch("ai_providers.simple_ai_call", new=delayed_main_call),
+            patch("chat_runtime.simple_ai_call", new=delayed_main_call),
         ):
             first, duplicate = await asyncio.gather(
                 english_corner.generate_learning_pack(
@@ -714,7 +714,7 @@ class EnglishCornerGenerationTests(unittest.IsolatedAsyncioTestCase):
                 },
             ),
             patch("chatroom._read_connor_persona", return_value="second profile"),
-            patch("ai_providers.simple_ai_call", new=main_call),
+            patch("chat_runtime.simple_ai_call", new=main_call),
             patch("chatroom.simple_connor_cli_call", new=second_call),
         ):
             saved = await english_corner.generate_learning_pack(
@@ -753,7 +753,7 @@ class EnglishCornerGenerationTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch("context_builder.count_merged_timeline", new=count),
             patch("context_builder.fetch_merged_timeline", new=fetch),
-            patch("ai_providers.simple_ai_call", new=main_call),
+            patch("chat_runtime.simple_ai_call", new=main_call),
             patch("chatroom.simple_connor_cli_call", new=second_call),
         ):
             with self.assertRaises(english_corner.EnglishCornerValidationError):
@@ -2371,7 +2371,7 @@ class EnglishCornerTtsTests(unittest.IsolatedAsyncioTestCase):
                 return_value=("Configured User", "Configured Main", "Configured Second"),
             ),
             patch("chatroom._read_connor_persona", return_value=""),
-            patch("ai_providers.simple_ai_call", new=main_call),
+            patch("chat_runtime.simple_ai_call", new=main_call),
         ):
             generated = await english_corner.generate_learning_pack(
                 "aion",
@@ -2983,7 +2983,7 @@ class EnglishCornerApiTests(unittest.IsolatedAsyncioTestCase):
                 },
             ),
             patch("chatroom._read_connor_persona", return_value=""),
-            patch("ai_providers.simple_ai_call", new=ai_call),
+            patch("chat_runtime.simple_ai_call", new=ai_call),
         ):
             options = await self.client.get(
                 "/api/english-corner/context-options",
@@ -3075,7 +3075,7 @@ class EnglishCornerApiTests(unittest.IsolatedAsyncioTestCase):
             ),
             patch("chatroom._read_connor_persona", return_value=""),
             patch(
-                "ai_providers.simple_ai_call",
+                "chat_runtime.simple_ai_call",
                 new=AsyncMock(
                     side_effect=RuntimeError(
                         "provider failed with token secret-api-token"
