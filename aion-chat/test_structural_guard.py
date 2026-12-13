@@ -22,6 +22,11 @@ import pytest
 pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parent
+#: The deleted-module import ban covers the sibling Visitor Lounge package too,
+#: not just ``aion-chat``.  Caches, virtualenvs and Node dependencies are skipped.
+REPO_ROOT = ROOT.parent
+IMPORT_SCAN_ROOTS = (ROOT, REPO_ROOT / "AionsHome-Visitor-Lounge")
+IMPORT_SCAN_SKIP_DIRS = frozenset({"__pycache__", ".venv", "node_modules", ".git"})
 
 #: P6-T7 deleted the legacy business module outright.  The name is assembled
 #: from pieces so that a grep for direct imports of the dead module stays clean.
@@ -263,11 +268,32 @@ def test_no_shadowing_or_duplicate_modules():
     assert not present, "Compatibility shims / duplicate implementations returned:\n" + "\n".join(present)
 
 
+def _import_scan_files() -> list[Path]:
+    """All production/test modules covered by the deleted-module import ban."""
+    paths: list[Path] = []
+    for base in IMPORT_SCAN_ROOTS:
+        if not base.is_dir():
+            continue
+        for path in sorted(base.rglob("*.py")):
+            if any(
+                part in IMPORT_SCAN_SKIP_DIRS
+                for part in path.relative_to(base).parts
+            ):
+                continue
+            paths.append(path)
+    return paths
+
+
 def test_no_module_imports_the_deleted_legacy_module():
-    """Production *and* test modules must not reach for the deleted module."""
+    """Production *and* test modules, in both packages, must not reach for it."""
+    files = _import_scan_files()
+    # Guard the guard: the Visitor Lounge scan must not silently become a no-op.
+    assert any(
+        "AionsHome-Visitor-Lounge" in path.as_posix() for path in files
+    ), "Visitor Lounge was not scanned"
     violations = []
-    for path in sorted(ROOT.rglob("*.py")):
-        rel = _relative(path)
+    for path in files:
+        rel = path.relative_to(REPO_ROOT).as_posix()
         for module in _imported_modules(_parse(path)):
             if _matches(module, (LEGACY_BUSINESS_MODULE,)):
                 violations.append(f"{rel} imports {module}")

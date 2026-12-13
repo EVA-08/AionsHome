@@ -175,6 +175,10 @@ async def lifespan(app: FastAPI):
     # runtime no longer deletes files as an import side effect.
     from chat_runtime import cleanup_model_raw_responses
     await asyncio.to_thread(cleanup_model_raw_responses)
+    # Resolve the lazy Codex script once at startup, off the event loop, so the
+    # first /api/settings probe does not run npm discovery on the loop.
+    from chat_runtime import _CODEX_SCRIPT
+    await asyncio.to_thread(lambda: bool(_CODEX_SCRIPT))
     from routine_schedule import init_routine_storage
     await init_routine_storage()
     from image_anchors import migrate_anchor_images

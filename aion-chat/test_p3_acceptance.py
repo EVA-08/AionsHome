@@ -24,7 +24,13 @@ ROOT = Path(__file__).resolve().parent
 #: direct imports of the dead name stays clean.
 LEGACY_BUSINESS_MODULE = "ai_" + "providers"
 
-#: Provider production code must never reach back into the business layer.
+#: P6 provider boundary: provider code must not import the deleted legacy
+#: module, ``ai_runtime`` or ``chat_runtime`` (statically or lazily).  The
+#: pre-existing P3 lazy injection defaults (``codex_image_gen`` /
+#: ``codex_app_server`` in ``providers/cli.py``, ``providers/image/codex.py``
+#: and ``providers/image/flowai_session.py``) are documented exceptions outside
+#: P6's scope, so this guard deliberately names only the three P6 modules
+#: rather than "the business layer" as a whole.
 FORBIDDEN_PROVIDER_IMPORTS = (LEGACY_BUSINESS_MODULE, "ai_runtime", "chat_runtime")
 
 
@@ -310,10 +316,12 @@ def test_image_adapters_do_not_import_config_at_import_time():
 
 
 def test_providers_never_import_business_modules_statically():
-    """Provider production code may not import the business layer, even lazily.
+    """Provider production code may not import the three P6 modules, even lazily.
 
     This is the AST half of the P6-T2 guard: a call-time import inside a
-    function is still a reverse dependency and must fail here.
+    function is still a reverse dependency and must fail here.  P3's lazy
+    ``codex_image_gen`` / ``codex_app_server`` defaults are documented
+    out-of-scope exceptions (see ``docs/providers.md``).
     """
     offenders = []
     for path in sorted((ROOT / "providers").rglob("*.py")):

@@ -64,7 +64,7 @@ smoke 被筛掉，脚本才接受退出码 5。
 
 P6 删除了旧的 `ai_providers.py`，把聊天业务层收口到 `chat_runtime/`。以下守卫都在默认套件中运行，只读源码（`ast`）或启动子进程，不访问网络或数据库：
 
-- **旧模块不存在 / 禁止 import**：`test_structural_guard.py` 把 `ai_providers.py` 列入 `FORBIDDEN_ROOT_MODULES`，并静态扫描全仓库（生产 + 测试）不得 import 它；`test_p3_acceptance.py` 与 `test_chat_runtime_package.py` 再用子进程断言 `find_spec` 为 `None`、模块不可导入。
+- **旧模块不存在 / 禁止 import**：`test_structural_guard.py` 把 `ai_providers.py` 列入 `FORBIDDEN_ROOT_MODULES`，并静态扫描 `aion-chat` 与 `AionsHome-Visitor-Lounge`（生产 + 测试，跳过缓存 / 虚拟环境 / Node 依赖）不得 import 它；`test_p3_acceptance.py` 与 `test_chat_runtime_package.py` 再用子进程断言 `find_spec` 为 `None`、模块不可导入。
 - **Provider 边界**：`test_p3_acceptance.py` 用 AST 审计 `providers/` 不得 import `ai_providers` / `ai_runtime` / `chat_runtime`（函数内惰性 import 也算违规），并用子进程确认 `import providers` 后 `config`、旧模块、`ai_runtime`、`chat_runtime` 均未加载；同时断言 `chat_runtime` 无 `httpx.AsyncClient(` / `subprocess.*` / `websockets.connect(`，外部调用只在 `providers/`。
 - **`chat_runtime` 规模与形态**：`test_structural_guard.py` 把 `chat_runtime` 纳入普通运行时包，每个模块 ≤1000 行，并禁止模块级 `__getattr__` 与纯 re-export shim（包根 `__init__.py` 的公开 re-export 除外）。
 - **行为与导入契约**：`test_chat_runtime_package.py` 固定兼容名字集合，验证导入不触发 npm 查询、原始响应清理或 Registry 构建；`test_core_install_acceptance.py` 继续覆盖 core 安装的启动验收。

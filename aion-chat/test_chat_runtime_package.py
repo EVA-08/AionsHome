@@ -105,7 +105,6 @@ REQUIRED_NAMES = (
     # modules that legacy tests patch through the compatibility name
     "antigravity_acp",
     "antigravity_cli",
-    "shutil",
 )
 
 
@@ -117,7 +116,7 @@ def test_chat_runtime_exposes_the_compatibility_surface():
 
 
 def test_codex_paths_keep_the_legacy_repo_root_workspace():
-    """The former business module lived in ``aion-chat/``; the repo root is ``parent.parent``."""
+    """Discovery lives in ``aion-chat``; the Codex workspace is still the repo root."""
     import chat_runtime
 
     assert Path(chat_runtime._CODEX_WORKSPACE) == ROOT.parent
@@ -127,7 +126,66 @@ def test_codex_paths_keep_the_legacy_repo_root_workspace():
     )
     with patch("ai_runtime.find_codex_script", return_value="/fixture/codex.js") as find:
         assert chat_runtime._find_codex_script() == "/fixture/codex.js"
-        find.assert_called_once_with(ROOT.parent)
+        # ``find_codex_script`` looks at the directory whose *parent* holds
+        # ``Connor-Codex``: that is ``aion-chat``, so the repo-local install is
+        # ``<repo>/Connor-Codex`` (the same root Flow AI resolves).
+        find.assert_called_once_with(ROOT)
+
+
+def test_codex_discovery_finds_the_project_local_install_from_both_entry_points(
+    tmp_path, monkeypatch
+):
+    """``chat_runtime`` and ``providers.codex_paths`` share ``<repo>/Connor-Codex``."""
+    from chat_runtime import codex as chat_codex
+    from providers import codex_paths
+
+    repo = tmp_path / "AionsHome"
+    aion_chat = repo / "aion-chat"
+    (aion_chat / "chat_runtime").mkdir(parents=True)
+    script = repo / "Connor-Codex" / "node_modules" / "@openai" / "codex" / "bin" / "codex.js"
+    script.parent.mkdir(parents=True)
+    script.write_text("// fake codex", encoding="utf-8")
+
+    # Point both discovery implementations at the fake checkout without
+    # requiring a real install.
+    monkeypatch.setattr(
+        chat_codex, "__file__", str(aion_chat / "chat_runtime" / "codex.py")
+    )
+    monkeypatch.setattr(codex_paths, "_PACKAGE_DIR", aion_chat)
+
+    assert Path(chat_codex._find_codex_script()).resolve() == script.resolve()
+    assert Path(codex_paths.codex_paths()[1]).resolve() == script.resolve()
+
+
+def test_lifespan_warms_the_lazy_codex_script_off_the_event_loop():
+    """Startup warms ``_CODEX_SCRIPT`` in a thread; import remains side-effect free."""
+    source = (ROOT / "main.py").read_text(encoding="utf-8")
+    cleanup = "await asyncio.to_thread(cleanup_model_raw_responses)"
+    warm_import = "from chat_runtime import _CODEX_SCRIPT"
+    warm_resolve = "await asyncio.to_thread(lambda: bool(_CODEX_SCRIPT))"
+
+    assert cleanup in source
+    assert warm_import in source
+    assert warm_resolve in source
+    assert source.index(cleanup) < source.index(warm_import) < source.index(warm_resolve)
+
+
+def test_lazy_codex_script_resolves_once_and_caches(monkeypatch):
+    from chat_runtime import codex
+
+    calls = []
+
+    def fake_find():
+        calls.append(True)
+        return "/fixture/codex.js"
+
+    monkeypatch.setattr(codex, "_find_codex_script", fake_find)
+    value = codex._LazyCodexScript()
+
+    assert bool(value) is True
+    assert bool(value) is True
+    assert str(value) == "/fixture/codex.js"
+    assert calls == [True]
 
 
 def test_legacy_business_module_is_deleted():

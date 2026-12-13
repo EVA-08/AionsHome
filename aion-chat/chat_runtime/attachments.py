@@ -29,6 +29,20 @@ from providers import ChatMessage, ChatPart, ChatRequest
 from system_logs import record_sent_messages
 
 
+def _attachment_list(value):
+    """Normalize a stored ``attachments`` value.
+
+    Empty or invalid JSON strings mean "no attachments"; any non-string value
+    is returned unchanged so callers keep their existing list/None handling.
+    """
+    if isinstance(value, str):
+        try:
+            return json.loads(value) if value else []
+        except Exception:
+            return []
+    return value
+
+
 def _attachment_file_ref(att) -> str:
     if isinstance(att, str):
         return att.strip()
@@ -128,12 +142,7 @@ def filter_audio_attachments_for_model(messages: list, *, include_audio: bool) -
     result = []
     for message in messages:
         copied = dict(message)
-        attachments = copied.get("attachments", [])
-        if isinstance(attachments, str):
-            try:
-                attachments = json.loads(attachments) if attachments else []
-            except Exception:
-                attachments = []
+        attachments = _attachment_list(copied.get("attachments", []))
         if not include_audio and attachments:
             copied["attachments"] = [
                 att for att in attachments if not _is_audio_attachment(att)
@@ -159,10 +168,7 @@ def build_multimodal_messages(history: list, *, include_audio: bool = False, inc
     """将带附件的历史记录转换为 OpenAI 兼容多模态格式"""
     result = []
     for m in history:
-        attachments = m.get("attachments", [])
-        if isinstance(attachments, str):
-            try: attachments = json.loads(attachments) if attachments else []
-            except: attachments = []
+        attachments = _attachment_list(m.get("attachments", []))
         if attachments and m["role"] == "user":
             parts = []
             if m["content"]:
@@ -213,10 +219,7 @@ def build_gemini_contents(history: list, *, include_audio: bool = False):
         if m["role"] == "system":
             continue
         role = "user" if m["role"] == "user" else "model"
-        attachments = m.get("attachments", [])
-        if isinstance(attachments, str):
-            try: attachments = json.loads(attachments) if attachments else []
-            except: attachments = []
+        attachments = _attachment_list(m.get("attachments", []))
         parts = []
         if m["content"]:
             parts.append({"text": m["content"]})
@@ -250,12 +253,7 @@ def _chat_messages_for_gemini(messages: list, *, include_audio: bool) -> tuple:
         parts = []
         if content:
             parts.append(ChatPart(kind="text", text=content))
-        attachments = message.get("attachments", [])
-        if isinstance(attachments, str):
-            try:
-                attachments = json.loads(attachments) if attachments else []
-            except Exception:
-                attachments = []
+        attachments = _attachment_list(message.get("attachments", []))
         if attachments and message.get("role") == "user":
             for attachment in attachments:
                 path = _resolve_attachment_path(attachment)

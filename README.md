@@ -1452,7 +1452,7 @@ python scripts/import_legacy_settings.py --data-dir aion-chat/data --apply --for
 ```
 
 ## 关键实现细节
-- **模块化架构**：main.py 仅约 70 行，业务逻辑拆分到 config/database/ws/ai_providers/memory/camera + routes/ 下 5 个路由模块
+- **模块化架构**：main.py 仅约 70 行，业务逻辑拆分到 config/database/ws/chat_runtime/memory/camera + routes/ 下 5 个路由模块
 - **多模态构建**：`build_multimodal_messages()`（OpenAI 兼容线路 base64 data URL）和 `build_gemini_contents()`（Gemini inline_data）
 - **Token 用量捕获**：stream_ai 通过 meta dict 在流式过程中捕获 Gemini usageMetadata / OpenAI 兼容线路 usage
 - **Gemini 轮次交替**：Gemini API 要求 user/model 严格交替，所有系统注入都以 user+assistant 对形式插入
