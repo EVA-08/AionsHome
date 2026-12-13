@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 from fastapi import FastAPI
-import ai_providers
+import chat_runtime
 from chat_runtime import entrypoints as chat_entrypoints
 from chat_runtime import registry as runtime_registry
 import memory
@@ -58,7 +58,7 @@ class SystemLogTests(unittest.IsolatedAsyncioTestCase):
                              lambda vision=False: prepare(workspace, vision=vision)), \
                 patch.object(antigravity_acp.asyncio, "create_subprocess_exec", AsyncMock(return_value=process)), \
                 patch.object(antigravity_acp, "terminate_process_tree", new=AsyncMock()):
-            async for _ in ai_providers.call_antigravity_acp(timeline, "test-high"):
+            async for _ in chat_runtime.call_antigravity_acp(timeline, "test-high"):
                 pass
         sent = [json.loads(c.args[0])["params"]["prompt"][0]["text"]
                 for c in process.stdin.write.call_args_list
@@ -102,7 +102,7 @@ class SystemLogTests(unittest.IsolatedAsyncioTestCase):
                              )), \
                 patch.object(antigravity_acp.asyncio, "create_subprocess_exec", AsyncMock(return_value=process)), \
                 patch.object(antigravity_acp, "terminate_process_tree", new=AsyncMock()):
-            async for _ in ai_providers.call_antigravity_acp(timeline, "test-high"):
+            async for _ in chat_runtime.call_antigravity_acp(timeline, "test-high"):
                 pass
         entry, = system_logs.list_logs()
         system, = [m["content"] for m in entry["prompt_messages"] if m["role"] == "system"]
@@ -121,7 +121,7 @@ class SystemLogTests(unittest.IsolatedAsyncioTestCase):
         client = httpx.AsyncClient(transport=httpx.MockTransport(respond), trust_env=False)
         meta = {}
         with patch("providers.http.httpx.AsyncClient", return_value=client):
-            chunks = [c async for c in ai_providers.call_custom_openai(
+            chunks = [c async for c in chat_runtime.call_custom_openai(
                 [{"role": "user", "content": "wake up"}],
                 {"base_url": "https://relay.example/v1", "model": "test-model"},
                 meta)]
@@ -165,7 +165,7 @@ class SystemLogTests(unittest.IsolatedAsyncioTestCase):
         meta = {"_room_log":{"room_id":room,"actor":"aion","msg_id":"same-reply"}}
         snapshot = dict(enabled=True,epoch=1,items=[],menus=[],proposals=[],preferences={},pending=[],errors=[])
         def generate(messages):
-            return ai_providers.stream_ai(messages,"test-model",meta)
+            return chat_runtime.stream_ai(messages,"test-model",meta)
         route = {"provider":"custom_openai","model":"test","base_url":"https://relay.example/v1"}
         with patch.object(chat_entrypoints, "model_config", side_effect=lambda key: route if key == "test-model" else None), \
              patch.object(runtime_registry, "model_catalog_entries", return_value={"test-model": route}), \
@@ -195,7 +195,7 @@ class SystemLogTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(first["log_id"],second["log_id"])
         self.assertEqual([first["prompt_messages"],second["prompt_messages"]],sent)
         for dispatched in sent:
-            prompt = ai_providers._build_cli_prompt(dispatched)
+            prompt = chat_runtime._build_cli_prompt(dispatched)
             self.assertEqual(prompt.count(kitchen_chat.ABILITY), 1)
             self.assertLess(prompt.index("【可用指令】"), prompt.index(kitchen_chat.ABILITY))
             self.assertLess(prompt.index(kitchen_chat.ABILITY), prompt.index("[ALARM:"))

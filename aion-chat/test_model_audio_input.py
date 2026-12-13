@@ -8,7 +8,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parent
 
 from config import normalize_custom_model_routes
-from ai_providers import (
+from chat_runtime import (
     build_gemini_contents,
     build_multimodal_messages,
     filter_audio_attachments_for_model,
@@ -293,7 +293,7 @@ class ProviderAudioSerializationTests(unittest.TestCase):
 
 class RelayAudioRequestTests(unittest.IsolatedAsyncioTestCase):
     async def test_missing_converter_reports_error_instead_of_silently_dropping_voice(self):
-        import ai_providers
+        import chat_runtime
         from test_relay_provider_errors import FakeStreamResponse, fake_client_factory
 
         with tempfile.TemporaryDirectory() as directory:
@@ -303,7 +303,7 @@ class RelayAudioRequestTests(unittest.IsolatedAsyncioTestCase):
             with patch('chat_runtime.attachments._resolve_attachment_path', return_value=source), patch(
                 'ai_runtime.shutil.which', return_value=None
             ), patch('providers.http.httpx.AsyncClient', new=factory):
-                chunks = [chunk async for chunk in ai_providers.call_custom_openai(
+                chunks = [chunk async for chunk in chat_runtime.call_custom_openai(
                     [{'role': 'user', 'content': 'transcript', 'attachments': [voice_attachment()]}],
                     {'model': 'test', 'base_url': 'https://relay.example/v1', 'audio': True})]
             self.assertIn('FFmpeg', ''.join(chunks))
@@ -311,7 +311,7 @@ class RelayAudioRequestTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(factory.clients, [])
 
     async def test_saved_audio_toggle_controls_actual_relay_payload(self):
-        import ai_providers
+        import chat_runtime
         import config
         from test_relay_provider_errors import FakeStreamResponse, fake_client_factory
 
@@ -329,7 +329,7 @@ class RelayAudioRequestTests(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(enabled=enabled), patch.object(
                     chat_attachments, 'UPLOADS_DIR', Path(directory)
                 ), patch('providers.http.httpx.AsyncClient', new=factory):
-                    _ = [chunk async for chunk in ai_providers.stream_ai(
+                    _ = [chunk async for chunk in chat_runtime.stream_ai(
                         history, 'test-relay-audio', include_device_context=False)]
                 content = factory.clients[0].calls[0][1]['json']['messages'][0]['content']
                 if enabled:
@@ -373,7 +373,7 @@ class RelayAudioRequestTests(unittest.IsolatedAsyncioTestCase):
 
 class OfficialGeminiAudioRequestTests(unittest.IsolatedAsyncioTestCase):
     async def test_official_models_send_original_voice_bytes_in_api_request(self):
-        import ai_providers
+        import chat_runtime
         from test_relay_provider_errors import FakeStreamResponse, fake_client_factory
 
         with tempfile.TemporaryDirectory() as directory:
@@ -390,8 +390,8 @@ class OfficialGeminiAudioRequestTests(unittest.IsolatedAsyncioTestCase):
                     factory = fake_client_factory(FakeStreamResponse())
                     with patch.object(chat_attachments, 'UPLOADS_DIR', Path(directory)), patch(
                         'providers.http.httpx.AsyncClient', new=factory
-                    ), patch('ai_providers.get_key', return_value='test'):
-                        _ = [chunk async for chunk in ai_providers.stream_ai(
+                    ), patch('chat_runtime.get_key', return_value='test'):
+                        _ = [chunk async for chunk in chat_runtime.stream_ai(
                             history, model_key, include_device_context=False)]
                     payload = factory.clients[0].calls[0][1]['json']
                     parts = payload['contents'][0]['parts']

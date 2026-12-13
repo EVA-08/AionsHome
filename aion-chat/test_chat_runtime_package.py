@@ -107,22 +107,10 @@ REQUIRED_NAMES = (
 
 
 def test_chat_runtime_exposes_the_compatibility_surface():
-    import ai_providers
     import chat_runtime
 
     missing = [name for name in REQUIRED_NAMES if not hasattr(chat_runtime, name)]
     assert not missing, f"chat_runtime is missing {missing}"
-
-    not_compatible = [
-        name
-        for name in REQUIRED_NAMES
-        if not hasattr(ai_providers, name)
-        or getattr(ai_providers, name) is not getattr(chat_runtime, name)
-    ]
-    assert not not_compatible, (
-        "ai_providers must re-export the same objects from chat_runtime: "
-        f"{not_compatible}"
-    )
 
 
 def test_codex_paths_keep_the_legacy_repo_root_workspace():
@@ -161,11 +149,9 @@ def test_ai_providers_is_a_reexport_only_shell():
         )
 
     assert imported_modules == {"chat_runtime"}, imported_modules
-
-    import ai_providers
-    import chat_runtime
-
-    assert ai_providers.__all__ == chat_runtime.__all__
+    # ``__all__`` is re-exported from the package without importing the shell.
+    assert "from chat_runtime import *" in source
+    assert "from chat_runtime import __all__" in source
 
 
 def test_importing_chat_runtime_runs_no_startup_work():

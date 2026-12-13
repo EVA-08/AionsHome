@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, patch
 
 from PIL import Image
 
-import ai_providers
+import chat_runtime
 import autonomy
 from chat_runtime import attachments as chat_attachments
 from autonomy import niches as autonomy_niches
@@ -827,7 +827,7 @@ class XhsImageAttachmentTests(unittest.IsolatedAsyncioTestCase):
         for att in atts:
             self.assertEqual(att["type"], "image")
             self.assertTrue(att["url"].startswith("/uploads/xhs-images/"))
-            resolved = ai_providers._resolve_attachment_path(att)
+            resolved = chat_runtime._resolve_attachment_path(att)
             self.assertIsNotNone(resolved)
             self.assertTrue(resolved.is_file())
             with Image.open(resolved) as loaded:
@@ -1228,7 +1228,7 @@ class XhsUpgradedFlowTests(unittest.IsolatedAsyncioTestCase):
             shared_by="user",
             fetched=True,
         )
-        self.assertEqual(ai_providers._attachment_file_ref(card), "")
+        self.assertEqual(chat_runtime._attachment_file_ref(card), "")
 
         merged = [{
             "id": "m_1",
@@ -1248,7 +1248,7 @@ class XhsUpgradedFlowTests(unittest.IsolatedAsyncioTestCase):
         img_urls = [a.get("url") for a in user_msg.get("attachments", []) if isinstance(a, dict)]
         self.assertIn("/uploads/xhs-cards/card_pic.jpg", img_urls)
 
-        mm = ai_providers.build_multimodal_messages([user_msg])
+        mm = chat_runtime.build_multimodal_messages([user_msg])
         self.assertTrue(isinstance(mm[-1]["content"], list))
         image_parts = [p for p in mm[-1]["content"] if p.get("type") == "image_url"]
         self.assertEqual(len(image_parts), 1)

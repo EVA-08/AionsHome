@@ -355,7 +355,7 @@ class PostSentinelTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data['last_error'], '')
 
     async def test_background_luna_does_not_wait_for_busy_chat_slots(self):
-        import ai_providers
+        import chat_runtime
         from types import SimpleNamespace
         async def stream(*args, **kwargs):
             yield SimpleNamespace(kind='text_delta', text='{"updates":[],"state":null}')
@@ -578,13 +578,13 @@ class PostSentinelTests(unittest.IsolatedAsyncioTestCase):
             init.assert_not_awaited()
 
     async def test_simple_call_collects_usage_without_extra_call(self):
-        import ai_providers
+        import chat_runtime
         async def stream(*args, **kwargs):
             kwargs['meta'].update(prompt_tokens=123,completion_tokens=45)
             yield '{}'
         usage = {}
         with patch.object(chat_entrypoints, 'stream_ai', stream), patch.object(chat_entrypoints, '_save_model_raw_response') as save:
-            self.assertEqual(await ai_providers.simple_ai_call([], 'Codex-5.6-Sol', usage=usage), '{}')
+            self.assertEqual(await chat_runtime.simple_ai_call([], 'Codex-5.6-Sol', usage=usage), '{}')
         self.assertEqual(usage['prompt_tokens'],123)
         self.assertEqual(save.call_args.kwargs['usage']['completion_tokens'],45)
 

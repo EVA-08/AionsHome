@@ -105,7 +105,9 @@ def test_chat_runtime_is_the_business_implementation_and_ai_providers_reexports(
     assert "provider_call(" in source
 
     shell = _source("ai_providers.py")
+    assert shell.lstrip().startswith('"""')
     assert "from chat_runtime import *" in shell
+    assert "from chat_runtime import __all__" in shell
     assert "def " not in shell
     assert "class " not in shell
 
@@ -154,7 +156,7 @@ class _Registry:
 
 
 def test_call_gemini_delegates_to_registry_and_maps_chunks():
-    import ai_providers
+    import chat_runtime
     from chat_runtime import entrypoints
     from providers import TextChunk
 
@@ -163,7 +165,7 @@ def test_call_gemini_delegates_to_registry_and_maps_chunks():
             patch.object(entrypoints, "resolve_model_key", side_effect=lambda key: key), \
             patch.object(entrypoints, "is_model_deprecated", return_value=False), \
             patch.object(entrypoints, "_runtime_registry", return_value=registry):
-        chunks = asyncio.run(_collect(ai_providers.call_gemini(
+        chunks = asyncio.run(_collect(chat_runtime.call_gemini(
             [{"role": "user", "content": "hi"}], "unit"
         )))
 
@@ -171,7 +173,7 @@ def test_call_gemini_delegates_to_registry_and_maps_chunks():
 
 
 def test_stream_ai_uses_the_registry_fallback_chain():
-    import ai_providers
+    import chat_runtime
     from chat_runtime import entrypoints
     from providers import TextChunk
 
@@ -182,7 +184,7 @@ def test_stream_ai_uses_the_registry_fallback_chain():
             patch.object(entrypoints, "resolve_model_key", side_effect=lambda key: key), \
             patch.object(entrypoints, "is_model_deprecated", return_value=False), \
             patch.object(entrypoints, "_runtime_registry", return_value=registry):
-        chunks = asyncio.run(_collect(ai_providers.stream_ai(
+        chunks = asyncio.run(_collect(chat_runtime.stream_ai(
             [{"role": "user", "content": "hi"}], "unit",
             include_device_context=False,
         )))
@@ -227,10 +229,10 @@ def test_system_log_usage_sink_attaches_one_record_to_the_active_attempt():
 
 
 def test_runtime_registry_injects_the_system_log_sink():
-    import ai_providers
+    import chat_runtime
     import system_logs
 
-    registry = ai_providers._runtime_registry()
+    registry = chat_runtime._runtime_registry()
     assert isinstance(registry._usage_sink, system_logs.SystemLogUsageSink)
 
 

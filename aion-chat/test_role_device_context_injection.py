@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-import ai_providers
+import chat_runtime
 import chatroom
 from chat_runtime import entrypoints as chat_entrypoints
 from providers import TextChunk
@@ -22,7 +22,7 @@ class RoleDeviceContextInjectionTest(unittest.IsolatedAsyncioTestCase):
             "activity.get_device_context_for_prompt",
             return_value="【设备当前状态】\n电脑：刚刚有键鼠输入。",
         ):
-            prepared = ai_providers.with_current_device_context(
+            prepared = chat_runtime.with_current_device_context(
                 messages,
                 insert_at=2,
                 add_acknowledgement=True,
@@ -39,7 +39,7 @@ class RoleDeviceContextInjectionTest(unittest.IsolatedAsyncioTestCase):
 
         async def fake_builder(messages, config, model_key, options):
             captured.extend(messages)
-            return ai_providers.ChatRequest(model="role-test", messages=())
+            return chat_runtime.ChatRequest(model="role-test", messages=())
 
         async def fake_stream(_self, request):
             yield TextChunk("ok")
@@ -64,7 +64,7 @@ class RoleDeviceContextInjectionTest(unittest.IsolatedAsyncioTestCase):
         ):
             chunks = [
                 chunk
-                async for chunk in ai_providers.stream_ai(
+                async for chunk in chat_runtime.stream_ai(
                     [{"role": "user", "content": "哨兵刚刚唤醒了你。"}],
                     "role-test",
                 )
@@ -80,7 +80,7 @@ class RoleDeviceContextInjectionTest(unittest.IsolatedAsyncioTestCase):
 
         async def fake_builder(messages, config, model_key, options):
             captured.extend(messages)
-            return ai_providers.ChatRequest(model="role-test", messages=())
+            return chat_runtime.ChatRequest(model="role-test", messages=())
 
         async def fake_stream(_self, request):
             yield TextChunk("ok")
@@ -106,7 +106,7 @@ class RoleDeviceContextInjectionTest(unittest.IsolatedAsyncioTestCase):
         ):
             chunks = [
                 chunk
-                async for chunk in ai_providers.stream_ai(
+                async for chunk in chat_runtime.stream_ai(
                     [{"role": "user", "content": existing}],
                     "role-test",
                 )
@@ -151,7 +151,7 @@ class RoleDeviceContextInjectionTest(unittest.IsolatedAsyncioTestCase):
 
         async def fake_builder(messages, config, model_key, options):
             captured.extend(messages)
-            return ai_providers.ChatRequest(model="role-test", messages=())
+            return chat_runtime.ChatRequest(model="role-test", messages=())
 
         async def fake_stream(_self, request):
             yield TextChunk("ok")

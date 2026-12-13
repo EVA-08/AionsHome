@@ -44,7 +44,7 @@ class ChatStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
         import ast
         from pathlib import Path
         from types import SimpleNamespace
-        from ai_providers import CLI_STATUS_PREFIX
+        from chat_runtime import CLI_STATUS_PREFIX
 
         async def source(*args, **kwargs):
             yield StreamActivity()
