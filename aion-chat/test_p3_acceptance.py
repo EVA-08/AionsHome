@@ -7,6 +7,7 @@ AI provider module, and every old entry point is a Registry delegate.
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import inspect
 import re
@@ -18,6 +19,9 @@ import pytest
 
 
 ROOT = Path(__file__).resolve().parent
+
+#: Provider production code must never reach back into the business layer.
+FORBIDDEN_PROVIDER_IMPORTS = ("ai_providers", "ai_runtime", "chat_runtime")
 
 
 def _source(name: str) -> str:
@@ -278,6 +282,132 @@ def test_image_adapters_do_not_import_config_at_import_time():
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "ok"
+
+
+def test_providers_never_import_business_modules_statically():
+    """Provider production code may not import the business layer, even lazily.
+
+    This is the AST half of the P6-T2 guard: a call-time import inside a
+    function is still a reverse dependency and must fail here.
+    """
+    offenders = []
+    for path in sorted((ROOT / "providers").rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            names: list[str] = []
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                if node.level or not node.module:
+                    continue
+                names = [node.module]
+            for name in names:
+                if name.split(".")[0] in FORBIDDEN_PROVIDER_IMPORTS:
+                    offenders.append(f"{path.relative_to(ROOT).as_posix()} imports {name}")
+    assert not offenders, "\n".join(offenders)
+
+
+def test_importing_providers_leaves_business_modules_unloaded():
+    """The subprocess half of the guard: no provider import pulls in business."""
+    import subprocess
+    import sys
+
+    code = f"""
+import sys
+sys.path.insert(0, r'{ROOT}')
+import providers, providers.image.codex, providers.image.flowai
+for name in ('config', 'ai_providers', 'ai_runtime', 'chat_runtime'):
+    assert name not in sys.modules, name + ' was imported'
+print('ok')
+"""
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ok"
+
+
+def _codex_script_at(root: Path) -> Path:
+    script = root / "@openai" / "codex" / "bin" / "codex.js"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text("", encoding="utf-8")
+    return script
+
+
+def test_provider_codex_paths_prefer_the_project_local_install(tmp_path):
+    from providers import codex_paths
+
+    source = tmp_path / "aion-chat"
+    source.mkdir()
+    script = _codex_script_at(tmp_path / "Connor-Codex" / "node_modules")
+    assert codex_paths.find_codex_script(source) == str(script)
+
+
+def test_provider_codex_paths_fall_back_to_the_npm_global_install(tmp_path, monkeypatch):
+    from providers import codex_paths
+
+    source = tmp_path / "aion-chat"
+    source.mkdir()
+    npm_root = tmp_path / "npm-global"
+    script = _codex_script_at(npm_root)
+    calls = []
+
+    def fake_check_output(argv, **kwargs):
+        calls.append(argv)
+        return str(npm_root)
+
+    monkeypatch.setattr(codex_paths.subprocess, "check_output", fake_check_output)
+    assert codex_paths.find_codex_script(source) == str(script)
+    assert calls == [["npm", "root", "-g"]]
+
+
+def test_provider_codex_paths_return_none_when_no_install_exists(tmp_path, monkeypatch):
+    from providers import codex_paths
+
+    source = tmp_path / "aion-chat"
+    source.mkdir()
+
+    def missing_npm(*args, **kwargs):
+        raise OSError("npm not found")
+
+    monkeypatch.setattr(codex_paths.subprocess, "check_output", missing_npm)
+    assert codex_paths.find_codex_script(source) is None
+
+
+def test_provider_codex_home_reads_the_environment_at_call_time(tmp_path, monkeypatch):
+    from providers import codex_paths
+
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    assert codex_paths.codex_home() == str(tmp_path)
+    monkeypatch.delenv("CODEX_HOME")
+    assert codex_paths.codex_home() == str(Path.home() / ".codex")
+
+
+def test_provider_codex_paths_resolve_at_call_time(tmp_path, monkeypatch):
+    from providers import codex_paths
+
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(codex_paths, "find_codex_script", lambda: "codex.js")
+    assert codex_paths.codex_paths() == (str(tmp_path / "home"), "codex.js")
+
+
+def test_flow_session_requires_the_codex_cli_and_keeps_the_error_text(monkeypatch):
+    from providers.image import flowai_session
+
+    monkeypatch.setattr(flowai_session, "_codex_paths", lambda: ("/nonexistent", None))
+    monkeypatch.setattr(flowai_session, "_app_server_client", lambda: (None, None, None))
+    monkeypatch.setattr(flowai_session.shutil, "which", lambda _name: None)
+
+    with pytest.raises(
+        ValueError,
+        match=re.escape("Flow AI 需要本机已登录 flowwall MCP 的 Codex CLI"),
+    ):
+        asyncio.run(_enter_flow_session(flowai_session))
+
+
+async def _enter_flow_session(module):
+    async with module._flow_session():
+        pass
 
 
 def test_external_call_primitives_are_confined_to_providers():

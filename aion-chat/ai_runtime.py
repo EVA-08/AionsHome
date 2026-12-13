@@ -72,22 +72,15 @@ def openai_input_audio(fpath: Path, mime: str) -> dict:
 
 # ── Codex CLI discovery ───────────────────────────────────────
 def find_codex_script(source_dir: Path | str | None = None) -> str | None:
-    """Locate the Codex CLI script (project-local install first, then npm global)."""
-    source_dir = Path(source_dir) if source_dir is not None else Path(__file__).parent
-    local = source_dir.parent / "Connor-Codex" / "node_modules" / "@openai" / "codex" / "bin" / "codex.js"
-    if local.exists():
-        return str(local)
-    try:
-        npm_root = subprocess.check_output(
-            ["npm", "root", "-g"], encoding="utf-8", stderr=subprocess.DEVNULL,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        ).strip()
-        script = Path(npm_root) / "@openai" / "codex" / "bin" / "codex.js"
-        if script.exists():
-            return str(script)
-    except Exception:
-        pass
-    return None
+    """Locate the Codex CLI script (delegates to the providers-layer helper).
+
+    Discovery belongs to :mod:`providers.codex_paths` so the Flow AI adapter can
+    use it without importing this business module.  The historical ``source_dir``
+    contract is unchanged.
+    """
+    from providers.codex_paths import find_codex_script as _find_codex_script
+
+    return _find_codex_script(source_dir)
 
 
 def normalized_path(value: str | Path) -> str:

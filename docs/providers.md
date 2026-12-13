@@ -98,9 +98,13 @@ Callers keep importing the old names; these are thin delegates only:
 `ai_providers.py` contains no provider branch that selects a transport, no
 `httpx` calls, no subprocess calls and no per-adapter `@logged_ai_call`
 decorators. Process/environment helpers that still belong to the business side
-(Codex discovery/environment, CLI event bridging) live in `ai_runtime.py`; the
-compatibility wrappers call into that module so the old AI provider module stays
-free of those I/O primitives. FFmpeg audio conversion is split by purpose:
+(Codex environment construction, CLI event bridging) live in `ai_runtime.py`;
+the compatibility wrappers call into that module so the old AI provider module
+stays free of those I/O primitives. Codex CLI discovery is shared through
+`providers/codex_paths.py`, so the Flow AI adapter can resolve the script and
+`CODEX_HOME` without importing the business layer;
+`ai_runtime.find_codex_script` delegates to it. FFmpeg audio conversion is split
+by purpose:
 ASR PCM normalization belongs to the ASR adapter
 (`providers/asr/base.py::to_pcm`), while `ai_runtime.openai_input_audio` is the
 chat-attachment conversion and stays in the business layer. There is no
@@ -123,6 +127,8 @@ Production external calls for the six capabilities appear only under
 - `providers/http.py` — `httpx` request/SSE calls (including the shared
   `iter_sse_or_json` used by the official OpenAI image stream).
 - `providers/cli.py` and CLI adapters — process transports.
+- `providers/codex_paths.py` — Codex CLI discovery (`npm root -g`); no model
+  call is issued here.
 - `providers/image/flowai_session.py` — Flow AI app-server subprocess,
   upload/download HTTP and polling.
 - `providers/asr/dashscope.py` — WebSocket connection.
