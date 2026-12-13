@@ -12,7 +12,7 @@ from chatroom import (
     pick_random_model_from_pool,
     stream_connor_cli,
 )
-from ai_providers import stream_ai
+from chat_runtime import stream_ai
 
 
 def _resolve_aion_model(model_key: str | None = None) -> str:

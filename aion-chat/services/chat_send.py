@@ -14,7 +14,7 @@ import time
 from datetime import datetime
 
 from active_window_state import record_aion_private_active
-from ai_providers import CLI_STATUS_PREFIX, stream_ai
+from chat_runtime import CLI_STATUS_PREFIX, stream_ai
 from app_supervision_ai import queue_app_supervision_reply_command
 from band_commands import process_band_vibration
 from book import load_reading_selection_context
