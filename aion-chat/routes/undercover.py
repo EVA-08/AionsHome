@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 import undercover
 from billiards.companionship import spoken_text
 from billiards.reports import save_chat_card
-from config import DATA_DIR, DEFAULT_MODEL
+from config import DATA_DIR, default_model_key
 from game_seeky import (
     build_seeky_game_messages,
     collect_seeky_text,
@@ -302,7 +302,7 @@ async def _ask_ai(state: dict, player: str, names: dict[str, str]) -> dict:
     messages, _ = await builder(room_id, history, room.get("context_minutes", 30), "谁是卧底游戏 JSON 决策")
     messages = list(messages) + [{"role": "user", "content": prompt_text}]
     for attempt in range(2):
-        raw = await companion._collect_ai_text(messages, player, state.get("model") or DEFAULT_MODEL)
+        raw = await companion._collect_ai_text(messages, player, state.get("model") or default_model_key())
         try:
             decision = companion._extract_json_object(raw)
             return _apply_ai_decision(state, player, decision)
@@ -334,7 +334,7 @@ async def new_game(body: NewUndercover):
             category=body.category,
             recent_pairs=recent,
         )
-        state["model"] = companion.load_chatroom_config().get("aion_model") or DEFAULT_MODEL
+        state["model"] = companion.load_chatroom_config().get("aion_model") or default_model_key()
         _save(state)
         _record_recent_pair(state["pair_key"])
         return _response(state, names)

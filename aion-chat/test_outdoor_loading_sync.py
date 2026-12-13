@@ -46,7 +46,7 @@ class DataLoadingContractTests(unittest.TestCase):
 
 class ChatroomSettingsContractTests(unittest.TestCase):
     def test_settings_use_one_aggregate_endpoint(self):
-        backend = (ROOT / "routes/chatroom.py").read_text(encoding="utf-8")
+        backend = (ROOT / "routes/chatroom/rooms.py").read_text(encoding="utf-8")
         frontend = (ROOT / "static/chatroom.js").read_text(encoding="utf-8")
 
         self.assertIn('@router.get("/rooms/{room_id}/settings")', backend)

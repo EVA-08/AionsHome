@@ -97,11 +97,11 @@ async def health():
 
 @router.get("/api/repair/model")
 async def get_model(store=Depends(access)):
-    from config import MODELS
+    from config import model_catalog_entries
     from repair_codex import DEFAULT_WORK_MODEL, model_name
     name = model_name(store)
     options = list(dict.fromkeys([DEFAULT_WORK_MODEL, name] + [
-        cfg['model'] for cfg in MODELS.values() if cfg.get('provider') == 'codex_cli'
+        cfg['model'] for cfg in model_catalog_entries().values() if cfg.get('provider') == 'codex_cli'
     ]))
     return {"name": name, "options": options}
 

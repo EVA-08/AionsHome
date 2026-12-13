@@ -990,7 +990,7 @@ body[data-theme="light"] .image-preset-badge {
       <summary>
         <div class="summary-title">
           <strong>🔌 集成就绪状态</strong>
-          <span>每个可选集成是否开启、能否直接使用、缺少什么</span>
+          <span>每个依赖组与可选集成是否就绪、缺少什么</span>
         </div>
         <span class="summary-chevron">›</span>
       </summary>
@@ -998,6 +998,9 @@ body[data-theme="light"] .image-preset-badge {
         <p id="legacyImportBanner" class="hint" hidden>
           检测到旧配置，请先运行导入脚本：<code>python scripts/import_legacy_settings.py --data-dir aion-chat/data</code>（默认只预览，确认后加 <code>--apply</code>）
         </p>
+        <p class="sub-title">依赖组</p>
+        <div id="dependencyStatusList" class="integration-status-list"></div>
+        <p class="sub-title">集成状态</p>
         <div id="integrationStatusList" class="integration-status-list"></div>
         <p class="sub-title">密钥来源</p>
         <div id="secretSourceList" class="secret-source-list"></div>
@@ -1297,6 +1300,30 @@ function renderIntegrationStatuses(integrations) {
       '<span class="integration-name">' + escHtml(integrationDisplayName(id)) + '</span>' +
       '<span class="integration-state ' + stateClass + '">' + escHtml(state) + '</span>' +
       (reason ? '<span class="integration-reason">' + escHtml(reason) + '</span>' : '') +
+      '</div>';
+  }).join("");
+}
+
+function renderDependencyStatuses(dependencies) {
+  var list = $("dependencyStatusList");
+  if (!list) return;
+  var entries = Object.keys(dependencies || {});
+  if (!entries.length) {
+    list.innerHTML = '<div class="hint">暂无依赖组状态。</div>';
+    return;
+  }
+  list.innerHTML = entries.map(function(id) {
+    var item = dependencies[id] || {};
+    var installed = !!item.installed;
+    var state = installed ? "已安装" : "未安装";
+    var stateClass = installed ? "is-ready" : "is-off";
+    var reason = item.reason == null ? "" : String(item.reason);
+    var install = item.install == null ? "" : String(item.install);
+    return '<div class="integration-status-row" data-dependency-group="' + escAttr(id) + '">' +
+      '<span class="integration-name">' + escHtml(item.display_name || id) + '</span>' +
+      '<span class="integration-state ' + stateClass + '">' + escHtml(state) + '</span>' +
+      (reason ? '<span class="integration-reason">' + escHtml(reason) + '</span>' : '') +
+      (!installed && install ? '<span class="integration-reason">安装：' + escHtml(install) + '</span>' : '') +
       '</div>';
   }).join("");
 }
@@ -1959,6 +1986,7 @@ function updateAsrProviderUi(usePreset) {
   $("luckinShopKeywordInput").value = s.luckin_default_shop_keyword || "";
   customModelRoutes = normalizeRoutesForUi(s.custom_model_routes || []);
   renderCustomRoutes();
+  renderDependencyStatuses(s.dependencies || {});
   renderIntegrationStatuses(s.integrations || {});
   renderSecretSources(s.secret_sources || {}, s.secrets_configured || {});
   renderLegacyImportBanner(!!s.legacy_import_detected);

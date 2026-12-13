@@ -114,8 +114,10 @@ class PlaygroundHttpTests(unittest.TestCase):
         manager = routes.mcp_manager
         app = FastAPI()
         app.include_router(routes.router)
-        with patch.dict(config.MODELS, models, clear=True), \
-                patch("ai_providers.httpx.AsyncClient", new=factory), \
+        with patch.object(routes, "model_config", side_effect=lambda key: models.get(key)), \
+                patch.object(routes, "resolve_model_key", side_effect=lambda key: key), \
+                patch.object(routes, "visible_models", return_value=iter(models.items())), \
+                patch("providers.http.httpx.AsyncClient", new=factory), \
                 patch.object(manager, "is_connected", return_value=True), \
                 patch.object(manager, "get_tools_for_ai", return_value=[TOOL_LOOKUP]), \
                 patch.object(manager, "call_tool", new=AsyncMock(return_value=[{"text": "tool output"}])), \

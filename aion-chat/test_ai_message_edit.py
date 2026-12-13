@@ -10,7 +10,11 @@ import aiosqlite
 from fastapi import HTTPException
 
 import context_builder
-from routes import chat, chatroom
+from ws import manager as chat_manager
+from routes.chatroom import messages as chatroom_message_routes
+from routes.chat import history as chat_history_routes
+from services import chat_history as chat_history_service
+from services import chatroom_messages as chatroom_message_service
 
 
 class AiMessageEditTests(unittest.IsolatedAsyncioTestCase):
@@ -27,12 +31,13 @@ class AiMessageEditTests(unittest.IsolatedAsyncioTestCase):
                     content TEXT, created_at REAL, attachments TEXT, reasoning_content TEXT);
                 INSERT INTO chatroom_rooms VALUES('group','group'),('private','connor_1v1');
             """)
-        for target in (chat, chatroom, context_builder):
+        for target in (chat_history_service, chatroom_message_service, context_builder):
             p = patch.object(target, 'get_db', self.db)
             p.start()
             self.addCleanup(p.stop)
-        for target, name in ((chat.manager, 'broadcast'), (chat, 'export_conversation'),
-                             (chatroom, 'broadcast_synced')):
+        for target, name in ((chat_manager, 'broadcast'),
+                             (chat_history_routes, 'export_conversation'),
+                             (chatroom_message_service, 'broadcast_synced')):
             p = patch.object(target, name, AsyncMock())
             p.start()
             self.addCleanup(p.stop)
@@ -57,10 +62,10 @@ class AiMessageEditTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_edits_in_all_chats_preserve_other_fields_and_reach_context(self):
         for table, room, sender, who, route in (
-            ('messages', 'main', 'assistant', 'aion', chat),
-            ('chatroom_messages', 'group', 'aion', 'aion', chatroom),
-            ('chatroom_messages', 'group', 'connor', 'connor', chatroom),
-            ('chatroom_messages', 'private', 'connor', 'connor', chatroom),
+            ('messages', 'main', 'assistant', 'aion', chat_history_routes),
+            ('chatroom_messages', 'group', 'aion', 'aion', chatroom_message_routes),
+            ('chatroom_messages', 'group', 'connor', 'connor', chatroom_message_routes),
+            ('chatroom_messages', 'private', 'connor', 'connor', chatroom_message_routes),
         ):
             with self.subTest(room=room, sender=sender):
                 msg_id = room + sender
@@ -80,8 +85,8 @@ class AiMessageEditTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(any('旧错字' in m['content'] for m in history))
 
     async def test_invalid_edits_leave_messages_unchanged(self):
-        for table, route, ai_sender in (('messages', chat, 'assistant'),
-                                        ('chatroom_messages', chatroom, 'connor')):
+        for table, route, ai_sender in (('messages', chat_history_routes, 'assistant'),
+                                        ('chatroom_messages', chatroom_message_routes, 'connor')):
             await self.insert(table, 'ai', 'private', ai_sender)
             await self.insert(table, 'system', 'private', 'system')
             before = await self.rows(table)

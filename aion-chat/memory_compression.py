@@ -18,7 +18,7 @@ from typing import Iterable
 import aiosqlite
 
 from ai_providers import simple_ai_call
-from config import MODELS, is_model_deprecated, load_worldbook
+from config import model_catalog_entries, is_model_deprecated, load_worldbook
 from database import get_db
 
 
@@ -821,7 +821,7 @@ async def _run_calendar_compression(
     target = target if target in {"main", "chatroom"} else "main"
     if level not in LEVELS:
         return {"ok": False, "reason": "invalid_level", "message": "不支持的压缩层级。"}
-    if model_key not in MODELS or is_model_deprecated(model_key):
+    if model_key not in model_catalog_entries() or is_model_deprecated(model_key):
         return {"ok": False, "reason": "invalid_model", "message": "请选择有效的压缩模型。"}
     now_ts = float(now_ts or time.time())
     preview = await compression_preview(target, level, now_ts=now_ts)
@@ -1122,7 +1122,7 @@ async def create_calendar_compression_job(
     target = target if target in {"main", "chatroom"} else "main"
     if level not in LEVELS:
         return {"ok": False, "reason": "invalid_level", "message": "不支持的压缩层级。"}
-    if model_key not in MODELS or is_model_deprecated(model_key):
+    if model_key not in model_catalog_entries() or is_model_deprecated(model_key):
         return {"ok": False, "reason": "invalid_model", "message": "请选择有效的压缩模型。"}
     preview = await compression_preview(target, level)
     if not preview["can_run"]:

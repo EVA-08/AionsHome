@@ -9,9 +9,9 @@ from typing import Optional, List
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from config import DEFAULT_MODEL, DATA_DIR, SETTINGS, THEATER_TTS_CACHE_DIR, THEATER_TTS_SEGMENT_DELETE_DELAY_SECONDS
+from config import default_model_key, DATA_DIR, SETTINGS, THEATER_TTS_CACHE_DIR, THEATER_TTS_SEGMENT_DELETE_DELAY_SECONDS
 from database import get_db
 from ws import manager
 import theater_studio
@@ -328,7 +328,7 @@ class PersonaUpdate(BaseModel):
 class ConvCreate(BaseModel):
     title: str = "新剧场"
     persona_id: str = ""
-    model: str = DEFAULT_MODEL
+    model: str = Field(default_factory=default_model_key)
 
 
 class ConvUpdate(BaseModel):
@@ -582,7 +582,7 @@ async def send_message(conv_id: str, body: MsgCreate):
         db.row_factory = __import__("aiosqlite").Row
         cur = await db.execute("SELECT model, persona_id FROM theater_conversations WHERE id=?", (conv_id,))
         conv = await cur.fetchone()
-        model_key = conv["model"] if conv else DEFAULT_MODEL
+        model_key = conv["model"] if conv else default_model_key()
         persona_id = conv["persona_id"] if conv else ""
 
         # 读上下文
@@ -740,7 +740,7 @@ async def regenerate_message(conv_id: str, body: TheaterRegenerateRequest,
         if target["role"] != "assistant":
             raise HTTPException(status_code=400, detail="only AI messages can be regenerated")
 
-        model_key = body.model.strip() or conv["model"] or DEFAULT_MODEL
+        model_key = body.model.strip() or conv["model"] or default_model_key()
         persona_id = body.persona_id
         now = time.time()
         await db.execute("DELETE FROM theater_messages WHERE id=?", (body.message_id,))

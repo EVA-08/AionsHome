@@ -13,7 +13,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from ai_providers import build_multimodal_messages, call_custom_openai, call_gemini
-from routes import chat as chat_routes
+import services.chat_stream as chat_routes
 from stream_safety import StreamActivity
 
 
@@ -79,9 +79,9 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
                     raise httpx.ReadTimeout('upstream kept the completed connection open')
         response = Response()
         meta = {}
-        target = getattr(ai_providers, 'call_' + provider).__wrapped__
+        target = getattr(ai_providers, 'call_' + provider)
         cfg = {'base_url': 'https://relay.example', 'model': 'test'} if provider == 'custom_openai' else 'test'
-        with patch('ai_providers.httpx.AsyncClient', new=fake_client_factory(response)):
+        with patch('providers.http.httpx.AsyncClient', new=fake_client_factory(response)):
             chunks = [chunk async for chunk in target([], cfg, meta if use_meta else None)]
         self.assertTrue(response.closed)
         return chunks, meta
@@ -100,8 +100,10 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(meta['total_tokens'], 7)
 
     async def test_intermediate_usage_and_incomplete_stream_still_time_out(self):
+        from providers import TimeoutError as ProviderTimeoutError
+
         for provider in ('custom_openai',):
-            with self.subTest(provider=provider), self.assertRaises(httpx.ReadTimeout):
+            with self.subTest(provider=provider), self.assertRaises(ProviderTimeoutError):
                 await self._replay_completion(provider, [
                     {'usage': {'total_tokens': 1}},
                     {'choices': [{'delta': {'content': 'partial'}, 'finish_reason': 'stop'}]},
@@ -138,18 +140,21 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
         for provider in ('gemini', 'vertex'):
             for level in (None, 'low', 'medium', 'high'):
                 with self.subTest(provider=provider, level=level):
+                    from providers.chat.vertex import VertexChatProvider
+
                     route = {'provider': provider, 'model': 'gemini-4-argon'}
                     if level is not None:
                         route['thinking_level'] = level
                     factory = fake_client_factory(FakeStreamResponse(
                         lines=['data: ' + json.dumps(frame) for frame in frames]))
-                    raw_call = getattr(ai_providers, 'call_' + provider).__wrapped__
                     meta = {}
                     with (
-                        patch.dict(ai_providers.MODELS, {'test-thinking': route}),
-                        patch.object(ai_providers, 'call_' + provider, raw_call),
-                        patch('ai_providers._vertex_endpoint', return_value=('https://vertex.example/stream', {})),
-                        patch('ai_providers.httpx.AsyncClient', new=factory),
+                        patch.object(ai_providers, 'model_config', side_effect=lambda key: route if key == 'test-thinking' else None),
+                        patch.object(ai_providers, 'model_catalog_entries', return_value={'test-thinking': route}),
+                        patch.object(ai_providers, 'resolve_model_key', side_effect=lambda key: key),
+                        patch.object(ai_providers, 'is_model_deprecated', return_value=False),
+                        patch.object(VertexChatProvider, '_token_endpoint', return_value=('https://vertex.example/stream', {})),
+                        patch('providers.http.httpx.AsyncClient', new=factory),
                     ):
                         chunks = [chunk async for chunk in ai_providers.stream_ai(
                             [{'role': 'user', 'content': '写一章'}], 'test-thinking', meta,
@@ -165,27 +170,32 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_gemini_low_thinking_without_summary_request(self):
         factory = fake_client_factory(FakeStreamResponse())
-        with patch('ai_providers.httpx.AsyncClient', new=factory):
-            _ = [chunk async for chunk in call_gemini.__wrapped__([], 'unit-model', thinking_level='low')]
+        with patch('providers.http.httpx.AsyncClient', new=factory):
+            _ = [chunk async for chunk in call_gemini([], 'unit-model', thinking_level='low')]
         payload = factory.clients[0].calls[0][1]['json']
         self.assertEqual(payload['generationConfig']['thinkingConfig'], {'thinkingLevel': 'LOW'})
 
-    async def test_vertex_stream_uses_project_endpoint_and_refreshes_only_when_needed(self):
-        from unittest.mock import Mock
+    async def test_vertex_stream_uses_project_endpoint(self):
         from ai_providers import call_vertex
+        from providers.chat.vertex import VertexChatProvider
 
-        credentials = Mock(project_id="test-project", token="test-token", valid=False)
-        credentials.refresh.side_effect = lambda request: setattr(credentials, "valid", True)
+        def endpoint(model):
+            return (
+                "https://aiplatform.googleapis.com/v1/projects/test-project/"
+                f"locations/global/publishers/google/models/{model}:streamGenerateContent?alt=sse",
+                {"Authorization": "Bearer test-token"},
+            )
+
         factory = fake_client_factory(FakeStreamResponse(lines=[
             'data: {"candidates":[{"content":{"parts":[{"text":"OK"}]},"finishReason":"STOP"}],"usageMetadata":{"totalTokenCount":8}}',
         ]))
         with (
-            patch("ai_providers._vertex_credentials", return_value=credentials),
-            patch("ai_providers.httpx.AsyncClient", new=factory),
+            patch.object(VertexChatProvider, "_token_endpoint", side_effect=endpoint),
+            patch("providers.http.httpx.AsyncClient", new=factory),
         ):
             for model in ("gemini-3.8-flash", "gemini-4-argon"):
                 meta = {}
-                chunks = [chunk async for chunk in call_vertex.__wrapped__(
+                chunks = [chunk async for chunk in call_vertex(
                     [{"role": "user", "content": "hello"}], model, meta)]
                 self.assertEqual(chunks, ["OK"])
                 self.assertEqual(meta["total_tokens"], 8)
@@ -193,22 +203,28 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(args[1], "https://aiplatform.googleapis.com/v1/projects/test-project/"
                                  f"locations/global/publishers/google/models/{model}:streamGenerateContent?alt=sse")
                 self.assertEqual(kwargs["headers"], {"Authorization": "Bearer test-token"})
-        credentials.refresh.assert_called_once()
 
     async def test_gemini_thought_summaries_stay_off_unless_requested(self):
         import ai_providers
         factory = fake_client_factory(FakeStreamResponse())
         messages = [{'role': 'user', 'content': 'hello'}]
-        with patch('ai_providers.httpx.AsyncClient', new=factory):
-            _ = [chunk async for chunk in call_gemini.__wrapped__(messages, 'gemini-4-argon', {}, None, 100)]
+        with patch('providers.http.httpx.AsyncClient', new=factory):
+            _ = [chunk async for chunk in call_gemini(messages, 'gemini-4-argon', {}, None, 100)]
         self.assertEqual(factory.clients[0].calls[0][1]['json']['generationConfig'], {'maxOutputTokens': 100})
 
+        from providers import TextChunk
+        from providers.chat.gemini import GeminiChatProvider
+
         seen = []
-        async def provider(messages, model, *args, **kwargs):
-            seen.append(kwargs.get('include_thoughts', False))
-            yield 'OK'
-        with patch.dict(ai_providers.MODELS, {'unit-gemini': {'provider': 'gemini', 'model': 'unit'}}), \
-             patch('ai_providers.call_gemini', new=provider):
+        async def provider(_self, request):
+            seen.append(request.include_thoughts)
+            yield TextChunk('OK')
+        route = {'provider': 'gemini', 'model': 'unit'}
+        with patch.object(ai_providers, 'model_config', side_effect=lambda key: route if key == 'unit-gemini' else None), \
+             patch.object(ai_providers, 'model_catalog_entries', return_value={'unit-gemini': route}), \
+             patch.object(ai_providers, 'resolve_model_key', side_effect=lambda key: key), \
+             patch.object(ai_providers, 'is_model_deprecated', return_value=False), \
+             patch.object(GeminiChatProvider, 'stream', new=provider):
             for wanted in (False, True):
                 _ = [chunk async for chunk in ai_providers.stream_ai(
                     messages, 'unit-gemini', {}, include_device_context=False, include_thoughts=wanted)]
@@ -220,7 +236,7 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
         def factory(*args, **kwargs):
             seen.append(kwargs)
             return FakeAsyncClient(response)
-        with patch('ai_providers.httpx.AsyncClient', new=factory):
+        with patch('providers.http.httpx.AsyncClient', new=factory):
             chunks = [chunk async for chunk in call_custom_openai(
                 [{'role': 'user', 'content': 'hello'}],
                 {'base_url': 'https://relay.example/v1', 'model': 'unit-model'},
@@ -239,7 +255,7 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
             'data: [DONE]',
         ])
         meta = {}
-        with patch("ai_providers.httpx.AsyncClient", new=fake_client_factory(response)):
+        with patch("providers.http.httpx.AsyncClient", new=fake_client_factory(response)):
             chunks = [chunk async for chunk in call_custom_openai(
                 [{"role": "user", "content": "你好"}],
                 {"base_url": "https://relay.example/v1", "model": "unit-model"},
@@ -281,7 +297,7 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
 
             with (
                 patch("ai_providers._resolve_attachment_path", return_value=video_path),
-                patch("ai_providers.httpx.AsyncClient", new=factory),
+                patch("providers.http.httpx.AsyncClient", new=factory),
             ):
                 chunks = [
                     chunk
@@ -317,7 +333,7 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
         }
         factory = fake_client_factory(response)
 
-        with patch("ai_providers.httpx.AsyncClient", new=factory):
+        with patch("providers.http.httpx.AsyncClient", new=factory):
             chunks = [
                 chunk
                 async for chunk in call_custom_openai(
@@ -357,8 +373,8 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
                     "use_default_reasoning_effort": use_default,
                     "reasoning_effort": effort,
                 }
-                with patch("ai_providers.httpx.AsyncClient", new=factory):
-                    async for _ in call_custom_openai.__wrapped__(
+                with patch("providers.http.httpx.AsyncClient", new=factory):
+                    async for _ in call_custom_openai(
                         [{"role": "user", "content": "hello"}], cfg, temperature=0.7, max_tokens=256
                     ):
                         pass
@@ -371,8 +387,8 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
         for provider in (call_gemini,):
             with self.subTest(provider=provider.__name__):
                 factory = fake_client_factory(FakeStreamResponse(lines=["data: [DONE]"]))
-                with patch("ai_providers.httpx.AsyncClient", new=factory):
-                    async for _ in provider.__wrapped__(
+                with patch("providers.http.httpx.AsyncClient", new=factory):
+                    async for _ in provider(
                         [{"role": "user", "content": "hello"}], "unit-model",
                         temperature=0.7, max_tokens=256
                     ):
@@ -393,7 +409,7 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
         }
         factory = fake_client_factory(response)
 
-        with patch("ai_providers.httpx.AsyncClient", new=factory):
+        with patch("providers.http.httpx.AsyncClient", new=factory):
             chunks = [
                 chunk
                 async for chunk in call_custom_openai(
@@ -423,7 +439,7 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
             audio_path.write_bytes(audio_bytes)
             with (
                 patch("ai_providers._resolve_attachment_path", return_value=audio_path),
-                patch("ai_providers.httpx.AsyncClient", new=factory),
+                patch("providers.http.httpx.AsyncClient", new=factory),
             ):
                 chunks = [
                     chunk
@@ -450,7 +466,7 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
-        with patch("ai_providers.httpx.AsyncClient", new=fake_client_factory(response)):
+        with patch("providers.http.httpx.AsyncClient", new=fake_client_factory(response)):
             chunks = [
                 chunk
                 async for chunk in call_custom_openai(
@@ -471,7 +487,7 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
             "route_name": "Unit Relay",
         }
 
-        with patch("ai_providers.httpx.AsyncClient", new=fake_client_factory(response)):
+        with patch("providers.http.httpx.AsyncClient", new=fake_client_factory(response)):
             chunks = [
                 chunk
                 async for chunk in call_custom_openai(
@@ -495,7 +511,7 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
             "route_name": "Unit Relay",
         }
 
-        with patch("ai_providers.httpx.AsyncClient", new=fake_client_factory(response)):
+        with patch("providers.http.httpx.AsyncClient", new=fake_client_factory(response)):
             chunks = [
                 chunk
                 async for chunk in call_custom_openai(
@@ -510,7 +526,7 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
         raw = '{"error":{"message":"aipro raw failure"},"trace_id":"relay-456"}'
         response = FakeStreamResponse(status_code=500, body=raw.encode("utf-8"))
 
-        with patch("ai_providers.httpx.AsyncClient", new=fake_client_factory(response)):
+        with patch("providers.http.httpx.AsyncClient", new=fake_client_factory(response)):
             chunks = [
                 chunk
                 async for chunk in call_custom_openai(
@@ -524,30 +540,20 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
 
 class ChatProviderStreamEventTests(unittest.TestCase):
     def test_custom_openai_uses_plain_chunk_event_from_model_provider(self):
-        with patch.dict(
-            chat_routes.MODELS,
-            {"unit-custom": {"provider": "custom_openai"}},
-            clear=False,
-        ):
-            event = chat_routes._chat_stream_event(
-                "unit-custom",
-                "visible text",
-                "visible text",
-            )
+        event = chat_routes._chat_stream_event(
+            "unit-custom",
+            "visible text",
+            "visible text",
+        )
 
         self.assertEqual(event, {"type": "chunk", "content": "visible text"})
 
     def test_antigravity_acp_uses_plain_chunk_event_from_model_provider(self):
-        with patch.dict(
-            chat_routes.MODELS,
-            {"unit-agy": {"provider": "antigravity_acp"}},
-            clear=False,
-        ):
-            event = chat_routes._chat_stream_event(
-                "unit-agy",
-                "visible text",
-                "visible text",
-            )
+        event = chat_routes._chat_stream_event(
+            "unit-agy",
+            "visible text",
+            "visible text",
+        )
 
         self.assertEqual(event, {"type": "chunk", "content": "visible text"})
 

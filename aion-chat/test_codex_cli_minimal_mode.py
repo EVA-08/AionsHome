@@ -14,6 +14,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import ai_providers
+import ai_runtime
 from codex_app_server import CodexAppServerEvent
 from stream_safety import StreamActivity
 
@@ -36,8 +37,8 @@ class CodexCliMinimalModeTests(unittest.TestCase):
             tempfile.TemporaryDirectory() as tmpdir,
             patch.object(ai_providers, "_CODEX_HOME", str(Path(tmpdir) / "desktop")),
             patch.object(ai_providers, "_CODEX_CHAT_HOME", tmpdir),
-            patch.object(ai_providers, "_discover_codex_skill_files", return_value=skill_files),
-            patch.object(ai_providers, "prepare_chat_model_catalog"),
+            patch.object(ai_runtime, "_discover_codex_skill_files", return_value=skill_files),
+            patch.object(ai_runtime, "prepare_chat_model_catalog"),
         ):
             env = ai_providers._build_codex_chat_environment()
             commands = [
@@ -213,7 +214,7 @@ class CodexCliMinimalModeTests(unittest.TestCase):
             alpha.write_text("alpha", encoding="utf-8")
             beta.write_text("beta", encoding="utf-8")
 
-            actual = ai_providers._find_codex_skill_files(
+            actual = ai_runtime.find_codex_skill_files(
                 [root / "z-root", root / "missing", root / "a-root", root / "z-root"]
             )
             expected = tuple(
@@ -234,8 +235,8 @@ class CodexCliMinimalModeTests(unittest.TestCase):
             with (
                 patch.object(ai_providers, "_CODEX_HOME", str(desktop_home)),
                 patch.object(ai_providers, "_CODEX_CHAT_HOME", str(chat_home)),
-                patch.object(ai_providers, "prepare_chat_model_catalog", create=True),
-                patch.object(ai_providers, "_discover_codex_skill_files", return_value=()),
+                patch.object(ai_runtime, "prepare_chat_model_catalog", create=True),
+                patch.object(ai_runtime, "_discover_codex_skill_files", return_value=()),
             ):
                 env = ai_providers._build_codex_chat_environment({
                     "PATH": "test", "CODEX_APP_TOOLS_PIPE_PATH": "desktop-pipe",

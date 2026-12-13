@@ -71,11 +71,20 @@ def build_export(title, chapters, format, include_drafts, roots):
         return ('\n\n'.join(parts)+'\n').encode('utf-8-sig')
 
     # Imported only for Word export, so plain-text download remains independent.
-    from docx import Document
-    from docx.enum.text import WD_ALIGN_PARAGRAPH
-    from docx.oxml import OxmlElement
-    from docx.oxml.ns import qn
-    from docx.shared import Inches, Pt, RGBColor
+    try:
+        from docx import Document
+        from docx.enum.text import WD_ALIGN_PARAGRAPH
+        from docx.oxml import OxmlElement
+        from docx.oxml.ns import qn
+        from docx.shared import Inches, Pt, RGBColor
+    except ImportError as exc:
+        import dependency_groups
+
+        group = dependency_groups.GROUPS_BY_ID["reading"]
+        reason = dependency_groups.group_reason(
+            group, dependency_groups.missing_modules(group)
+        ) or "缺少依赖组：阅读（docx）"
+        raise ExportError(f"{reason}；安装命令：{group.install}") from exc
 
     doc = Document()
     doc.core_properties.title = title

@@ -139,11 +139,10 @@ def test_custom_model_routes_hydrate_keys_only_from_the_secret_store(
     )
     assert submitted[0]["api_key"] == "FORGED-SNAPSHOT-KEY"
 
-    # refresh_custom_models exposes the secret-sourced key on the runtime model.
+    # The on-demand catalog exposes the secret-sourced key on the runtime model.
     # The shared view carries the route without any api_key.
     assert "api_key" not in config.SETTINGS["custom_model_routes"][0]
-    config.refresh_custom_models()
-    runtime = config.MODELS["Unit Route Model"]
+    runtime = config.model_config("Unit Route Model")
     assert runtime["api_key"] == "ROUTE-SECRET-0123456789"
     assert runtime["route_id"] == "route1"
 

@@ -11,12 +11,10 @@ import asyncio, json, time, threading, logging
 from datetime import datetime, date
 
 import aiosqlite
-import akshare as ak
-from chinese_calendar import is_workday
 
 import config
 from config import (
-    DB_PATH, DATA_DIR, DEFAULT_MODEL, SETTINGS,
+    DB_PATH, DATA_DIR, default_model_key, SETTINGS,
     load_worldbook,
 )
 from database import get_db
@@ -50,6 +48,9 @@ def is_trading_day(d: date | None = None) -> bool:
     if d.weekday() >= 5:
         return False
     try:
+        # Deferred import: the finance group is optional (#97).
+        from chinese_calendar import is_workday
+
         return is_workday(d)
     except Exception:
         return d.weekday() < 5
@@ -63,6 +64,9 @@ def fetch_fund_data(holdings: list[dict]) -> dict:
     """
     if not holdings:
         return {"funds": [], "index": None, "fetch_time": datetime.now().isoformat()}
+
+    # Deferred import: the finance group is optional (#97).
+    import akshare as ak
 
     # 1. 拉取开放式基金今日数据（全量表，按代码筛选）
     fund_daily = None
@@ -206,6 +210,9 @@ def fetch_fund_data(holdings: list[dict]) -> dict:
 def fetch_fund_history(fund_code: str, days: int = 30) -> list[dict]:
     """拉取最近 N 天的净值走势"""
     try:
+        # Deferred import: the finance group is optional (#97).
+        import akshare as ak
+
         df = ak.fund_open_fund_info_em(symbol=fund_code, indicator="单位净值走势")
         if df is None or len(df) == 0:
             return []
@@ -328,7 +335,7 @@ async def run_fund_analysis(manual: bool = False):
             return {"ok": False, "reason": "无对话"}
         conv_id = conv["id"]
         from chatroom import insert_private_assistant_message, resolve_aion_model_with_pool
-        model_key, _ = resolve_aion_model_with_pool(conv["model"] or DEFAULT_MODEL, allow_random=True)
+        model_key, _ = resolve_aion_model_with_pool(conv["model"] or default_model_key(), allow_random=True)
 
         cur = await db.execute(
             "SELECT role, content, attachments FROM messages WHERE conv_id=? "

@@ -352,3 +352,11 @@ def test_call_tool_json_classifies_known_transport_and_stream_failures(failure):
 
     assert "private" not in str(captured.value)
     assert "friend.example" not in str(captured.value)
+
+
+def test_sdk_symbol_overrides_are_explicit_module_attributes():
+    """No module-level ``__getattr__`` shim: overrides stay real attributes."""
+
+    assert not hasattr(mcp_client, "__getattr__")
+    assert "ClientSession" in vars(mcp_client)
+    assert "streamablehttp_client" in vars(mcp_client)

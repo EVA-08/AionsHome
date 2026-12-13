@@ -1,0 +1,2 @@
+# music: music and song-request routes.
+pyncm>=1.8,<2

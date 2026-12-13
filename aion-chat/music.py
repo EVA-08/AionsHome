@@ -4,11 +4,11 @@
 会话每 2 小时自动刷新，获取音频失败时自动重试一次
 """
 
+import importlib
 import logging, threading, time
+from typing import Any
 import config
-from pyncm.apis.login import LoginViaAnonymousAccount, LoginViaCookie
-from pyncm.apis.cloudsearch import GetSearchResult
-from pyncm.apis.track import GetTrackDetail, GetTrackAudio
+import dependency_groups
 
 log = logging.getLogger(__name__)
 
@@ -17,9 +17,51 @@ _inited = False
 _last_login_time = 0.0
 _SESSION_TTL = 2 * 3600  # 会话有效期：2小时
 
+# ``pyncm`` belongs to the optional music dependency group (#102).  These
+# names start unbound and are resolved at each call site, so importing this
+# module (and therefore ``main``) never imports pyncm.  They stay module-level
+# so existing callers/tests can still replace them (``music.GetSearchResult``).
+_UNSET = object()
+LoginViaAnonymousAccount: Any = _UNSET
+LoginViaCookie: Any = _UNSET
+GetSearchResult: Any = _UNSET
+GetTrackDetail: Any = _UNSET
+GetTrackAudio: Any = _UNSET
+
+_PYNC_IMPORTS: dict[str, tuple[str, str]] = {
+    "LoginViaAnonymousAccount": ("pyncm.apis.login", "LoginViaAnonymousAccount"),
+    "LoginViaCookie": ("pyncm.apis.login", "LoginViaCookie"),
+    "GetSearchResult": ("pyncm.apis.cloudsearch", "GetSearchResult"),
+    "GetTrackDetail": ("pyncm.apis.track", "GetTrackDetail"),
+    "GetTrackAudio": ("pyncm.apis.track", "GetTrackAudio"),
+}
+
+
+def _lazy_symbol(name: str) -> Any:
+    """Return one pyncm symbol, importing its module on first use.
+
+    A module global that a caller/test already replaced wins over the import,
+    preserving the existing ``music.GetSearchResult = ...`` seam.
+    """
+    current = globals()[name]
+    if current is not _UNSET:
+        return current
+    module_name, attribute = _PYNC_IMPORTS[name]
+    value = getattr(importlib.import_module(module_name), attribute)
+    globals()[name] = value
+    return value
+
 
 def is_music_available() -> bool:
-    """Whether the NetEase integration switch is on (code default: on)."""
+    """Whether the NetEase switch is on and the music group is installed (#102).
+
+    Returning ``False`` when ``pyncm`` is missing lets every ``[MUSIC:...]``
+    call site skip cleanly instead of logging an import failure per attempt.
+    """
+    if dependency_groups.missing_modules(
+        dependency_groups.GROUPS_BY_ID["music"]
+    ):
+        return False
     return config.integration_enabled("netease", default=True)
 
 
@@ -38,14 +80,19 @@ def _ensure_login():
         if _inited and (now - _last_login_time < _SESSION_TTL):
             return
         try:
+            # Call-site import: importing ``music`` is core-safe even when the
+            # music dependency group (pyncm) is not installed (#102).
+            cookie_login = _lazy_symbol("LoginViaCookie")
+            anonymous_login = _lazy_symbol("LoginViaAnonymousAccount")
+
             music_u = config.get_secret("netease_music_u").strip()
             if music_u:
-                LoginViaCookie(MUSIC_U=music_u)
+                cookie_login(MUSIC_U=music_u)
                 _inited = True
                 _last_login_time = now
                 log.info("pyncm MUSIC_U Cookie 登录成功（VIP）")
             else:
-                LoginViaAnonymousAccount()
+                anonymous_login()
                 _inited = True
                 _last_login_time = now
                 log.info("pyncm 匿名登录成功（未配置 MUSIC_U）")
@@ -73,7 +120,7 @@ def search_songs(keyword: str, limit: int = 5) -> list[dict]:
     if not is_music_available():
         return []
     _ensure_login()
-    resp = GetSearchResult(keyword, limit=limit)
+    resp = _lazy_symbol("GetSearchResult")(keyword, limit=limit)
     songs = resp.get("result", {}).get("songs", [])
     results = []
     for s in songs:
@@ -96,7 +143,7 @@ def get_song_detail(song_id: int) -> dict | None:
     if not is_music_available():
         return None
     _ensure_login()
-    resp = GetTrackDetail([song_id])
+    resp = _lazy_symbol("GetTrackDetail")([song_id])
     songs = resp.get("songs", [])
     if not songs:
         return None
@@ -119,7 +166,7 @@ def get_audio_url(song_id: int) -> str | None:
     if not is_music_available():
         return None
     _ensure_login()
-    resp = GetTrackAudio([song_id])
+    resp = _lazy_symbol("GetTrackAudio")([song_id])
     for d in resp.get("data", []):
         url = d.get("url")
         if url:
@@ -127,7 +174,7 @@ def get_audio_url(song_id: int) -> str | None:
     # 可能会话过期，强制重新登录后重试
     log.info("get_audio_url(%s) 返回空，尝试重新登录重试", song_id)
     _force_relogin()
-    resp = GetTrackAudio([song_id])
+    resp = _lazy_symbol("GetTrackAudio")([song_id])
     for d in resp.get("data", []):
         url = d.get("url")
         if url:

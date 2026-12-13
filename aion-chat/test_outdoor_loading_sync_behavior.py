@@ -16,6 +16,7 @@ import sync_events
 from routes import chatroom as chatroom_routes
 from routes import memories as memory_routes
 from routes import sync as sync_routes
+from services import chatroom_rooms, chatroom_settings
 
 
 class _DbContext:
@@ -159,17 +160,17 @@ class ChatroomSettingsBehaviorTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_aggregate_patch_returns_canonical_room_and_config(self):
         broadcast = AsyncMock()
-        body = chatroom_routes.ChatroomSettingsUpdate(
+        body = chatroom_routes.settings.ChatroomSettingsUpdate(
             title="新标题", context_limit=60, ai_chat_rounds=2, reply_order="connor"
         )
         with (
-            patch.object(chatroom_routes, "get_db", side_effect=self._get_db),
-            patch.object(chatroom_routes, "load_chatroom_config", return_value={"reply_order": "random"}),
-            patch.object(chatroom_routes, "save_chatroom_config"),
-            patch.object(chatroom_routes, "_public_chatroom_config", side_effect=lambda cfg: cfg),
-            patch.object(chatroom_routes.manager, "broadcast", broadcast),
+            patch.object(chatroom_rooms, "get_db", side_effect=self._get_db),
+            patch.object(chatroom_rooms, "load_chatroom_config", return_value={"reply_order": "random"}),
+            patch.object(chatroom_rooms, "save_chatroom_config"),
+            patch.object(chatroom_settings, "public_config", side_effect=lambda cfg: cfg),
+            patch.object(chatroom_rooms.manager, "broadcast", broadcast),
         ):
-            result = await chatroom_routes.patch_room_settings("room-1", body)
+            result = await chatroom_routes.rooms.patch_room_settings("room-1", body)
             await __import__("asyncio").sleep(0)
 
         self.assertTrue(result["ok"])

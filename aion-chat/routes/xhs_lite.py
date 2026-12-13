@@ -4,7 +4,13 @@ import time
 from fastapi import APIRouter, Query
 from pydantic import BaseModel
 
-import xhs_lite
+from xhs import auth as xhs_auth
+from xhs import config as xhs_config
+from xhs import logs as xhs_logs
+from xhs import mentions as xhs_mentions
+from xhs import roam as xhs_roam
+from xhs import share as xhs_share
+from xhs import types as xhs_types
 
 
 router = APIRouter(prefix="/api/xhs-lite", tags=["xhs-lite"])
@@ -66,7 +72,7 @@ class XhsResolveLinkRequest(BaseModel):
 
 @router.get("/config")
 async def get_config():
-    return xhs_lite.public_config()
+    return xhs_config.public_config()
 
 
 @router.put("/config")
@@ -108,7 +114,7 @@ async def update_config(body: XhsConfigUpdate):
     if body.read_delay_min_seconds is not None:
         updates["read_delay_min_seconds"] = max(1.5, min(30.0, float(body.read_delay_min_seconds)))
     if body.read_delay_max_seconds is not None:
-        min_ref = float(updates.get("read_delay_min_seconds") or xhs_lite.load_config().get("read_delay_min_seconds") or 2.5)
+        min_ref = float(updates.get("read_delay_min_seconds") or xhs_config.load_config().get("read_delay_min_seconds") or 2.5)
         updates["read_delay_max_seconds"] = max(min_ref + 1.0, min(60.0, float(body.read_delay_max_seconds)))
     if body.write_delay_seconds is not None:
         updates["write_delay_seconds"] = max(8.0, min(120.0, float(body.write_delay_seconds)))
@@ -130,21 +136,21 @@ async def update_config(body: XhsConfigUpdate):
             for actor, actor_cfg in body.actors.items()
             if actor in ("aion", "connor")
         }
-    xhs_lite.save_config(updates)
-    return {"ok": True, "config": xhs_lite.public_config()}
+    xhs_config.save_config(updates)
+    return {"ok": True, "config": xhs_config.public_config()}
 
 
 @router.post("/check-login")
 async def check_login():
     try:
-        result = await xhs_lite.check_login()
+        result = await xhs_auth.check_login()
         account = {
             "logged_in": bool(result.get("logged_in")),
             "nickname": result.get("nickname") or "",
             "user_id": result.get("user_id") or "",
             "red_id": result.get("red_id") or "",
         }
-        xhs_lite.save_config({
+        xhs_config.save_config({
             "logged_in_nickname": account["nickname"],
             "logged_in_user_id": account["user_id"],
             "logged_in_red_id": account["red_id"],
@@ -157,7 +163,7 @@ async def check_login():
 
 @router.post("/clear-risk-cooldown")
 async def clear_risk_cooldown():
-    risk_status = xhs_lite.clear_circuit_breaker()
+    risk_status = xhs_config.clear_circuit_breaker()
     return {"ok": True, "risk_status": risk_status}
 
 
@@ -165,18 +171,18 @@ async def clear_risk_cooldown():
 async def resolve_link(body: XhsResolveLinkRequest):
     url = str(body.url or "").strip()
     if not url and body.text:
-        urls = xhs_lite.extract_xhs_urls(body.text, limit=1)
+        urls = xhs_types.extract_xhs_urls(body.text, limit=1)
         url = urls[0] if urls else ""
-    if not url or not xhs_lite.is_xhs_url(url):
+    if not url or not xhs_types.is_xhs_url(url):
         return {"ok": False, "error": "未提供有效的小红书链接"}
-    card = await xhs_lite.resolve_xhs_share_card(url, raw_text=body.text or url, shared_by="user")
+    card = await xhs_share.resolve_xhs_share_card(url, raw_text=body.text or url, shared_by="user")
     return {"ok": True, "card": card}
 
 
 @router.get("/followings")
 async def followings():
     try:
-        users = await xhs_lite.list_followings()
+        users = await xhs_auth.list_followings()
         return {"ok": True, "users": users}
     except Exception as exc:
         return {"ok": False, "error": str(exc), "users": []}
@@ -188,7 +194,7 @@ async def run_once(body: XhsRunRequest):
         mode = str(body.mode or "profile").strip().lower()
         if mode not in {"profile", "free", "auto"}:
             mode = "profile"
-        result = await xhs_lite.run_actor_roam(
+        result = await xhs_roam.run_actor_roam(
             body.actor,
             manual=True,
             mode=mode,
@@ -202,7 +208,7 @@ async def run_once(body: XhsRunRequest):
 @router.post("/check-mentions")
 async def check_mentions():
     try:
-        data = await xhs_lite.check_mentions()
+        data = await xhs_mentions.check_mentions()
         return {"ok": True, **data}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
@@ -211,7 +217,7 @@ async def check_mentions():
 @router.post("/run-mention")
 async def run_mention(body: XhsMentionRunRequest):
     try:
-        result = await xhs_lite.run_actor_mention_reply(
+        result = await xhs_mentions.run_actor_mention_reply(
             body.actor,
             message_id=body.message_id,
             manual=True,
@@ -223,4 +229,4 @@ async def run_mention(body: XhsMentionRunRequest):
 
 @router.get("/logs")
 async def logs(limit: int = Query(default=50, ge=1, le=300)):
-    return {"items": xhs_lite.read_logs(limit)}
+    return {"items": xhs_logs.read_logs(limit)}

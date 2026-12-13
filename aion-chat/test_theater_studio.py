@@ -1009,6 +1009,8 @@ class StudioTests(unittest.IsolatedAsyncioTestCase):
             path=self.root/f'{i}.png';path.write_bytes(name.encode())
             refs.append({'name':name,'path':str(path)})
         response=Mock()
+        response.status_code=200
+        response.headers={}
         response.json.return_value={'choices':[{'message':{'content':'data:image/png;base64,eA=='}}]}
         client=AsyncMock();client.__aenter__.return_value=client;client.post.return_value=response
         with patch.object(image_gen.httpx,'AsyncClient',return_value=client), patch.object(image_gen,'save_generated_image',new=AsyncMock(return_value='album/test.png')):

@@ -16,6 +16,9 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from routes import chat, chatroom
+from routes.chat import history as chat_history_routes
+from services import chat_history as chat_history_service
+from services import chatroom_messages as chatroom_message_service
 
 
 class MessageValidationHttpTests(unittest.IsolatedAsyncioTestCase):
@@ -50,11 +53,11 @@ class MessageValidationHttpTests(unittest.IsolatedAsyncioTestCase):
         self.export = AsyncMock()
         self.broadcast_synced = AsyncMock()
         for p in (
-            patch.object(chat, "get_db", lambda: aiosqlite.connect(self.path)),
-            patch.object(chatroom, "get_db", lambda: aiosqlite.connect(self.path)),
-            patch.object(chat.manager, "broadcast", self.broadcast),
-            patch.object(chat, "export_conversation", self.export),
-            patch.object(chatroom, "broadcast_synced", self.broadcast_synced),
+            patch.object(chat_history_service, "get_db", lambda: aiosqlite.connect(self.path)),
+            patch.object(chatroom_message_service, "get_db", lambda: aiosqlite.connect(self.path)),
+            patch.object(chat_history_service.manager, "broadcast", self.broadcast),
+            patch.object(chat_history_routes, "export_conversation", self.export),
+            patch.object(chatroom_message_service, "broadcast_synced", self.broadcast_synced),
         ):
             p.start()
             self.addCleanup(p.stop)

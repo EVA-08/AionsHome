@@ -7,14 +7,19 @@
 
 - **Python >= 3.12**。`routes/playground.py` 使用了 3.12 才允许的 f-string 语法，
   3.11 会在收集阶段直接失败。`check` 脚本会先校验版本并给出明确错误。
-- 安装开发依赖（不要装进运行时环境）：
+- 安装依赖（开发环境需要全量运行时 + 开发依赖；只想跑部分测试时，也可以只装
+  核心清单加上覆盖所用测试的可选组）:
 
   ```bash
+  python -m pip install -r aion-chat/requirements-full.txt
   python -m pip install -r aion-chat/requirements-dev.txt
   ```
 
-  `requirements-dev.txt` 只包含 `pytest` 和 `pytest-timeout`；运行时
-  `aion-chat/requirements.txt` 不新增测试依赖。
+  `requirements-full.txt` 是 `core` 与七个可选组的去重并集。若只验证某个可选
+  能力，可改为 `aion-chat/requirements.txt` + 对应的
+  `aion-chat/requirements-optional/<组>.txt`，避免安装无关的重依赖。
+  `requirements-dev.txt` 包含 `pytest`、`pytest-timeout`，以及静态测试解析
+  PEP 508 所需的 `packaging`；运行时清单不新增测试依赖。
 
 ## 默认命令
 

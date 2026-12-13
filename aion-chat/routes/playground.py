@@ -12,7 +12,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from typing import Optional
 
-from config import load_worldbook, MODELS, CUSTOM_OPENAI_PROVIDER, iter_visible_models, resolve_model_key
+from config import load_worldbook, model_config, CUSTOM_OPENAI_PROVIDER, visible_models, resolve_model_key
 from ai_providers import call_custom_openai_completion
 from database import get_db
 from ws import manager
@@ -245,7 +245,7 @@ def _get_model_cfg(model_key: str) -> dict:
     requested = (model_key or "").strip()
     if requested:
         resolved = resolve_model_key(requested)
-        cfg = MODELS.get(resolved)
+        cfg = model_config(resolved)
         if not cfg or not _is_openai_compatible_route(cfg):
             raise PlaygroundModelError(
                 f"模型「{requested}」不是 OpenAI 兼容线路，Playground 需要自定义 OpenAI 兼容模型"
@@ -253,7 +253,7 @@ def _get_model_cfg(model_key: str) -> dict:
         return cfg
 
     # 未指定模型：优先选择可见的 OpenAI 兼容 route。
-    for _key, cfg in iter_visible_models():
+    for _key, cfg in visible_models():
         if _is_openai_compatible_route(cfg):
             return cfg
     raise PlaygroundModelError(

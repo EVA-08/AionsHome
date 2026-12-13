@@ -170,10 +170,10 @@ async def init_db():
         await ensure_app_supervision_tables(db)
         from lounge_visit_repository import ensure_lounge_visit_tables
         await ensure_lounge_visit_tables(db)
-        from autonomy_state import ensure_autonomy_tables, expire_overdue_packets
+        from autonomy.state import ensure_autonomy_tables, expire_overdue_packets
         await ensure_autonomy_tables(db)
         await expire_overdue_packets(db)
-        from autonomy_niches import ensure_autonomy_niche_tables
+        from autonomy.niches import ensure_autonomy_niche_tables
         await ensure_autonomy_niche_tables(db)
         await _bootstrap_english_corner_schema(db)
         await db.execute("""
@@ -840,7 +840,7 @@ async def init_db():
         """)
         await db.execute("CREATE INDEX IF NOT EXISTS idx_idle_events_created ON idle_events(created_at DESC)")
         await db.execute("CREATE INDEX IF NOT EXISTS idx_idle_events_actor ON idle_events(actor, created_at DESC)")
-        from autonomy_niches import backfill_album_niche_cards
+        from autonomy.niches import backfill_album_niche_cards
         await backfill_album_niche_cards(db)
         # 鈹€鈹€ 许愿池 鈹€鈹€
         await db.execute("""

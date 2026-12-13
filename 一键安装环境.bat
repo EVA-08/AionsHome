@@ -15,7 +15,7 @@ echo [1/4] 检查 Python 环境...
 python --version >nul 2>&1
 if errorlevel 1 (
     echo.
-    echo ❌ 未检测到 Python！请先安装 Python 3.10 或更高版本。
+    echo ❌ 未检测到 Python！请先安装 Python 3.12 或更高版本。
     echo.
     echo    下载地址: https://www.python.org/downloads/
     echo    安装时请务必勾选 "Add Python to PATH" ！
@@ -81,15 +81,33 @@ if "%NEED_VENV%"=="1" (
 echo.
 echo [4/5] 安装 Python 依赖包（首次可能需要几分钟）...
 if exist "vendor" (
-    echo    检测到 vendor 离线包，优先从本地安装...
-    .venv\Scripts\python -m pip install --no-index --find-links "%~dp0vendor" -r "%~dp0aion-chat\requirements.txt" -q
+    echo    检测到 vendor 离线包，先校验清单...
+    if not exist "%~dp0vendor\packaging-*.whl" (
+        echo.
+        echo ❌ vendor 中缺少 packaging wheel，无法执行清单校验。
+        echo    请更换完整的 vendor 目录后重试。
+        pause
+        exit /b 1
+    )
+    for %%w in ("%~dp0vendor\packaging-*.whl") do set "PYTHONPATH=%%~fw"
+    .venv\Scripts\python "%~dp0scripts\validate_vendor.py"
+    if errorlevel 1 (
+        echo.
+        echo ❌ vendor 清单校验失败！
+        echo    上方列表列出了缺失、版本不符或未登记的包，请补齐 vendor 后重试。
+        pause
+        exit /b 1
+    )
+    set "PYTHONPATH="
+    echo    清单校验通过，优先从本地安装...
+    .venv\Scripts\python -m pip install --no-index --find-links "%~dp0vendor" -r "%~dp0aion-chat\requirements-full.txt" -q
     if errorlevel 1 (
         echo.
         echo    本地离线安装失败，改用「本地包 + 在线源」兜底...
-        .venv\Scripts\python -m pip install --find-links "%~dp0vendor" -r "%~dp0aion-chat\requirements.txt" -i https://mirrors.aliyun.com/pypi/simple/ -q
+        .venv\Scripts\python -m pip install --find-links "%~dp0vendor" -r "%~dp0aion-chat\requirements-full.txt" -i https://mirrors.aliyun.com/pypi/simple/ -q
     )
 ) else (
-    .venv\Scripts\python -m pip install -r "%~dp0aion-chat\requirements.txt" -q
+    .venv\Scripts\python -m pip install -r "%~dp0aion-chat\requirements-full.txt" -q
 )
 if errorlevel 1 (
     echo.
@@ -99,7 +117,7 @@ if errorlevel 1 (
     echo.
     echo    1. 如果项目里有 vendor 文件夹，请优先双击「离线安装环境.bat」
     echo       或手动运行：
-    echo       .venv\Scripts\python -m pip install --no-index --find-links vendor -r aion-chat\requirements.txt
+    echo       .venv\Scripts\python -m pip install --no-index --find-links vendor -r aion-chat\requirements-full.txt
     echo.
     echo    2. 缺少 C++ 编译工具 → 如果报错包含 "Microsoft Visual C++ 14.0 or greater is required"：
     echo       请下载安装 Microsoft C++ Build Tools：

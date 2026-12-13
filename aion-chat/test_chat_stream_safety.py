@@ -4,11 +4,12 @@ from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, patch
 
 import aiosqlite
-import routes.chat as chat_routes
+from chat_web_cards import chat_stream as kitchen_stream_impl
+import services.chat_stream as chat_stream
 from message_reactions import intercept_reaction_stream
 from stream_safety import StreamSafetyResult
 
-from routes.chat import _consume_chat_realtime_stream, _consume_chat_stream
+from services.chat_stream import _consume_chat_realtime_stream, _consume_chat_stream
 from stream_safety import StreamActivity
 
 
@@ -54,13 +55,20 @@ class ChatStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
             pass
 
         checked = 0
-        for filename in ('chat.py', 'chatroom.py'):
-            tree = ast.parse((Path(__file__).parent / 'routes' / filename).read_text(encoding='utf-8'))
+        for path in (
+            Path(__file__).parent / 'services' / 'chat_history.py',
+            Path(__file__).parent / 'services' / 'chat_send.py',
+            Path(__file__).parent / 'services' / 'chat_generation.py',
+            Path(__file__).parent / 'services' / 'chat_edit_resend.py',
+            Path(__file__).parent / 'services' / 'chatroom_replies.py',
+        ):
+            filename = path.name
+            tree = ast.parse(path.read_text(encoding='utf-8'))
             for fn in ast.walk(tree):
                 if not isinstance(fn, ast.AsyncFunctionDef) or fn.name != 'content_stream':
                     continue
                 queue = asyncio.Queue()
-                env = {'stream_ai': source, '_stream_connor_model': source, 'kitchen_stream': chat_routes.kitchen_stream,
+                env = {'stream_ai': source, '_stream_connor_model': source, 'kitchen_stream': kitchen_stream_impl,
                        'model_started': lambda: lambda c: None, 'kitchen_state': {}, 'conv_id': 'conv', 'room_id': 'room',
                        'query_text': '', 'lounge_request_text': '',
                        'CLI_STATUS_PREFIX': CLI_STATUS_PREFIX, 'StreamActivity': StreamActivity,
@@ -99,9 +107,9 @@ class ChatStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
                 yield db
 
             queue = asyncio.Queue()
-            with patch.object(chat_routes, "get_db", get_db), \
-                    patch.object(chat_routes.manager, "broadcast", new=AsyncMock()):
-                await chat_routes._save_stopped_chat_reply(
+            with patch.object(chat_stream, "get_db", get_db), \
+                    patch.object(chat_stream.manager, "broadcast", new=AsyncMock()):
+                await chat_stream._save_stopped_chat_reply(
                     "conv", "reply", "正常的前半段。", StreamSafetyResult(
                         "", stop_reason="repetition", notice="检测到持续重复，已停止生成。"), queue)
             saved = await (await db.execute("SELECT content FROM messages WHERE id='reply'")).fetchone()

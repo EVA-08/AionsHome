@@ -77,13 +77,13 @@ def select_model(actor, chat_config, models, qq_model=''):
 
 
 def home_config():
-    from config import MODELS, load_worldbook, reload_settings
+    from config import model_catalog_entries, load_worldbook, reload_settings
     from chatroom import load_chatroom_config, get_chatroom_names
     # Facade refresh: no consumer mutates SETTINGS directly across processes.
     reload_settings()
     cfg = load_chatroom_config()
     names = get_chatroom_names()
-    return cfg, MODELS, load_worldbook(), dict(zip(('user','aion','connor'), names))
+    return cfg, model_catalog_entries(), load_worldbook(), dict(zip(('user','aion','connor'), names))
 
 
 def clean_reply(text):
@@ -151,8 +151,8 @@ async def private_context(actor, query, qq_model=''):
 
 async def call_model(messages, model):
     from ai_providers import stream_ai, CLI_STATUS_PREFIX
-    from config import MODELS, is_model_deprecated
-    cfg = MODELS.get(model, {})
+    from config import model_config, is_model_deprecated
+    cfg = model_config(model) or {}
     if not cfg or is_model_deprecated(model):
         raise ValueError('QQ 群聊配置的模型不存在或已停用')
     if cfg.get('provider') not in QQ_PROVIDERS:

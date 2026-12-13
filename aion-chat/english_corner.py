@@ -245,7 +245,7 @@ def _load_generation_role_config() -> dict:
 
 
 async def _main_generation_model_key() -> str:
-    from config import DEFAULT_MODEL
+    from config import default_model_key
     from database import get_db
 
     async with get_db() as db:
@@ -253,7 +253,7 @@ async def _main_generation_model_key() -> str:
             "SELECT model FROM conversations ORDER BY updated_at DESC LIMIT 1"
         )
         row = await cursor.fetchone()
-    return (row[0] if row and row[0] else DEFAULT_MODEL) or DEFAULT_MODEL
+    return (row[0] if row and row[0] else default_model_key()) or default_model_key()
 
 
 def _second_generation_model_key() -> str:

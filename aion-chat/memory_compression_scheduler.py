@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 import aiosqlite
 
 from chatroom import load_chatroom_config
-from config import DEFAULT_MODEL, resolve_model_key
+from config import default_model_key, resolve_model_key
 from database import get_db
 from memory_compression import (
     DAY_START_HOUR,
@@ -62,7 +62,7 @@ async def _compression_model_for_target(target: str) -> str:
         except Exception:
             pass
         if not raw_model:
-            raw_model = str(load_chatroom_config().get("aion_model") or "").strip() or DEFAULT_MODEL
+            raw_model = str(load_chatroom_config().get("aion_model") or "").strip() or default_model_key()
         return resolve_model_key(raw_model)
     return str(load_chatroom_config().get("connor_model") or "").strip()
 

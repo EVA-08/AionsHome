@@ -6,9 +6,17 @@ from unittest.mock import AsyncMock, patch
 from contextlib import ExitStack, asynccontextmanager
 from unittest.mock import MagicMock
 import aiosqlite
-import routes.chatroom as chatroom_routes
+import routes.chatroom.ai_turns as chatroom_ai_turn_routes
+import routes.chatroom.messages as chatroom_message_routes
+import services.chat_attachments as chat_attachments_service
+import services.chatroom_regeneration as chatroom_regeneration_service
+import services.chatroom_connor as chatroom_connor_service
+import services.chatroom_messages as chatroom_message_service
+import services.chatroom_replies as chatroom_routes
+import services.chatroom_turn_commands as chatroom_commands
+import services.chatroom_turn_stream as chatroom_stream
 
-from routes.chatroom import (
+from services.chatroom_turn_stream import (
     _chatroom_reply_failure_text,
     _consume_chatroom_realtime_stream,
     _consume_chatroom_stream,
@@ -44,7 +52,7 @@ class ChatroomStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
         send = self.enterContext(patch("peer_dm_wake.start_peer_dm", new_callable=AsyncMock))
         self.enterContext(patch("capabilities.is_capability_enabled", return_value=False))
         self.enterContext(patch.object(chatroom_routes, "is_capability_enabled", return_value=True))
-        self.enterContext(patch.object(chatroom_routes, "_get_room_type", AsyncMock(return_value="group")))
+        self.enterContext(patch.object(chatroom_commands, "_get_room_type", AsyncMock(return_value="group")))
         self.enterContext(patch.object(chatroom_routes, "build_aion_group_context", AsyncMock(return_value=([], {}))))
         self.enterContext(patch.object(chatroom_routes, "build_connor_group_context", AsyncMock(return_value=([], {}))))
         save = self.enterContext(patch.object(chatroom_routes, "_save_msg", new_callable=AsyncMock))
@@ -101,14 +109,18 @@ class ChatroomStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
                     "stream_ai": stream, "_stream_connor_model": stream,
                     "resolve_model_transport_mode": lambda _: mode,
                     "TTSStreamer": make_streamer, "_save_msg": save,
-                    "_get_room_type": AsyncMock(return_value="group"),
-                    "_send_private_whisper": AsyncMock(return_value={"target_type": "conversation" if sender == "aion" else "room", "target_id": "private-target"}),
                     "_extract_and_save_images": AsyncMock(return_value=[]),
                     "_emit_chatroom_debug": AsyncMock(),
                     "_chatroom_debug_payload": MagicMock(return_value={}),
                     "_fire_chatroom_followups": MagicMock(),
                 }.items():
                     stack.enter_context(patch.object(chatroom_routes, name, value))
+                stack.enter_context(patch.object(chatroom_commands, "_get_room_type", AsyncMock(return_value="group")))
+                stack.enter_context(patch.object(
+                    chatroom_commands,
+                    "_send_private_whisper",
+                    AsyncMock(return_value={"target_type": "conversation" if sender == "aion" else "room", "target_id": "private-target"}),
+                ))
                 stack.enter_context(patch("tts._request_tts_audio", new=audio))
                 if sender == "aion":
                     await chatroom_routes._reply_aion("room", [], 30, "hello", "model", queue, tts_enabled=enabled, tts_voice="voice")
@@ -130,10 +142,10 @@ class ChatroomStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_whisper_delivery_failure_has_no_sent_receipt(self):
         with (
-            patch.object(chatroom_routes, "_get_room_type", new=AsyncMock(return_value="group")),
-            patch.object(chatroom_routes, "_send_private_whisper", new=AsyncMock(side_effect=RuntimeError("delivery failed"))),
+            patch.object(chatroom_commands, "_get_room_type", new=AsyncMock(return_value="group")),
+            patch.object(chatroom_commands, "_send_private_whisper", new=AsyncMock(side_effect=RuntimeError("delivery failed"))),
         ):
-            content, triggered = await chatroom_routes._process_chatroom_commands(
+            content, triggered = await chatroom_commands._process_chatroom_commands(
                 "前文。[悄悄话：私聊内容]后文。", "room", "aion", "msg", asyncio.Queue())
         self.assertEqual(content, "前文。后文。")
         self.assertEqual(chatroom_routes._private_whisper_attachments(triggered), [])
@@ -154,16 +166,18 @@ class ChatroomStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
                 yield db
 
             with (
-                patch.object(chatroom_routes, "get_db", get_db),
-                patch.object(chatroom_routes, "_get_or_create_connor_private_room", new=AsyncMock(return_value="private")),
-                patch.object(chatroom_routes, "broadcast_synced", new=AsyncMock()),
-                patch.object(chatroom_routes, "connor_1v1_on_message"),
-                patch.object(chatroom_routes, "_with_link_previews", new=AsyncMock(side_effect=lambda text, atts, **_kwargs: atts)),
-                patch.object(chatroom_routes, "with_band_vibration_attachment", new=AsyncMock(side_effect=lambda msg_id, atts: atts)),
-                patch.object(chatroom_routes, "_chatroom_auto_tts_voice", return_value="voice"),
-                patch.object(chatroom_routes, "synthesize_message_tts_later") as synthesize,
+                patch.object(chatroom_commands, "get_db", get_db),
+                patch.object(chatroom_connor_service, "get_db", get_db),
+                patch.object(chatroom_message_service, "get_db", get_db),
+                patch.object(chatroom_connor_service, "_get_or_create_connor_private_room", new=AsyncMock(return_value="private")),
+                patch.object(chatroom_message_service, "broadcast_synced", new=AsyncMock()),
+                patch.object(chatroom_message_service, "connor_1v1_on_message"),
+                patch.object(chat_attachments_service, "with_link_previews", new=AsyncMock(side_effect=lambda text, atts, **_kwargs: atts)),
+                patch.object(chatroom_message_service, "with_band_vibration_attachment", new=AsyncMock(side_effect=lambda msg_id, atts: atts)),
+                patch.object(chatroom_message_service, "_chatroom_auto_tts_voice", return_value="voice"),
+                patch.object(chatroom_message_service, "synthesize_message_tts_later") as synthesize,
             ):
-                target = await chatroom_routes._send_private_whisper("connor", "私聊内容")
+                target = await chatroom_commands._send_private_whisper("connor", "私聊内容")
                 self.assertEqual(target, {"target_type": "room", "target_id": "private"})
                 cursor = await db.execute("SELECT content FROM chatroom_messages WHERE room_id='private'")
                 self.assertEqual((await cursor.fetchone())[0], "私聊内容")
@@ -259,33 +273,34 @@ class ChatroomStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
                 yield db
 
             with (
-                patch.object(chatroom_routes, "get_db", get_db),
-                patch.object(chatroom_routes, "broadcast_synced", new=AsyncMock()),
-                patch.object(chatroom_routes, "connor_1v1_on_message"),
-                patch.object(chatroom_routes, "_with_link_previews", new=AsyncMock(side_effect=lambda text, atts, **_kwargs: atts)),
-                patch.object(chatroom_routes, "with_band_vibration_attachment", new=AsyncMock(side_effect=lambda msg_id, atts: atts)),
-                patch.object(chatroom_routes, "synthesize_message_tts_later") as synthesize,
-                patch.object(chatroom_routes, "_reply_aion", new=AsyncMock()) as aion,
-                patch.object(chatroom_routes, "_reply_connor", new=AsyncMock()) as connor,
+                patch.object(chatroom_regeneration_service, "get_db", get_db),
+                patch.object(chatroom_message_service, "get_db", get_db),
+                patch.object(chatroom_message_service, "broadcast_synced", new=AsyncMock()),
+                patch.object(chatroom_message_service, "connor_1v1_on_message"),
+                patch.object(chat_attachments_service, "with_link_previews", new=AsyncMock(side_effect=lambda text, atts, **_kwargs: atts)),
+                patch.object(chatroom_message_service, "with_band_vibration_attachment", new=AsyncMock(side_effect=lambda msg_id, atts: atts)),
+                patch.object(chatroom_message_service, "synthesize_message_tts_later") as synthesize,
+                patch.object(chatroom_regeneration_service, "_reply_aion", new=AsyncMock()) as aion,
+                patch.object(chatroom_regeneration_service, "_reply_connor", new=AsyncMock()) as connor,
             ):
                 await _save_chatroom_reply_failure(
                     "room", "aion", asyncio.Queue(), "idle_timeout",
                     partial_text="已收到的回复", msg_id="failed",
                 )
-                messages = await chatroom_routes.list_messages("room", limit=50, before=None)
+                messages = await chatroom_message_routes.list_messages("room", limit=50, before=None)
                 self.assertEqual(messages[-1]["sender"], "aion")
                 self.assertIn("已收到的回复", messages[-1]["content"])
                 self.assertEqual(messages[-1]["attachments"][0]["type"], "chatroom_reply_failure")
                 synthesize.assert_not_called()
-                response = await chatroom_routes.regenerate_chatroom_message.__wrapped__(
-                    "failed", chatroom_routes.MsgRegenerate(),
+                response = await chatroom_ai_turn_routes.regenerate_chatroom_message.__wrapped__(
+                    "failed", chatroom_ai_turn_routes.MsgRegenerate(),
                 )
                 async for _ in response.body_iterator:
                     pass
                 aion.assert_awaited_once()
                 connor.assert_not_awaited()
                 self.assertEqual(aion.call_args.args[3], "hello")
-                remaining = await chatroom_routes.list_messages("room", limit=50, before=None)
+                remaining = await chatroom_message_routes.list_messages("room", limit=50, before=None)
                 self.assertEqual([msg["id"] for msg in remaining], ["user"])
 
     async def test_provider_error_is_not_a_successful_reply_or_spoken(self):
@@ -311,6 +326,7 @@ class ChatroomStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
                 "_fire_chatroom_followups": MagicMock(),
             }.items():
                 stack.enter_context(patch.object(chatroom_routes, name, value))
+            stack.enter_context(patch.object(chatroom_stream, "_save_msg", save))
             await chatroom_routes._reply_aion("room", [], 30, "hello", "model", queue,
                                               tts_enabled=True, tts_voice="voice")
         events = [queue.get_nowait()["type"] for _ in range(queue.qsize())]
@@ -323,11 +339,13 @@ class ChatroomStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_context_failure_reports_reason_without_stopping_other_participant(self):
         queue = asyncio.Queue()
+        save = AsyncMock(return_value={"id": "failure"})
         with (
             patch.object(chatroom_routes, "load_chatroom_config", return_value={"reply_order": "aion"}),
             patch.object(chatroom_routes, "instant_digest", new=AsyncMock(return_value={})),
             patch.object(chatroom_routes, "build_aion_group_context", new=AsyncMock(side_effect=RuntimeError("context unavailable"))),
-            patch.object(chatroom_routes, "_save_msg", new=AsyncMock(return_value={"id": "failure"})) as save,
+            patch.object(chatroom_routes, "_save_msg", new=save),
+            patch.object(chatroom_stream, "_save_msg", new=save),
             patch.object(chatroom_routes, "_load_room_and_messages", new=AsyncMock(return_value=({}, []))),
             patch.object(chatroom_routes, "_reply_connor", new=AsyncMock()) as other,
         ):
@@ -355,6 +373,7 @@ class ChatroomStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
                 "_fire_chatroom_followups": MagicMock(),
             }.items():
                 stack.enter_context(patch.object(chatroom_routes, name, value))
+            stack.enter_context(patch.object(chatroom_stream, "_save_msg", new=AsyncMock(return_value={"id": "normal", "sender": "aion"})))
             await _save_chatroom_reply_failure("room", "aion", queue, "timeout")
             await chatroom_routes._reply_aion("room", [], 30, "hello", "model", queue,
                                               tts_enabled=True, tts_voice="voice")
@@ -363,7 +382,7 @@ class ChatroomStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_failure_saves_partial_text_and_reason_under_original_id(self):
         queue = asyncio.Queue()
-        with patch.object(chatroom_routes, "_save_msg", new=AsyncMock(return_value={"id": "partial"})) as save:
+        with patch.object(chatroom_stream, "_save_msg", new=AsyncMock(return_value={"id": "partial"})) as save:
             await _save_chatroom_reply_failure("room", "aion", queue, "idle_timeout",
                                               partial_text="已经收到的正文", msg_id="partial")
         self.assertIn("已经收到的正文", save.call_args.args[2])
@@ -382,7 +401,7 @@ class ChatroomStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("已经收到的正文", outcome.result.committed_text)
 
     def test_failure_notice_distinguishes_timeout_and_uses_configured_name(self):
-        with patch("routes.chatroom._name_for_identity", return_value="测试角色"):
+        with patch("services.chatroom_turn_stream._name_for_identity", return_value="测试角色"):
             self.assertEqual(
                 _chatroom_reply_failure_text("aion", "request timeout"),
                 "测试角色 本次回复超时，请重试。",
@@ -400,8 +419,8 @@ class ChatroomStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
             "content": "测试角色 本次回复超时，请重试。",
         }
         with (
-            patch("routes.chatroom._name_for_identity", return_value="测试角色"),
-            patch("routes.chatroom._save_msg", new=AsyncMock(return_value=saved)) as save_msg,
+            patch("services.chatroom_turn_stream._name_for_identity", return_value="测试角色"),
+            patch("services.chatroom_turn_stream._save_msg", new=AsyncMock(return_value=saved)) as save_msg,
         ):
             await _save_chatroom_reply_failure("room-1", "aion", queue, "timeout")
 
@@ -415,7 +434,7 @@ class ChatroomStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_connor_failure_keeps_original_sender_even_without_text(self):
-        with patch.object(chatroom_routes, "_save_msg", new=AsyncMock()) as save:
+        with patch.object(chatroom_stream, "_save_msg", new=AsyncMock()) as save:
             await _save_chatroom_reply_failure("room", "connor", asyncio.Queue(), "empty_response")
         self.assertEqual(save.call_args.args[1], "connor")
         self.assertFalse(save.call_args.kwargs["auto_tts"])
@@ -440,7 +459,7 @@ class ChatroomStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
     async def test_unexpected_generation_failure_is_also_persisted_without_tts(self):
         queue = asyncio.Queue()
         saved = {"id": "failure-2", "sender": "system", "content": "本次回复失败，请重试。"}
-        with patch("routes.chatroom._save_msg", new=AsyncMock(return_value=saved)) as save_msg:
+        with patch("services.chatroom_turn_stream._save_msg", new=AsyncMock(return_value=saved)) as save_msg:
             await _save_chatroom_generation_failure("room-1", queue)
 
         self.assertFalse(save_msg.await_args.kwargs["auto_tts"])

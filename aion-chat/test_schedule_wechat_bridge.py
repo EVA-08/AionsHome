@@ -43,7 +43,7 @@ class ScheduleWeChatBridgeTests(unittest.IsolatedAsyncioTestCase):
         passthrough = AsyncMock(side_effect=lambda text, *args, **kwargs: text)
         no_supervision = AsyncMock(side_effect=lambda text, **kwargs: (text, None))
         with patch.object(schedule, "get_db", connection), \
-             patch("routes.chat._process_home_commands", passthrough), \
+             patch("services.chat_commands.process_home_commands", passthrough), \
              patch.object(schedule, "_process_background_wechat_commands", passthrough), \
              patch.object(schedule, "process_band_vibration", passthrough), \
              patch.object(schedule, "process_hug_pillow_commands", passthrough), \
@@ -145,7 +145,7 @@ class ScheduleWeChatBridgeTests(unittest.IsolatedAsyncioTestCase):
         home_processor = AsyncMock(return_value="本地提醒。[微信消息：去看手机亮没亮]")
         wechat_processor = AsyncMock(return_value="本地提醒。")
 
-        with patch("routes.chat._process_home_commands", home_processor), \
+        with patch("services.chat_commands.process_home_commands", home_processor), \
              patch.object(schedule, "_process_background_wechat_commands", wechat_processor):
             cleaned = await schedule._process_background_reply_commands(
                 "本地提醒。[HOME:on|客厅灯][微信消息：去看手机亮没亮]",
@@ -180,13 +180,14 @@ class ScheduleWeChatWiringTests(unittest.TestCase):
 
     def test_triggered_reply_paths_run_background_reply_postprocessing(self):
         schedule_source = (ROOT / "schedule.py").read_text(encoding="utf-8")
-        camera_source = (ROOT / "camera.py").read_text(encoding="utf-8")
+        camera_source = (ROOT / "camera" / "wake.py").read_text(encoding="utf-8")
+        camera_core_source = (ROOT / "camera" / "wake_core.py").read_text(encoding="utf-8")
         location_source = (ROOT / "location.py").read_text(encoding="utf-8")
-        chat_source = (ROOT / "routes" / "chat.py").read_text(encoding="utf-8")
-        chatroom_source = (ROOT / "routes" / "chatroom.py").read_text(encoding="utf-8")
+        chat_source = (ROOT / "services" / "chat_followup_checks.py").read_text(encoding="utf-8")
+        chatroom_source = (ROOT / "services" / "chatroom_turn_followups.py").read_text(encoding="utf-8")
 
         self.assertIn("async def _process_background_reply_commands", schedule_source)
-        self.assertIn("_process_background_reply_commands", camera_source[camera_source.index("async def _call_core"):camera_source.index("cam = CameraMonitor()")])
+        self.assertIn("_process_background_reply_commands", camera_core_source[camera_core_source.index("async def _call_core"):])
         self.assertIn("_process_background_reply_commands", camera_source[camera_source.index("async def perform_cam_check"):])
         self.assertIn("_process_background_reply_commands", location_source[location_source.index("async def _call_core_location"):])
         self.assertIn("_process_background_reply_commands", chat_source[chat_source.index("async def perform_poi_check"):chat_source.index("async def perform_activity_check")])

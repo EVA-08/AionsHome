@@ -452,50 +452,45 @@ def test_custom_route_hydrates_absent_key_and_allows_empty_key(
 ):
     import config
 
-    models_before = dict(config.MODELS)
-    try:
-        # Absent key: stored key is hydrated.
-        response = app_client.put(
-            "/api/settings",
-            json={
-                "custom_model_routes": [
-                    {
-                        "id": "route1",
-                        "name": "Route One",
-                        "base_url": "https://route-one.invalid/v1",
-                        "models": [
-                            {"key": "Unit Route Model", "model": "unit-route-model"}
-                        ],
-                    }
-                ]
-            },
-        )
-        assert response.status_code == 200
-        assert config.get_secret("custom_model_routes.route1.api_key") == ROUTE_SECRET
-        _assert_no_plaintext(response.json())
+    # Absent key: stored key is hydrated.
+    response = app_client.put(
+        "/api/settings",
+        json={
+            "custom_model_routes": [
+                {
+                    "id": "route1",
+                    "name": "Route One",
+                    "base_url": "https://route-one.invalid/v1",
+                    "models": [
+                        {"key": "Unit Route Model", "model": "unit-route-model"}
+                    ],
+                }
+            ]
+        },
+    )
+    assert response.status_code == 200
+    assert config.get_secret("custom_model_routes.route1.api_key") == ROUTE_SECRET
+    _assert_no_plaintext(response.json())
 
-        # Explicit empty string: clearing a custom-route key is allowed.
-        response = app_client.put(
-            "/api/settings",
-            json={
-                "custom_model_routes": [
-                    {
-                        "id": "route1",
-                        "name": "Route One",
-                        "base_url": "https://route-one.invalid/v1",
-                        "api_key": "",
-                        "models": [
-                            {"key": "Unit Route Model", "model": "unit-route-model"}
-                        ],
-                    }
-                ]
-            },
-        )
-        assert response.status_code == 200
-        assert config.get_secret("custom_model_routes.route1.api_key") == ""
-    finally:
-        config.MODELS.clear()
-        config.MODELS.update(models_before)
+    # Explicit empty string: clearing a custom-route key is allowed.
+    response = app_client.put(
+        "/api/settings",
+        json={
+            "custom_model_routes": [
+                {
+                    "id": "route1",
+                    "name": "Route One",
+                    "base_url": "https://route-one.invalid/v1",
+                    "api_key": "",
+                    "models": [
+                        {"key": "Unit Route Model", "model": "unit-route-model"}
+                    ],
+                }
+            ]
+        },
+    )
+    assert response.status_code == 200
+    assert config.get_secret("custom_model_routes.route1.api_key") == ""
 
 
 def test_new_custom_route_without_key_is_rejected(store_settings, app_client):

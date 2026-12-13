@@ -339,7 +339,7 @@ class WeChatModeBroadcastIsolationTests(unittest.IsolatedAsyncioTestCase):
                 new=AsyncMock(side_effect=lambda data: (data, False)),
             ),
             patch(
-                "autonomy_state.process_persona_message_event",
+                "autonomy.state.process_persona_message_event",
                 new=AsyncMock(side_effect=lambda data: (data, False)),
             ),
             patch("sentinel_dispatch.observe_message_event", new=Mock()),

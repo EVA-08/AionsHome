@@ -16,7 +16,7 @@ if errorlevel 1 (
     echo.
     echo [ERROR] Python not found!
     echo.
-    echo    Please install Python 3.10+ from:
+    echo    Please install Python 3.12+ from:
     echo    https://www.python.org/downloads/
     echo    Make sure to check "Add Python to PATH" during install!
     echo.
@@ -80,20 +80,39 @@ if "%NEED_VENV%"=="1" (
 echo.
 echo [4/5] Installing dependencies (may take a few minutes) ...
 if exist "vendor" (
-    echo    Local vendor packages found; trying offline install first ...
-    .venv\Scripts\python -m pip install --no-index --find-links "%~dp0vendor" -r "%~dp0aion-chat\requirements.txt" -q
+    echo    Local vendor packages found; validating the offline manifest ...
+    if not exist "%~dp0vendor\packaging-*.whl" (
+        echo.
+        echo [ERROR] vendor is missing the packaging wheel; cannot validate the manifest.
+        echo    Replace the vendor folder with the complete bundle and retry.
+        pause
+        exit /b 1
+    )
+    for %%w in ("%~dp0vendor\packaging-*.whl") do set "PYTHONPATH=%%~fw"
+    .venv\Scripts\python "%~dp0scripts\validate_vendor.py"
+    if errorlevel 1 (
+        echo.
+        echo [ERROR] vendor manifest validation failed!
+        echo    The list above names missing, mismatched or unregistered packages.
+        echo    Complete the vendor folder and retry.
+        pause
+        exit /b 1
+    )
+    set "PYTHONPATH="
+    echo    Manifest OK; trying offline install first ...
+    .venv\Scripts\python -m pip install --no-index --find-links "%~dp0vendor" -r "%~dp0aion-chat\requirements-full.txt" -q
     if errorlevel 1 (
         echo.
         echo    Offline install failed, retrying with local packages plus Aliyun mirror ...
-        .venv\Scripts\python -m pip install --find-links "%~dp0vendor" -r "%~dp0aion-chat\requirements.txt" -i https://mirrors.aliyun.com/pypi/simple/ -q
+        .venv\Scripts\python -m pip install --find-links "%~dp0vendor" -r "%~dp0aion-chat\requirements-full.txt" -i https://mirrors.aliyun.com/pypi/simple/ -q
     )
 ) else (
     echo    Trying Aliyun mirror first for speed ...
-    .venv\Scripts\python -m pip install -r "%~dp0aion-chat\requirements.txt" -i https://mirrors.aliyun.com/pypi/simple/ -q
+    .venv\Scripts\python -m pip install -r "%~dp0aion-chat\requirements-full.txt" -i https://mirrors.aliyun.com/pypi/simple/ -q
     if errorlevel 1 (
         echo.
         echo    Mirror failed, retrying with default PyPI ...
-        .venv\Scripts\python -m pip install -r "%~dp0aion-chat\requirements.txt" -q
+        .venv\Scripts\python -m pip install -r "%~dp0aion-chat\requirements-full.txt" -q
     )
 )
 if errorlevel 1 (
@@ -103,7 +122,7 @@ if errorlevel 1 (
     echo    Common fixes:
     echo.
     echo    1. If this package includes a vendor folder, run offline install:
-    echo       .venv\Scripts\python -m pip install --no-index --find-links vendor -r aion-chat\requirements.txt
+    echo       .venv\Scripts\python -m pip install --no-index --find-links vendor -r aion-chat\requirements-full.txt
     echo.
     echo    2. If you see "Microsoft Visual C++ 14.0 or greater is required":
     echo       Download and install Microsoft C++ Build Tools:

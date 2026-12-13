@@ -69,11 +69,11 @@ class CompanionshipTests(unittest.IsolatedAsyncioTestCase):
         autonomy = ModuleType('autonomy')
         autonomy._ask_actor_json = AsyncMock(return_value={'accept': True, 'message': '好，接着打。'})
         autonomy.append_idle_event = AsyncMock()
-        config = ModuleType('autonomy_state')
+        config = ModuleType('autonomy.state')
         config.get_actor_config = AsyncMock(return_value={'enabled': True, 'actions': {'billiards_play': True}})
         with tempfile.TemporaryDirectory() as directory:
             service = BilliardsService(Path(directory), companionship=False)
-            with patch.dict(sys.modules, {'autonomy': autonomy, 'autonomy_state': config}), patch('billiards.service.get_service', return_value=service), patch('billiards.companionship.names', return_value={'aion': '伴侣一', 'connor': '伴侣二'}), patch.object(service, 'ensure_loop'):
+            with patch.dict(sys.modules, {'autonomy': autonomy, 'autonomy.state': config}), patch('billiards.service.get_service', return_value=service), patch('billiards.companionship.names', return_value={'aion': '伴侣一', 'connor': '伴侣二'}), patch.object(service, 'ensure_loop'):
                 await service.start()
                 user = await service.create(['user', 'aion'], seed=18)
                 await service.resume(user['id'], 'w')

@@ -20,7 +20,7 @@ if errorlevel 1 (
     echo ╔══════════════════════════════════════════════╗
     echo ║  未检测到 Python！请先安装 Python            ║
     echo ║                                              ║
-    echo ║  推荐版本: Python 3.10 ~ 3.13                ║
+    echo ║  推荐版本: Python >= 3.12                    ║
     echo ║  下载地址: https://www.python.org/downloads/  ║
     echo ║                                              ║
     echo ║  安装时请务必勾选 "Add Python to PATH" ！     ║
@@ -43,9 +43,9 @@ if %PYMAJOR% NEQ 3 (
     pause
     exit /b 1
 )
-if %PYMINOR% LSS 10 (
+if %PYMINOR% LSS 12 (
     echo.
-    echo    [警告] 需要 Python 3.10 或更高版本，当前版本 %PYVER%
+    echo    [警告] 需要 Python >= 3.12，当前版本 %PYVER%
     echo    请到 https://www.python.org/downloads/ 下载新版本
     pause
     exit /b 1
@@ -53,7 +53,7 @@ if %PYMINOR% LSS 10 (
 if %PYMINOR% GTR 14 (
     echo.
     echo    [警告] 当前 Python %PYVER% 版本较新，离线包可能不兼容
-    echo    推荐使用 Python 3.10 ~ 3.13
+    echo    推荐使用 Python >= 3.12
     echo.
     choice /c YN /m "    是否继续安装？(Y=继续 / N=退出)"
     if errorlevel 2 exit /b 1
@@ -111,7 +111,7 @@ if "%NEED_VENV%"=="1" (
 )
 
 :: ────────────────────────────────────────
-:: 4. 从本地 vendor 目录离线安装所有依赖
+:: 4. 校验 vendor 清单后，从本地 vendor 目录离线安装所有依赖
 :: ────────────────────────────────────────
 echo.
 echo [4/5] 从本地离线包安装依赖（无需联网）...
@@ -125,23 +125,44 @@ if not exist "vendor" (
     exit /b 1
 )
 
-.venv\Scripts\python -m pip install --no-index --find-links "%~dp0vendor" -r "%~dp0aion-chat\requirements.txt" -q
+:: 先做清单结构校验（不哈希全部文件），在 pip 之前发现缺包/版本不符。
+:: 校验脚本需要 packaging；vendor 里带了 wheel，直接把它加入 PYTHONPATH。
+echo    正在校验 vendor 清单...
+set "VENDOR_PYTHONPATH="
+if not exist "%~dp0vendor\packaging-*.whl" (
+    echo.
+    echo    [错误] vendor 中缺少 packaging wheel，无法执行清单校验。
+    echo    请更换完整的 vendor 目录后重试。
+    pause
+    exit /b 1
+)
+for %%w in ("%~dp0vendor\packaging-*.whl") do set "VENDOR_PYTHONPATH=%%~fw"
+if not defined VENDOR_PYTHONPATH (
+    echo.
+    echo    [错误] vendor 中缺少 packaging wheel，无法执行清单校验。
+    echo    请更换完整的 vendor 目录后重试。
+    pause
+    exit /b 1
+)
+set "PYTHONPATH=%VENDOR_PYTHONPATH%"
+.venv\Scripts\python "%~dp0scripts\validate_vendor.py"
+set "VALIDATE_RC=%ERRORLEVEL%"
+set "PYTHONPATH="
+if not "%VALIDATE_RC%"=="0" (
+    echo.
+    echo    [错误] vendor 清单校验失败！
+    echo    上方列表列出了缺失、版本不符或未登记的包，请补齐 vendor 后重试。
+    pause
+    exit /b 1
+)
+echo    清单校验通过，开始安装...
+
+.venv\Scripts\python -m pip install --no-index --find-links "%~dp0vendor" -r "%~dp0aion-chat\requirements-full.txt" -q
 if errorlevel 1 (
     echo.
-    echo    离线安装出错，正在尝试逐个安装...
-    echo.
-    for %%p in (
-        fastapi uvicorn httpx aiosqlite opencv-python
-        Pillow sounddevice numpy webrtcvad-wheels pyncm
-        pydantic python-multipart ebooklib beautifulsoup4
-        lxml websockets pywin32 psutil akshare chinese-calendar
-    ) do (
-        echo    正在安装 %%p ...
-        .venv\Scripts\python -m pip install --no-index --find-links "%~dp0vendor" %%p -q 2>nul
-        if errorlevel 1 (
-            echo    [跳过] %%p 安装失败，可能缺少对应 Python %PYVER% 的预编译包
-        )
-    )
+    echo    [错误] 离线安装失败！请检查上方 pip 报错，或用「一键安装环境.bat」联网安装。
+    pause
+    exit /b 1
 )
 echo    依赖安装完成
 
@@ -173,7 +194,7 @@ if "%ALL_OK%"=="1" (
     echo ════════════════════════════════════════
     echo   部分依赖安装失败（见上方 [!] 标记）
     echo   可能原因：Python 版本与预编译包不兼容
-    echo   推荐使用 Python 3.10 ~ 3.13
+    echo   推荐使用 Python >= 3.12
     echo ════════════════════════════════════════
 )
 echo.

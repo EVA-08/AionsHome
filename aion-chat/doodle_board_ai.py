@@ -131,7 +131,7 @@ def _build_summon_prompt(
 async def _default_call_actor(actor: str, messages: list[dict[str, Any]]) -> str:
     from ai_providers import stream_ai
     from autonomy import _actor_context, _collect, _messages_have_images
-    from routes.chatroom import _resolve_aion_chat_model, _resolve_connor_chat_model, _stream_connor_model
+    from services.connor import _resolve_aion_chat_model, _resolve_connor_chat_model, _stream_connor_model
 
     base_ctx = await _actor_context(actor, limit=12, include_history=True)
     full_messages = [*base_ctx, *messages]

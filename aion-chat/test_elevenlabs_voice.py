@@ -52,27 +52,60 @@ class VoiceContextTests(unittest.TestCase):
 
 class ElevenLabsTests(unittest.IsolatedAsyncioTestCase):
     async def test_provider_sends_model_tags_and_never_retries_timeout(self):
-        conn = AsyncMock()
-        conn.post.return_value = httpx.Response(200, content=b'mp3', headers={'content-type':'audio/mpeg'})
-        with patch.object(provider, 'client') as factory, patch.object(provider, 'get_key', return_value='fixture'), patch.object(provider, '_provider_enabled', return_value=True), patch.object(tts, 'integration_enabled', return_value=True), patch.object(provider, 'SETTINGS', {'elevenlabs_tts_model': 'eleven_v4'}):
-            factory.return_value.__aenter__.return_value = conn
+        calls = []
+        state = {'fail': False}
+
+        async def handler(request):
+            calls.append(request)
+            if state['fail']:
+                raise httpx.ReadTimeout('fixture', request=request)
+            return httpx.Response(200, content=b'mp3', headers={'content-type': 'audio/mpeg'})
+
+        with patch.object(provider, 'get_key', return_value='fixture'), \
+                patch.object(provider, '_provider_enabled', return_value=True), \
+                patch.object(tts, 'integration_enabled', return_value=True), \
+                patch.object(provider, 'SETTINGS', {'elevenlabs_tts_model': 'eleven_v4'}), \
+                patch.object(provider, '_ELEVENLABS_HTTP_TRANSPORT', httpx.MockTransport(handler)):
             self.assertEqual(await tts._request_tts_audio('[softly] 你好。', 'elevenlabs:fixture'), b'mp3')
-            self.assertEqual(conn.post.call_args.kwargs['json'], {'text':'[softly] 你好。', 'model_id':'eleven_v4'})
-            conn.post.reset_mock()
-            conn.post.side_effect = httpx.ReadTimeout('fixture')
+            sent = calls[0]
+            self.assertEqual(json.loads(sent.content), {'text': '[softly] 你好。', 'model_id': 'eleven_v4'})
+            self.assertEqual(sent.url.path, '/v1/text-to-speech/fixture')
+            self.assertEqual(sent.url.params['output_format'], 'mp3_44100_128')
+            calls.clear()
+            state['fail'] = True
             with self.assertRaises(RuntimeError):
                 await provider.request_audio('你好', 'fixture')
-            self.assertEqual(conn.post.await_count, 1)
+            self.assertEqual(len(calls), 1)
 
     async def test_voice_catalog_paginates_and_deduplicates(self):
-        conn = AsyncMock()
-        conn.get.side_effect = [httpx.Response(200, json={'voices':[{'voice_id':'a','name':'A'}], 'has_more':True, 'next_page_token':'p2'}),
-                               httpx.Response(200, json={'voices':[{'voice_id':'a'},{'voice_id':'b'}], 'has_more':False})]
-        with patch.object(provider, 'client') as factory, patch.object(provider, 'get_key', return_value='fixture'), patch.object(provider, '_provider_enabled', return_value=True):
-            factory.return_value.__aenter__.return_value = conn
+        calls = []
+
+        async def handler(request):
+            calls.append(request)
+            if len(calls) == 1:
+                return httpx.Response(
+                    200,
+                    json={
+                        'voices': [{'voice_id': 'a', 'name': 'A'}],
+                        'has_more': True,
+                        'next_page_token': 'p2',
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={'voices': [{'voice_id': 'a'}, {'voice_id': 'b'}], 'has_more': False},
+            )
+
+        with patch.object(provider, 'get_key', return_value='fixture'), \
+                patch.object(provider, '_provider_enabled', return_value=True), \
+                patch.object(
+                    provider,
+                    '_ELEVENLABS_HTTP_TRANSPORT',
+                    httpx.MockTransport(handler),
+                ):
             result = await provider.list_voices()
-        self.assertEqual([v['uri'] for v in result], ['elevenlabs:a','elevenlabs:b'])
-        self.assertEqual(conn.get.await_count, 2)
+        self.assertEqual([v['uri'] for v in result], ['elevenlabs:a', 'elevenlabs:b'])
+        self.assertEqual(len(calls), 2)
 
     async def test_settings_save_independent_provider_and_reject_bad_model(self):
         import config

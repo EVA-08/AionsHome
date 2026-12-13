@@ -1,0 +1,3 @@
+# mcp: MCP-backed integrations. Routes stay registered; dependency status and
+# readable errors report the missing group.
+mcp>=1.4,<2

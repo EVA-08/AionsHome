@@ -17,14 +17,13 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 import config
-from config import DATA_DIR, DEPRECATED_MODEL_PROVIDERS, MODELS, SETTINGS, UPLOADS_DIR, get_integration, get_secret, integration_enabled, update_config, update_integration
+from config import DATA_DIR, DEPRECATED_MODEL_PROVIDERS, model_config, SETTINGS, UPLOADS_DIR, get_integration, get_secret, integration_enabled, update_config, update_integration
 from camera import CAM_CHECK_CMD
 from activity import is_activity_tracking_enabled
 from lounge_friends import redact_visitor_key
 from luckin import luckin_ability_text
 from song_gen import build_song_gen_ability_text
 from proactive_companionship import proactive_ability_text
-from autonomy_state import autonomy_prompt_text
 from database import get_db
 from ws import manager
 
@@ -528,7 +527,7 @@ def format_ability_block(abilities: list[str]) -> str:
 def build_cli_file_storage_text(model_key: str | None = None) -> str:
     if not is_capability_enabled("cli_file_storage"):
         return ""
-    provider = MODELS.get(model_key or "", {}).get("provider", "")
+    provider = (model_config(model_key or "") or {}).get("provider", "")
     if provider in DEPRECATED_MODEL_PROVIDERS or provider != "codex_cli":
         return ""
     uploads_path = str(UPLOADS_DIR.resolve()).replace(chr(92), "/")
@@ -845,6 +844,8 @@ async def build_capability_prompt_items(
     proactive_text = proactive_ability_text(who)
     if proactive_text:
         abilities.append(proactive_text)
+
+    from autonomy.state import autonomy_prompt_text
 
     autonomy_text = await autonomy_prompt_text(who)
     if autonomy_text:

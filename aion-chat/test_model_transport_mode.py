@@ -8,14 +8,14 @@ from routes import settings as settings_routes
 
 class ModelTransportModeTest(unittest.TestCase):
     def test_default_model_is_a_visible_builtin(self):
-        visible_keys = {key for key, _cfg in config.iter_visible_models()}
-        self.assertIn(config.DEFAULT_MODEL, visible_keys)
-        self.assertIn(config.DEFAULT_MODEL, config.BUILTIN_MODELS)
+        visible_keys = {key for key, _cfg in config.visible_models()}
+        self.assertIn(config.default_model_key(), visible_keys)
+        self.assertIn(config.default_model_key(), config.BUILTIN_MODELS)
 
     def test_seeky_default_model_shares_the_default_model(self):
         from routes.seeky import DEFAULT_SEEKY_MODEL
 
-        self.assertEqual(DEFAULT_SEEKY_MODEL, config.DEFAULT_MODEL)
+        self.assertEqual(DEFAULT_SEEKY_MODEL, config.default_model_key())
 
     def test_settings_schema_drops_retired_transport_modes(self):
         self.assertNotIn(
@@ -33,7 +33,7 @@ class ModelTransportModeTest(unittest.TestCase):
                 "transport_mode": "safe_live",
             },
         )
-        self.assertIn("Codex-6.1-Sol", dict(config.iter_visible_models()))
+        self.assertIn("Codex-6.1-Sol", dict(config.visible_models()))
         self.assertEqual(resolve_model_transport_mode("Codex-6.1-Sol"), "safe_live")
 
     def test_renamed_codex_sol_is_registered_as_a_safe_live_codex_pipeline(self):
@@ -46,31 +46,28 @@ class ModelTransportModeTest(unittest.TestCase):
                 "transport_mode": "safe_live",
             },
         )
-        self.assertIn("Codex-5.6-Sol", dict(config.iter_visible_models()))
+        self.assertIn("Codex-5.6-Sol", dict(config.visible_models()))
         self.assertEqual(resolve_model_transport_mode("Codex-5.6-Sol"), "safe_live")
 
     def test_unknown_model_resolves_to_safe_live(self):
         self.assertEqual(resolve_model_transport_mode("missing"), "safe_live")
 
     def test_stable_aion_models_have_safe_live_defaults(self):
-        with patch.dict("config.MODELS", {
-            "3.8Vertex": {"provider": "custom_openai"},
-            "官Gem3.8flash": {"provider": "gemini"},
-        }):
-            self.assertEqual(resolve_model_transport_mode("3.8Vertex"), "safe_live")
-            self.assertEqual(resolve_model_transport_mode("官Gem3.8flash"), "safe_live")
+        # Transport mode is constant for every registered route.
+        self.assertEqual(resolve_model_transport_mode("3.8Vertex"), "safe_live")
+        self.assertEqual(resolve_model_transport_mode("官Gem3.8flash"), "safe_live")
 
 
 class ModelTransportSettingsApiTest(unittest.IsolatedAsyncioTestCase):
     async def test_model_list_exposes_resolved_transport_mode(self):
         with patch.object(
             settings_routes,
-            "iter_visible_models",
+            "visible_models",
             return_value=iter([
                 ("Codex-5.6-Sol", {"provider": "codex_cli"}),
                 ("relay", {"provider": "custom_openai"}),
             ]),
-        ), patch.dict(config.MODELS, {"relay": {"provider": "custom_openai"}}        ), patch.object(settings_routes.antigravity_cli, "catalog_due", return_value=False):
+        ), patch.object(settings_routes, "model_supports_safe_live", return_value=True), patch.object(settings_routes.antigravity_cli, "catalog_due", return_value=False):
             rows = await settings_routes.list_models()
 
         self.assertEqual(

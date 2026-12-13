@@ -11,8 +11,8 @@ import aiosqlite
 from fastapi import HTTPException
 import capabilities
 from chat_web_cards import MAX_SVG, PROMPT, chat_stream, finish_reply
-from routes.chat import _consume_safe_chat_stream
-from routes.chatroom import _consume_safe_chatroom_stream
+from services.chat_stream import _consume_safe_chat_stream
+from services.chatroom_turn_stream import _consume_safe_chatroom_stream
 
 STAR = ('<svg viewBox="0 0 100 80"><title>落星</title><circle id="s" r="9"><animate attributeName="r" '
         'values="9;14;9" dur="1s" begin="s.click"/></circle><text>[KITCHEN:查看][HOME:灯]</text></svg>')
@@ -234,13 +234,13 @@ class WebCardPromptOrderTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_private_and_chatroom_context_place_web_cards_after_persona_inside_ability_block(self):
         import chatroom
-        from routes import chat as chat_routes
+        import services.chat_stream as chat_stream
 
         with ExitStack() as stack:
             self._ability_mocks(stack, web_cards_enabled=True)
-            stack.enter_context(patch.object(chat_routes, 'with_current_device_context', side_effect=lambda h, **kw: h))
+            stack.enter_context(patch.object(chat_stream, 'with_current_device_context', side_effect=lambda h, **kw: h))
             history = [{'role': 'system', 'content': 'Aion persona'}]
-            await chat_routes._insert_private_ability_block(
+            await chat_stream._insert_private_ability_block(
                 history, 1, 0, user_name='宝宝', ai_name='Aion', model_key='test',
             )
             self.assertEqual(history[0], {'role': 'system', 'content': 'Aion persona'})
@@ -350,7 +350,7 @@ class WebCardPromptOrderTests(unittest.IsolatedAsyncioTestCase):
                             stack.enter_context(patch('context_builder.fetch_merged_timeline', AsyncMock(return_value=[])))
                             stack.enter_context(patch('context_builder.render_merged_timeline', return_value=[]))
                             stack.enter_context(patch('app_supervision_ai.inject_app_supervision_context'))
-                            stack.enter_context(patch('camera.acquire_prompt_monitor_context', AsyncMock(return_value=SimpleNamespace(
+                            stack.enter_context(patch('camera.wake.acquire_prompt_monitor_context', AsyncMock(return_value=SimpleNamespace(
                                 image_result=SimpleNamespace(no_image_context=''), prompt_attachment='', snapshot_attachment='',
                             ))))
                             stack.enter_context(patch.object(chatroom, 'load_worldbook', return_value=world))

@@ -394,6 +394,12 @@ class ModelsConfig(_StrictModel):
     sentinel: SentinelConfig = Field(default_factory=SentinelConfig)
     embedding: EmbeddingConfig = Field(default_factory=EmbeddingConfig)
     vertex_credentials_path: str = Field(default_factory=default_vertex_credentials_path)
+    # Optional per-capability defaults (capability -> provider id; chat holds a
+    # model key) and explicit fallbacks (capability -> ordered provider/model
+    # list). Both stay empty unless an operator writes them into config.json;
+    # empty means "use the existing core default" and never changes behavior.
+    defaults: dict[str, str] = Field(default_factory=dict)
+    fallbacks: dict[str, list[str]] = Field(default_factory=dict)
 
     @field_validator("image_provider")
     @classmethod
@@ -651,6 +657,10 @@ _FLAT_CONFIG_PATHS: dict[str, tuple[str, ...]] = {
     "sentinel_model": ("models", "sentinel", "model"),
     "embedding_base_url": ("models", "embedding", "base_url"),
     "embedding_model": ("models", "embedding", "model"),
+    # Operator-only capability defaults/fallbacks. No settings UI writes these;
+    # the flat mapping exists so settings saves never drop hand-edited values.
+    "models_defaults": ("models", "defaults"),
+    "models_fallbacks": ("models", "fallbacks"),
 }
 
 # Flat keys stored as nested collections. They need custom splitting because

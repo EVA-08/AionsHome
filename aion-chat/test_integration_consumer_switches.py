@@ -34,7 +34,7 @@ def test_elevenlabs_synthesis_and_catalog_are_not_used_when_disabled(
     def explode(*_args, **_kwargs):
         raise AssertionError("disabled ElevenLabs must not open a connection")
 
-    monkeypatch.setattr(elevenlabs_tts, "client", explode)
+    monkeypatch.setattr(elevenlabs_tts, "_synthesis_registry", explode)
 
     with pytest.raises(ValueError, match="未开启"):
         asyncio.run(elevenlabs_tts.request_audio("你好", "voice_A"))
@@ -53,7 +53,7 @@ def test_minimax_synthesis_is_skipped_when_disabled(isolated_data_dir, monkeypat
     def explode(*_args, **_kwargs):
         raise AssertionError("disabled MiniMax must not open a connection")
 
-    monkeypatch.setattr(tts.httpx, "AsyncClient", explode)
+    monkeypatch.setattr("providers.http.httpx.AsyncClient", explode)
 
     assert (
         asyncio.run(tts._request_tts_audio("你好", "minimax:CloneVoice001")) is None

@@ -7,7 +7,7 @@ from unittest.mock import patch
 from fastapi import UploadFile
 from starlette.datastructures import Headers
 
-from routes.chatroom import chatroom_upload
+from routes.chatroom.uploads import chatroom_upload
 
 
 class ChatroomVideoUploadTests(unittest.IsolatedAsyncioTestCase):
@@ -21,7 +21,7 @@ class ChatroomVideoUploadTests(unittest.IsolatedAsyncioTestCase):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             upload_dir = Path(tmpdir)
-            with patch("routes.chatroom._cr_upload_dir", return_value=upload_dir):
+            with patch("services.chatroom_uploads._cr_upload_dir", return_value=upload_dir):
                 result = await chatroom_upload(upload)
 
             self.assertNotIn("error", result)

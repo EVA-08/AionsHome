@@ -24,7 +24,7 @@ CREATE TABLE health_ring_latest (
 class HealthMiBandIngestionTest(unittest.IsolatedAsyncioTestCase):
     def test_health_prompts_are_source_neutral(self):
         root = pathlib.Path(__file__).resolve().parent
-        for relative in ("health_context.py", "camera.py"):
+        for relative in ("health_context.py", "camera/sentinel.py"):
             text = (root / relative).read_text(encoding="utf-8")
             self.assertNotIn("戒指数据，仅作辅助", text)
             self.assertIn("穿戴设备数据，仅作辅助", text)

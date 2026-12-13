@@ -1,8 +1,10 @@
 """Pure-local readiness registry for the optional integrations (#40).
 
 Every entry declares its enable switch, required secrets/config, optional
-local dependencies (file / directory / Python module / binary) and the Chinese
-reason shown when a requirement is missing. ``integration_statuses`` only
+local dependencies (file / directory / binary) and the Chinese reason shown
+when a requirement is missing. Python modules come from the shared dependency
+table (``dependency_groups``): an incomplete optional group is reported before
+the integration's own requirements. ``integration_statuses`` only
 reads the effective config snapshot, the secret accessor, and filesystem /
 module / PATH metadata: no sockets, no subprocesses, no optional imports.
 
@@ -18,6 +20,8 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping
+
+import dependency_groups
 
 
 __all__ = [
@@ -101,13 +105,6 @@ def _require_secret(*names: str, label: str) -> Requirement:
     )
 
 
-def _require_module(module_name: str) -> Requirement:
-    return Requirement(
-        check=lambda ctx: _module_available(ctx, module_name),
-        reason=lambda: f"未找到 Python 模块：{module_name}",
-    )
-
-
 def _require_binary(
     binary: str, *, when: Callable[[_Context], bool] | None = None
 ) -> Requirement:
@@ -138,13 +135,6 @@ def _require_path(
         reason=lambda: f"{missing}：{label}",
         applies=when,
     )
-
-
-def _module_available(ctx: _Context, module_name: str) -> bool:
-    try:
-        return ctx.find_spec(module_name) is not None
-    except (ImportError, AttributeError, ValueError):
-        return False
 
 
 # ── Path helpers ─────────────────────────────────────────────────────────────
@@ -272,15 +262,16 @@ _SPECS: tuple[IntegrationSpec, ...] = (
         "fund",
         "基金行情",
         ("integrations", "fund", "enabled"),
-        (_require_module("akshare"),),
+        # ``akshare`` / ``chinese_calendar`` are owned by the finance
+        # dependency group; its reason is reported first.
     ),
     IntegrationSpec(
         "netease",
         "网易云音乐",
         ("integrations", "netease", "enabled"),
         # NetEase works anonymously; MUSIC_U only unlocks account features and
-        # must not gate readiness (#47).
-        (_require_module("pyncm"),),
+        # must not gate readiness (#47). ``pyncm`` is owned by the music
+        # dependency group.
     ),
     IntegrationSpec(
         "xhs",
@@ -443,6 +434,14 @@ INTEGRATION_DISPLAY_NAMES: dict[str, str] = {
     spec.integration_id: spec.display_name for spec in _SPECS
 }
 
+# Reverse view of the dependency table: an integration backed by an optional
+# group reports that group's reason before its own requirements.
+_INTEGRATION_GROUPS: dict[str, dependency_groups.DependencyGroup] = {
+    integration_id: group
+    for group in dependency_groups.DEPENDENCY_GROUPS
+    for integration_id in group.integrations
+}
+
 
 def _enabled(spec: IntegrationSpec, config: Mapping[str, Any]) -> bool:
     return _bool_at(config, spec.enabled_path)
@@ -496,6 +495,11 @@ def integration_statuses(
         which=which or shutil.which,
     )
 
+    group_missing = {
+        group.group_id: dependency_groups.missing_modules(group, context.find_spec)
+        for group in dependency_groups.DEPENDENCY_GROUPS
+    }
+
     statuses: dict[str, dict[str, Any]] = {}
     for spec in _SPECS:
         enabled = _enabled(spec, context.config)
@@ -506,7 +510,14 @@ def integration_statuses(
                 "reason": "未开启",
             }
             continue
-        reason = _first_missing(spec, context)
+        group = _INTEGRATION_GROUPS.get(spec.integration_id)
+        reason = (
+            dependency_groups.group_reason(group, group_missing[group.group_id])
+            if group is not None
+            else ""
+        )
+        if not reason:
+            reason = _first_missing(spec, context)
         statuses[spec.integration_id] = {
             "enabled": True,
             "ready": not reason,

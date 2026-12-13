@@ -41,8 +41,8 @@ class CoreadingTests(unittest.IsolatedAsyncioTestCase):
                   patch.object(api, '_get_chat_context_merged', AsyncMock(return_value=[])),
                   patch.object(api, '_get_prev_summaries', AsyncMock(return_value=[])),
                   patch.object(api, '_is_connor_available', AsyncMock(return_value=True)),
-                  patch.object(api, 'MODELS', {'test': {}}),
-                  patch.object(api, 'DEFAULT_MODEL', 'test')):
+                  patch.object(api, 'model_catalog_entries', return_value={'test': {}}),
+                  patch.object(api, 'default_model_key', return_value='test')):
             p.start(); self.patches.append(p)
 
     async def set_segments(self, segments):
@@ -59,15 +59,16 @@ class CoreadingTests(unittest.IsolatedAsyncioTestCase):
             {'annotations': [{'p': 0, 'text': '这句有意思'}], 'summary': '留在书页里',
              'share': 'group', 'message': '开场就埋伏笔？', 'quotes': ['x' * 55]},
         ])
-        with patch.object(autonomy, 'get_actor_config', AsyncMock(return_value={'actions': {'book_read': True}})), \
-             patch.object(autonomy, 'recent_niche_index', AsyncMock(return_value=[])), \
-             patch.object(autonomy, '_recent_actor_actions', AsyncMock(return_value=[])), \
+        with patch.object(autonomy.state, 'get_actor_config', AsyncMock(return_value={'actions': {'book_read': True}})), \
+             patch.object(autonomy.state, 'get_actor_config', AsyncMock(return_value={'actions': {'book_read': True}})), \
+             patch.object(autonomy.planner, 'recent_niche_index', AsyncMock(return_value=[])), \
+             patch.object(autonomy.planner, '_recent_actor_actions', AsyncMock(return_value=[])), \
              patch.object(autonomy, '_ask_actor_json', decision), \
              patch.object(autonomy, '_latest_group_room_id', AsyncMock(return_value='group')), \
-             patch.object(autonomy, '_save_autonomy_chatroom_message', AsyncMock()) as group, \
-             patch('routes.chatroom._load_room_and_messages', AsyncMock(return_value=({}, []))), \
-             patch('routes.chatroom._reply_connor', AsyncMock()) as reply, \
-             patch.object(autonomy, 'append_idle_event', AsyncMock()):
+             patch.object(autonomy.actions, '_save_autonomy_chatroom_message', AsyncMock()) as group, \
+             patch('services.chatroom_ai_turns._load_room_and_messages', AsyncMock(return_value=({}, []))), \
+             patch('services.chatroom_ai_turns._reply_connor', AsyncMock()) as reply, \
+             patch.object(autonomy.reports, 'append_idle_event', AsyncMock()):
             result = await autonomy._run_actor_once('aion', manual=True)
             self.assertEqual(result['action'], 'book_read')
             self.assertTrue(result['ok'], result)
@@ -112,12 +113,13 @@ class CoreadingTests(unittest.IsolatedAsyncioTestCase):
             {'book': 2, 'reason': '挑第二本'},
             {'annotations': [], 'summary': '读完了第二本', 'share': 'none'},
         ])
-        with patch.object(autonomy, 'get_actor_config', AsyncMock(return_value={'actions': {'book_read': True}})), \
-             patch.object(autonomy, 'recent_niche_index', AsyncMock(return_value=[])), \
-             patch.object(autonomy, '_recent_actor_actions', AsyncMock(return_value=[])), \
+        with patch.object(autonomy.state, 'get_actor_config', AsyncMock(return_value={'actions': {'book_read': True}})), \
+             patch.object(autonomy.state, 'get_actor_config', AsyncMock(return_value={'actions': {'book_read': True}})), \
+             patch.object(autonomy.planner, 'recent_niche_index', AsyncMock(return_value=[])), \
+             patch.object(autonomy.planner, '_recent_actor_actions', AsyncMock(return_value=[])), \
              patch.object(autonomy, '_ask_actor_json', decision), \
              patch.object(autonomy, '_latest_group_room_id', AsyncMock(return_value=None)), \
-             patch.object(autonomy, 'append_idle_event', AsyncMock()):
+             patch.object(autonomy.reports, 'append_idle_event', AsyncMock()):
             result = await autonomy._run_actor_once('aion', manual=True)
         self.assertTrue(result['ok'])
         self.assertEqual(3, decision.await_count)
@@ -128,7 +130,7 @@ class CoreadingTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_separate_bookmarks_resume_and_private_share(self):
         import autonomy
-        from autonomy_reading import shelf, read_one
+        from autonomy.reading import shelf, read_one
         await self.setup_reading()
         first = (await shelf('connor'))[0]
         with patch.object(autonomy, '_latest_group_room_id', AsyncMock(return_value=None)), \
@@ -158,6 +160,8 @@ class CoreadingTests(unittest.IsolatedAsyncioTestCase):
         import autonomy
         import context_builder
         from routes import chatroom
+        from services import chatroom_ai_turns as chatroom_ai_turns_service
+        from services import chatroom_messages as chatroom_message_service
         db_factory = fixtures.studio.get_db
         async with db_factory() as db:
             await db.executescript("""
@@ -169,10 +173,12 @@ class CoreadingTests(unittest.IsolatedAsyncioTestCase):
                 INSERT INTO messages VALUES('user1','active','user','在这里聊天',2,'[]');
                 INSERT INTO chatroom_rooms VALUES('group1','group',3),('solo','connor_1v1',1);
             """)
-        with patch.object(autonomy, 'get_db', db_factory), patch.object(chatroom, 'get_db', db_factory), \
+        with patch.object(autonomy, 'get_db', db_factory), patch.object(autonomy.actions, 'get_db', db_factory), \
+             patch.object(chatroom_ai_turns_service, 'get_db', db_factory), \
+             patch.object(chatroom_message_service, 'get_db', db_factory), \
              patch.object(context_builder, 'get_db', db_factory), patch('routes.files.export_conversation', AsyncMock()), \
-             patch.object(chatroom, 'with_band_vibration_attachment', AsyncMock(return_value=[])), \
-             patch.object(chatroom, 'connor_1v1_on_message'), patch.object(chatroom, 'broadcast_synced', AsyncMock()), \
+             patch.object(chatroom_message_service, 'with_band_vibration_attachment', AsyncMock(return_value=[])), \
+             patch.object(chatroom_message_service, 'connor_1v1_on_message'), patch.object(chatroom_message_service, 'broadcast_synced', AsyncMock()), \
              patch.object(autonomy.manager, 'broadcast', AsyncMock()), \
              patch.object(autonomy.manager, 'get_aion_last_active', side_effect=['private', 'chatroom:group1']), \
              patch.object(autonomy.manager, 'get_connor_last_active', side_effect=['group1', 'solo']):

@@ -19,7 +19,7 @@ WORLD = {
 class SystemMessageRolesTest(unittest.IsolatedAsyncioTestCase):
     def test_private_and_followup_prefixes_use_system_without_fake_replies(self):
         # Execute the actual prefix blocks, without starting route side effects.
-        for filename in ('routes/chat.py', 'routes/chatroom.py'):
+        for filename in ('services/chat_history.py', 'services/chatroom_turn_followups.py'):
             tree = ast.parse((Path(__file__).parent / filename).read_text(encoding='utf-8'))
             blocks = [node for node in ast.walk(tree) if isinstance(node, ast.If)
                       and isinstance(node.test, (ast.Call, ast.BoolOp))
@@ -75,8 +75,8 @@ class SystemMessageRolesTest(unittest.IsolatedAsyncioTestCase):
                     {'role': 'user', 'content': 'hello'}, {'role': 'assistant', 'content': 'hi'},
                     {'role': 'user', 'content': 'continue'}]
         factory = fake_client_factory(FakeStreamResponse())
-        with patch('ai_providers.httpx.AsyncClient', new=factory), patch('ai_providers.get_key', return_value='test'):
-            _ = [chunk async for chunk in ai_providers.call_gemini.__wrapped__(messages, 'test')]
+        with patch('providers.http.httpx.AsyncClient', new=factory), patch('ai_providers.get_key', return_value='test'):
+            _ = [chunk async for chunk in ai_providers.call_gemini(messages, 'test')]
         payload = factory.clients[0].calls[0][1]['json']
         self.assertEqual(payload.get('systemInstruction'), {'parts': [{'text': 'persona'}, {'text': 'rules'}]})
         self.assertEqual([m['role'] for m in payload['contents']], ['user', 'model', 'user'])

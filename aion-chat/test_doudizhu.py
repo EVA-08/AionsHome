@@ -2,8 +2,6 @@ import copy
 import json
 import unittest
 import asyncio
-import sys
-from types import ModuleType
 from unittest.mock import AsyncMock, patch
 from contextlib import asynccontextmanager
 
@@ -183,12 +181,10 @@ class DoudizhuTurnTests(unittest.IsolatedAsyncioTestCase):
             "lines": ["测试用户 -6 元", "测试同伴 +3 元", "测试伙伴 +3 元"],
         })
         labels = {"user": "测试用户", "aion": "测试同伴", "connor": "测试伙伴"}
-        routes = ModuleType("routes.chatroom")
         async def saved(room_id, sender, content, msg_id, attachments=None, **kwargs):
             return dict(id=msg_id, room_id=room_id, sender=sender, content=content,
                         created_at=1, attachments=attachments or [])
-        routes._save_msg = AsyncMock(side_effect=saved)
-        with patch.dict(sys.modules, {"routes.chatroom": routes}), \
+        with patch("services.chatroom_ai_turns._save_msg", AsyncMock(side_effect=saved)), \
                 patch.object(game, "_load_state", return_value=state), \
                 patch.object(game, "_player_names", return_value=labels), \
                 patch.object(game, "_latest_group_room_id", AsyncMock(return_value="family")), \

@@ -13,8 +13,8 @@ from ai_providers import (
     build_multimodal_messages,
     filter_audio_attachments_for_model,
 )
-from routes.chat import _process_voice_attachments_in_history
-from routes.chatroom import _process_voice_attachments
+from services.chat_attachments import process_voice_attachments_in_history as _process_voice_attachments_in_history
+from services.chatroom_turn_stream import _process_voice_attachments
 
 
 def voice_attachment(url="/uploads/voice.wav", transcript="暗号内容"):
@@ -215,9 +215,9 @@ class LatestUserVoiceRetentionTests(unittest.TestCase):
         self.assertEqual(history[1]["attachments"], [voice_attachment()])
 
     def test_ambient_context_is_appended_before_final_voice_pruning(self):
-        source = (ROOT / "routes" / "chatroom.py").read_text(encoding="utf-8")
+        source = (ROOT / "services" / "chatroom_replies.py").read_text(encoding="utf-8")
         aion_block = source[source.index("async def _reply_aion"):source.index("async def _reply_connor")]
-        connor_block = source[source.index("async def _reply_connor"):source.index("@router.post(\"/rooms/{room_id}/ai-chat\")")]
+        connor_block = source[source.index("async def _reply_connor"):]
 
         for block in (aion_block, connor_block):
             self.assertLess(block.index("if ambient_context:"), block.index("_process_voice_attachments("))
@@ -300,7 +300,7 @@ class RelayAudioRequestTests(unittest.IsolatedAsyncioTestCase):
             factory = fake_client_factory(FakeStreamResponse())
             with patch('ai_providers._resolve_attachment_path', return_value=source), patch(
                 'ai_providers.shutil.which', return_value=None
-            ), patch('ai_providers.httpx.AsyncClient', new=factory):
+            ), patch('providers.http.httpx.AsyncClient', new=factory):
                 chunks = [chunk async for chunk in ai_providers.call_custom_openai(
                     [{'role': 'user', 'content': 'transcript', 'attachments': [voice_attachment()]}],
                     {'model': 'test', 'base_url': 'https://relay.example/v1', 'audio': True})]
@@ -324,12 +324,9 @@ class RelayAudioRequestTests(unittest.IsolatedAsyncioTestCase):
                 factory = fake_client_factory(FakeStreamResponse())
                 history = [{'role': 'user', 'content': 'transcript', 'attachments': [voice_attachment()]}]
                 config.apply_settings({'custom_model_routes': routes})
-                with self.subTest(enabled=enabled), patch.dict(
-                    config.MODELS
-                ), patch.object(ai_providers, 'UPLOADS_DIR', Path(directory)), patch(
-                    'ai_providers.httpx.AsyncClient', new=factory
-                ):
-                    config.refresh_custom_models()
+                with self.subTest(enabled=enabled), patch.object(
+                    ai_providers, 'UPLOADS_DIR', Path(directory)
+                ), patch('providers.http.httpx.AsyncClient', new=factory):
                     _ = [chunk async for chunk in ai_providers.stream_ai(
                         history, 'test-relay-audio', include_device_context=False)]
                 content = factory.clients[0].calls[0][1]['json']['messages'][0]['content']
@@ -340,7 +337,6 @@ class RelayAudioRequestTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     self.assertEqual(content, 'transcript')
         config.apply_settings({'custom_model_routes': []})
-        config.refresh_custom_models()
 
     def test_browser_recordings_are_converted_to_wav_only_when_enabled(self):
         import io
@@ -391,7 +387,7 @@ class OfficialGeminiAudioRequestTests(unittest.IsolatedAsyncioTestCase):
                     _process_voice_attachments_in_history(history)
                     factory = fake_client_factory(FakeStreamResponse())
                     with patch.object(ai_providers, 'UPLOADS_DIR', Path(directory)), patch(
-                        'ai_providers.httpx.AsyncClient', new=factory
+                        'providers.http.httpx.AsyncClient', new=factory
                     ), patch('ai_providers.get_key', return_value='test'):
                         _ = [chunk async for chunk in ai_providers.stream_ai(
                             history, model_key, include_device_context=False)]

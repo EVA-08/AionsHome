@@ -71,7 +71,7 @@ async def _default_inbound_handler(**kwargs: Any) -> Any:
 
 
 async def _default_binding_route() -> dict[str, str]:
-    from config import DEFAULT_MODEL
+    from config import default_model_key
     from database import get_db
 
     async with get_db() as db:
@@ -93,7 +93,7 @@ async def _default_binding_route() -> dict[str, str]:
         conv_id = f"conv_{time.time_ns()}"
         await db.execute(
             "INSERT INTO conversations (id, title, model, created_at, updated_at) VALUES (?,?,?,?,?)",
-            (conv_id, "WeChat", DEFAULT_MODEL, now, now),
+            (conv_id, "WeChat", default_model_key(), now, now),
         )
         await db.commit()
         return {"source_type": "aion_private", "source_id": conv_id}

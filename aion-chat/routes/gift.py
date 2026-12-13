@@ -147,7 +147,7 @@ async def _recent_gift_context(sender: str, limit: int = 30) -> tuple[str, int]:
 @router.post("/test")
 async def api_test(sender: str = "aion"):
     """测试送礼：最新5条记忆 + 最近的私聊/群聊消息，跳过“要不要送”的判断，必定生图送礼"""
-    from config import load_worldbook, DEFAULT_MODEL
+    from config import load_worldbook, default_model_key
     from chatroom import get_chatroom_names, _read_connor_persona
 
     if sender not in ("aion", "connor"):
@@ -190,7 +190,7 @@ async def api_test(sender: str = "aion"):
     status = await judge_and_send_gift(
         all_summaries, [], persona_block,
         connor_name if sender == "connor" else ai_name, user_name,
-        (conv_row["model"] if conv_row else None) or DEFAULT_MODEL,
+        (conv_row["model"] if conv_row else None) or default_model_key(),
         conv_row["id"] if conv_row else "",
         sender=sender, force=True, context_text=context_text,
     )

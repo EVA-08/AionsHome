@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 import capabilities
 from context_builder import BAND_VIBRATE_CMD_PATTERN, strip_tool_commands
-from routes.chat import _extract_mi_band_commands
+from routes.chat.legacy import _extract_mi_band_commands
 from web_search import WebCommandStreamFilter
 
 

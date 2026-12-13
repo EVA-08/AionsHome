@@ -1,7 +1,7 @@
 """Stateless (persona-only, no memory bank) adapter for Seeky in multi-player games."""
 
 from ai_providers import CLI_STATUS_PREFIX, stream_ai
-from config import DEFAULT_MODEL, MODELS
+from config import default_model_key, model_catalog_entries
 from routes.seeky import DEFAULT_SEEKY_MODEL, DEFAULT_SEEKY_PERSONA, _get_config
 
 _cached_name = "Seeky"
@@ -13,7 +13,8 @@ def get_cached_seeky_name() -> str:
 
 
 def _fallback_profile() -> dict:
-    model = DEFAULT_SEEKY_MODEL if DEFAULT_SEEKY_MODEL in MODELS else DEFAULT_MODEL
+    catalog = model_catalog_entries()
+    model = DEFAULT_SEEKY_MODEL if DEFAULT_SEEKY_MODEL in catalog else default_model_key()
     return {
         "name": "Seeky",
         "persona": DEFAULT_SEEKY_PERSONA,
@@ -33,7 +34,7 @@ async def load_seeky_profile() -> dict:
 
     name = (cfg.get("name") or "").strip() or fallback["name"]
     persona = (cfg.get("persona") or "").strip() or fallback["persona"]
-    model = cfg.get("model") if cfg.get("model") in MODELS else fallback["model"]
+    model = cfg.get("model") if cfg.get("model") in model_catalog_entries() else fallback["model"]
     _cached_name = name
     return {
         "name": name,
@@ -60,8 +61,9 @@ def build_seeky_game_messages(profile: dict, scene_prompt: str) -> list[dict]:
 
 async def collect_seeky_text(messages: list[dict], model_key: str, *, max_tokens: int = 700) -> str:
     """Stream Seeky's response without injecting device context."""
-    resolved = model_key if model_key in MODELS else (
-        DEFAULT_SEEKY_MODEL if DEFAULT_SEEKY_MODEL in MODELS else DEFAULT_MODEL
+    catalog = model_catalog_entries()
+    resolved = model_key if model_key in catalog else (
+        DEFAULT_SEEKY_MODEL if DEFAULT_SEEKY_MODEL in catalog else default_model_key()
     )
     text = ""
     async for chunk in stream_ai(

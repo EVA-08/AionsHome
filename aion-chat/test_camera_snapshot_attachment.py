@@ -12,7 +12,8 @@ import numpy as np
 
 import camera
 import schedule
-from routes import chatroom as chatroom_routes
+from services import chatroom_turn_commands as chatroom_routes
+from services import chatroom_turn_helpers as chatroom_helpers
 
 
 def _jpeg(frame: np.ndarray) -> bytes:
@@ -296,12 +297,12 @@ class MonitorSystemAttachmentTests(unittest.IsolatedAsyncioTestCase):
         broadcast = AsyncMock()
         with (
             patch.object(
-                chatroom_routes,
+                chatroom_helpers,
                 "get_db",
                 side_effect=self._get_db,
             ),
             patch.object(
-                chatroom_routes,
+                chatroom_helpers,
                 "broadcast_synced",
                 new=broadcast,
             ),

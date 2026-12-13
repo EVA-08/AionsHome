@@ -5,13 +5,16 @@
 - 可配置 ASR 识别
 - 通过内部 API 发送消息到聊天
 - WebSocket 广播通话状态
+
+The optional voice packages (``sounddevice`` / ``webrtcvad`` / ``numpy``) are
+imported at their call sites, never at module import.  Importing ``voice`` must
+stay cheap so the core app starts without the voice dependency group (#100).
 """
 
+from __future__ import annotations
+
 import io, wave, time, threading, asyncio
-import numpy as np
-import sounddevice as sd
 import httpx
-import webrtcvad
 
 from asr import transcribe_audio
 
@@ -44,7 +47,8 @@ class VoiceWakeup:
         self.in_call = False
         self.ai_speaking = False
 
-        self._vad = webrtcvad.Vad(VAD_MODE)
+        # Created in ``start`` so importing this module never imports webrtcvad.
+        self._vad = None
         self._loop: asyncio.AbstractEventLoop = None
         self._ws_manager = None
         self._stop_evt = threading.Event()
@@ -63,6 +67,11 @@ class VoiceWakeup:
         """开启语音监听"""
         if self._thread and self._thread.is_alive():
             return
+        # Call-site import: only an enabled voice group ever reaches this path.
+        import webrtcvad
+
+        if self._vad is None:
+            self._vad = webrtcvad.Vad(VAD_MODE)
         self.wake_word = wake_word
         self.enabled = True
         self.in_call = False
@@ -133,6 +142,10 @@ class VoiceWakeup:
 
     def _is_speech(self, frame_bytes: bytes) -> bool:
         """WebRTC VAD 判断是否是人声"""
+        if self._vad is None:
+            import webrtcvad
+
+            self._vad = webrtcvad.Vad(VAD_MODE)
         try:
             return self._vad.is_speech(frame_bytes, SAMPLE_RATE)
         except Exception:
@@ -140,6 +153,8 @@ class VoiceWakeup:
 
     def _record(self, stream, silence_frames, timeout_sec=15) -> np.ndarray | None:
         """使用 WebRTC VAD 录制一段语音"""
+        import numpy as np
+
         self._flush(stream)
         frames = []
         speech_n = 0
@@ -260,6 +275,8 @@ class VoiceWakeup:
     # ── 主循环 ────────────────────────────────────
 
     def _main_loop(self):
+        import sounddevice as sd
+
         try:
             stream = sd.InputStream(
                 samplerate=SAMPLE_RATE, channels=CHANNELS,
