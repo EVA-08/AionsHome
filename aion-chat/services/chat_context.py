@@ -20,7 +20,7 @@ from active_memory_search import (
     format_memory_search_context,
     search_actor_memories,
 )
-from ai_providers import CLI_STATUS_PREFIX, stream_ai
+from chat_runtime import CLI_STATUS_PREFIX, stream_ai
 from band_commands import with_band_vibration_attachment
 from camera import CAM_CHECK_CMD
 from capabilities import is_capability_enabled

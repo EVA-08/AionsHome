@@ -15,7 +15,7 @@ import re
 import time
 from dataclasses import replace
 
-from ai_providers import model_chat_idle_timeout, with_current_device_context
+from chat_runtime import model_chat_idle_timeout, with_current_device_context
 from config import SETTINGS, resolve_model_transport_mode
 from context_builder import build_ability_block
 from database import get_db
