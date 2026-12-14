@@ -9,7 +9,7 @@ How the engineering skills should consume this repo's domain documentation when 
   This repo is multi-context: core (`GLOSSARY.md`, `docs/adr/`) and Visitor
   Lounge (`AionsHome-Visitor-Lounge/GLOSSARY.md`,
   `AionsHome-Visitor-Lounge/docs/adr/`).
-- **`docs/adr/`**: read ADRs that touch the area you're about to work in. In multi-context repos, also check `src/<context>/docs/adr/` for context-scoped decisions.
+- **`docs/adr/`**: read ADRs that touch the area you're about to work in. In multi-context repos, also check each context's own ADR directory: system-wide and core decisions live in the root `docs/adr/`, while the Visitor Lounge keeps its decisions in `AionsHome-Visitor-Lounge/docs/adr/`.
 - **`docs/providers.md`**: read before adding or auditing any external capability (chat / tts / asr / image / embedding / search). The accepted decision record is `docs/adr/0001-capability-provider-layer.md`.
 
 If any of these files don't exist, **proceed silently**. Don't flag their absence; don't suggest creating them upfront. The `/domain-modeling` skill (reached via `/grill-with-docs` and `/improve-codebase-architecture`) creates them lazily when terms or decisions actually get resolved.
@@ -32,14 +32,12 @@ Multi-context repo (presence of `GLOSSARY-MAP.md` at the root):
 ```
 /
 ├── GLOSSARY-MAP.md
-├── docs/adr/                          ← system-wide decisions
-└── src/
-    ├── ordering/
-    │   ├── GLOSSARY.md
-    │   └── docs/adr/                  ← context-specific decisions
-    └── billing/
-        ├── GLOSSARY.md
-        └── docs/adr/
+├── GLOSSARY.md                        ← core context
+├── docs/adr/                          ← system-wide and core decisions
+├── aion-chat/
+└── AionsHome-Visitor-Lounge/
+    ├── GLOSSARY.md                    ← Visitor Lounge context
+    └── docs/adr/                      ← Visitor Lounge decisions
 ```
 
 ## Use the glossary's vocabulary

@@ -26,6 +26,13 @@ async def enqueue_event(event):
 def observe_message_event(event):
     if event.get('type') not in ('msg_created', 'chatroom_msg_created'):
         return
+    import post_sentinel
+    import kitchen_sentinel
+    if not (post_sentinel.is_running() or kitchen_sentinel.is_running()):
+        # No worker can consume a durable job (for example, the application
+        # lifespan never ran). Do not spawn a task that could outlive the
+        # caller's event loop and race an aiosqlite connection close.
+        return
     async def enqueue():
         try:
             await enqueue_event(event)

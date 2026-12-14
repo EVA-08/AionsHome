@@ -16,6 +16,8 @@ from visitor_lounge.quota import QuotaService
 from visitor_lounge.repository import MessageRepository, VisitorRepository
 from visitor_lounge.scheduler import GenerationScheduler
 
+from _async_support import bounded
+
 
 NOW = datetime(2026, 8, 6, 12, 0, tzinfo=timezone.utc)
 SAFE_HAN_SUMMARY = "访客提到近期安排和后续计划并希望以后继续交流具体进展" * 4
@@ -55,7 +57,7 @@ class PendingLeaseScheduler:
     async def run_low_priority(self, work) -> bool:
         self.waiting.set()
         try:
-            await self.release.wait()
+            await bounded(self.release.wait())
         except asyncio.CancelledError:
             self.cancelled.set()
             raise
@@ -70,7 +72,7 @@ class TimeoutAfterGeneratorStarts:
 
     async def __call__(self, tasks, timeout):
         self.timeouts.append(timeout)
-        await self.started.wait()
+        await bounded(self.started.wait())
         return set(), set(tasks)
 
 
@@ -89,7 +91,7 @@ class ControlledChatAdapter:
     async def generate(self, request: GenerationRequest):
         del request
         self.started.set()
-        await self.release.wait()
+        await bounded(self.release.wait())
         yield GenerationChunk(kind="completed")
 
 
@@ -316,7 +318,7 @@ async def test_tick_dispatches_summary_through_atomic_low_priority_lease(
     )
 
     tick = background.tick(NOW)
-    await background.drain()
+    await bounded(background.drain())
 
     assert len(tick.summary_jobs) == 1
     assert scheduler.work_calls == 1
@@ -372,10 +374,10 @@ async def test_stop_cancels_dispatch_waiting_to_acquire_low_priority_lease(
     )
 
     background.tick(NOW)
-    await scheduler.waiting.wait()
+    await bounded(scheduler.waiting.wait())
     await background.stop()
     scheduler.release.set()
-    await background.drain()
+    await bounded(background.drain())
 
     assert scheduler.cancelled.is_set()
     assert not generator_started.is_set()
@@ -413,7 +415,7 @@ async def test_manual_tick_after_stop_does_not_start_new_generation(
     await background.stop()
     tick = background.tick(NOW)
     await asyncio.sleep(0)
-    await background.drain()
+    await bounded(background.drain())
 
     assert len(tick.summary_jobs) == 1
     assert scheduler.work_calls == 0
@@ -442,7 +444,7 @@ async def test_old_epoch_stubborn_result_is_not_persisted_after_restart(
         generator_started.set()
         while not release_generator.is_set():
             try:
-                await release_generator.wait()
+                await bounded(release_generator.wait())
             except asyncio.CancelledError:
                 cancellation_suppressed.set()
         return SAFE_HAN_SUMMARY, {}
@@ -457,13 +459,13 @@ async def test_old_epoch_stubborn_result_is_not_persisted_after_restart(
     )
 
     background.tick(NOW)
-    await generator_started.wait()
+    await bounded(generator_started.wait())
     try:
         await background.stop()
-        await cancellation_suppressed.wait()
+        await bounded(cancellation_suppressed.wait())
         await background.start()
         release_generator.set()
-        await background.drain()
+        await bounded(background.drain())
 
         assert background.last_summarized_message_id(visitor_a) is None
         with database.connection() as connection:
@@ -474,7 +476,7 @@ async def test_old_epoch_stubborn_result_is_not_persisted_after_restart(
     finally:
         release_generator.set()
         await background.stop()
-        await background.drain()
+        await bounded(background.drain())
 
 
 @pytest.mark.anyio
@@ -500,7 +502,7 @@ async def test_hanging_summary_times_out_but_retains_lease_until_generator_ends(
         generator_started.set()
         while not release_generator.is_set():
             try:
-                await release_generator.wait()
+                await bounded(release_generator.wait())
             except asyncio.CancelledError:
                 cancellation_suppressed.set()
         return (
@@ -519,7 +521,7 @@ async def test_hanging_summary_times_out_but_retains_lease_until_generator_ends(
 
     tick = background.tick(NOW)
     try:
-        await cancellation_suppressed.wait()
+        await bounded(cancellation_suppressed.wait())
 
         assert waiter.timeouts == [120]
         assert scheduler.active is True
@@ -546,7 +548,7 @@ async def test_hanging_summary_times_out_but_retains_lease_until_generator_ends(
         assert attempt[4] == "timeout"
     finally:
         release_generator.set()
-        await background.drain()
+        await bounded(background.drain())
     assert scheduler.active is False
     assert scheduler.released.is_set()
     with database.connection() as connection:
@@ -584,7 +586,7 @@ async def test_stop_marks_attempt_interrupted_before_late_result_adds_usage(
         generator_started.set()
         while not release_generator.is_set():
             try:
-                await release_generator.wait()
+                await bounded(release_generator.wait())
             except asyncio.CancelledError:
                 cancellation_suppressed.set()
         return SAFE_HAN_SUMMARY, {"input_tokens": 222, "output_tokens": 66}
@@ -599,10 +601,10 @@ async def test_stop_marks_attempt_interrupted_before_late_result_adds_usage(
     )
 
     background.tick(NOW)
-    await generator_started.wait()
+    await bounded(generator_started.wait())
     try:
         await background.stop()
-        await cancellation_suppressed.wait()
+        await bounded(cancellation_suppressed.wait())
         with database.connection() as connection:
             before_release = connection.execute(
                 """
@@ -613,7 +615,7 @@ async def test_stop_marks_attempt_interrupted_before_late_result_adds_usage(
         assert before_release == ("interrupted", 0, 0, 0)
 
         release_generator.set()
-        await background.drain()
+        await bounded(background.drain())
 
         with database.connection() as connection:
             after_release = connection.execute(
@@ -631,7 +633,7 @@ async def test_stop_marks_attempt_interrupted_before_late_result_adds_usage(
     finally:
         release_generator.set()
         await background.stop()
-        await background.drain()
+        await bounded(background.drain())
 
 
 @pytest.mark.anyio
@@ -657,7 +659,7 @@ async def test_late_generator_exception_keeps_timeout_usage_unknown(
         generator_started.set()
         while not release_generator.is_set():
             try:
-                await release_generator.wait()
+                await bounded(release_generator.wait())
             except asyncio.CancelledError:
                 cancellation_suppressed.set()
         raise RuntimeError("private generated content must not be logged")
@@ -673,10 +675,10 @@ async def test_late_generator_exception_keeps_timeout_usage_unknown(
 
     background.tick(NOW)
     try:
-        await cancellation_suppressed.wait()
+        await bounded(cancellation_suppressed.wait())
     finally:
         release_generator.set()
-        await background.drain()
+        await bounded(background.drain())
 
     with database.connection() as connection:
         attempt = connection.execute(
@@ -720,7 +722,7 @@ async def test_stop_is_bounded_but_stubborn_summary_keeps_chat_queued(
         generator_started.set()
         while not release_generator.is_set():
             try:
-                await release_generator.wait()
+                await bounded(release_generator.wait())
             except asyncio.CancelledError:
                 cancellation_suppressed.set()
         return ("不会保存的结果", {})
@@ -737,7 +739,7 @@ async def test_stop_is_bounded_but_stubborn_summary_keeps_chat_queued(
 
     background.tick(NOW)
     try:
-        await cancellation_suppressed.wait()
+        await bounded(cancellation_suppressed.wait())
         stop_task = asyncio.create_task(background.stop())
         await stop_task
 
@@ -747,14 +749,14 @@ async def test_stop_is_bounded_but_stubborn_summary_keeps_chat_queued(
             await asyncio.wait_for(adapter.started.wait(), timeout=0.05)
 
         release_generator.set()
-        await background.drain()
+        await bounded(background.drain())
         await asyncio.wait_for(adapter.started.wait(), timeout=1)
         adapter.release.set()
         assert (await asyncio.wait_for(chat.final(), timeout=1)).state == "completed"
     finally:
         release_generator.set()
         adapter.release.set()
-        await background.drain()
+        await bounded(background.drain())
         await scheduler.shutdown()
 
 
@@ -913,10 +915,10 @@ async def test_failed_summary_is_not_automatically_retried(
     )
 
     background.tick(current[0]).summary_jobs[0]
-    await background.drain()
+    await bounded(background.drain())
     current[0] += timedelta(minutes=1)
     retry_tick = background.tick(current[0])
-    await background.drain()
+    await bounded(background.drain())
 
     assert retry_tick.summary_jobs == ()
     assert calls == 1
@@ -961,7 +963,7 @@ async def test_empty_generated_summary_fails_attempt_after_model_usage_is_record
     )
 
     job = background.tick(NOW).summary_jobs[0]
-    await background.drain()
+    await bounded(background.drain())
 
     with database.connection() as connection:
         attempt = connection.execute(

@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 
 
 class InvalidSummary(ValueError):
-    """Raised when generated summary text is unsafe or outside its contract."""
+    """Raised when generated summary text is empty or whitespace-only."""
 
 
 SUMMARY_BATCH_VISITOR_MESSAGES = 15

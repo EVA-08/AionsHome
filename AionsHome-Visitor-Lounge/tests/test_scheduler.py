@@ -22,6 +22,8 @@ from visitor_lounge.scheduler import (
     VisitorAlreadyQueued,
 )
 
+from _async_support import bounded
+
 
 NOW = datetime(2026, 8, 6, 10, 0, tzinfo=timezone.utc)
 
@@ -57,7 +59,7 @@ class ControlledAdapter:
     async def generate(self, request: GenerationRequest):
         release = self.releases.setdefault(request.job_id, asyncio.Event())
         await self.started.put(request.visitor_id)
-        await release.wait()
+        await bounded(release.wait())
         yield GenerationChunk(kind="completed")
 
     def release(self, job_id: str) -> None:
@@ -133,7 +135,7 @@ class SuccessfulAdapter:
                 "SELECT status FROM generation_jobs WHERE id = ?", (request.job_id,)
             ).fetchone()[0] == "running"
         self.entered.set()
-        await self.release.wait()
+        await bounded(self.release.wait())
         yield GenerationChunk(kind="text", text="hel")
         yield GenerationChunk(kind="text", text="lo")
         yield GenerationChunk(kind="completed")
@@ -402,7 +404,7 @@ async def test_low_priority_lease_atomically_holds_slot_while_new_chat_waits(
 
     async def summary_work() -> None:
         summary_started.set()
-        await release_summary.wait()
+        await bounded(release_summary.wait())
 
     try:
         summary_task = asyncio.create_task(scheduler.run_low_priority(summary_work))
@@ -989,7 +991,7 @@ async def test_shutdown_is_bounded_while_stubborn_low_priority_owner_remains(
         owner_started.set()
         while not release_owner.is_set():
             try:
-                await release_owner.wait()
+                await bounded(release_owner.wait())
             except asyncio.CancelledError:
                 cancellation_suppressed.set()
 
@@ -997,7 +999,7 @@ async def test_shutdown_is_bounded_while_stubborn_low_priority_owner_remains(
         second_started.set()
 
     owner_task = asyncio.create_task(scheduler.run_low_priority(stubborn_owner))
-    await owner_started.wait()
+    await bounded(owner_started.wait())
     try:
         await scheduler.shutdown()
 
