@@ -637,11 +637,11 @@ def test_expired_quota_is_presented_as_a_fresh_full_window(admin_lounge):
             INSERT INTO quota_windows
                 (id, visitor_id, limit_count, used_count, reserved_count,
                  started_at, ends_at)
-            VALUES ('expired-window', ?, 10, 9, 1, ?, ?)
+            VALUES ('expired-window', ?, 15, 14, 1, ?, ?)
             """,
             (
                 visitor_id,
-                (NOW - timedelta(days=1, seconds=1)).isoformat(),
+                (NOW - timedelta(hours=13)).isoformat(),
                 expired_at.isoformat(),
             ),
         )
@@ -652,15 +652,14 @@ def test_expired_quota_is_presented_as_a_fresh_full_window(admin_lounge):
         json={"confirmation": "EXPORT"},
     ).json()
 
-    assert "剩余 10 / 10" in dashboard.text
-    assert "下一条消息开始新 24h 窗口" in dashboard.text
+    assert "剩余 15 / 15" in dashboard.text
     assert detail["quota_current"] == {
-        "limit_count": 10,
+        "limit_count": 15,
         "used_count": 0,
         "reserved_count": 0,
-        "remaining": 10,
+        "remaining": 15,
         "reset_at": None,
-        "message": "下一条消息开始新 24h 窗口",
+        "message": "下一条消息开始新 12 小时窗口",
     }
 
 

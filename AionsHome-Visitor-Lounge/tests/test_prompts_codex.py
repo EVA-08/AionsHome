@@ -47,11 +47,11 @@ def prompt_builder() -> PromptBuilder:
 def quota_state() -> QuotaState:
     return QuotaState(
         window_id="window-1",
-        limit=10,
+        limit=15,
         used=3,
         reserved=1,
         started_at=NOW,
-        ends_at=NOW + timedelta(hours=24),
+        ends_at=NOW + timedelta(hours=12),
     )
 
 
