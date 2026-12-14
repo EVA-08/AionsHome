@@ -47,11 +47,11 @@ def prompt_builder() -> PromptBuilder:
 def quota_state() -> QuotaState:
     return QuotaState(
         window_id="window-1",
-        limit=10,
+        limit=15,
         used=3,
         reserved=1,
         started_at=NOW,
-        ends_at=NOW + timedelta(hours=24),
+        ends_at=NOW + timedelta(hours=12),
     )
 
 
@@ -491,6 +491,39 @@ class TimeoutFirstNamedAwaitable:
         awaitable_name = getattr(code, "co_name", type(awaitable).__name__)
         self.calls.append((awaitable_name, timeout))
         if awaitable_name == self.name and not self.failed:
+            self.failed = True
+            if inspect.iscoroutine(awaitable):
+                awaitable.close()
+            raise TimeoutError
+        return await awaitable
+
+
+class TimeoutWriteOperation:
+    """Time out the drain of one named protocol write, not a call index.
+
+    The protocol method that was just written identifies the write operation,
+    so the selector keeps targeting the same write when unrelated awaited
+    operations are added or removed around it.
+    """
+
+    def __init__(self, process: "ScriptedProcess", method: str) -> None:
+        self.process = process
+        self.method = method
+        self.failed = False
+        self.calls: list[tuple[str, str | None, float]] = []
+
+    async def __call__(self, awaitable: Any, timeout: float) -> Any:
+        code = getattr(awaitable, "cr_code", None)
+        awaitable_name = getattr(code, "co_name", type(awaitable).__name__)
+        written_method = (
+            self.process.requests[-1]["method"] if self.process.requests else None
+        )
+        self.calls.append((awaitable_name, written_method, timeout))
+        if (
+            awaitable_name == "drain"
+            and written_method == self.method
+            and not self.failed
+        ):
             self.failed = True
             if inspect.iscoroutine(awaitable):
                 awaitable.close()
@@ -1007,19 +1040,20 @@ async def test_stalled_stream_read_hits_io_deadline_and_interrupts_without_retry
 async def test_stalled_stdin_drain_hits_io_deadline_before_handshake(
     adapter_settings: AdapterSettings,
 ) -> None:
-    wait_for = TimeoutOnCall(fail_on=1)
+    process = ScriptedProcess([completed_event()])
+    wait_for = TimeoutWriteOperation(process, "initialize")
     adapter = CodexAdapter(
         adapter_settings,
         model="gpt-5.6-terra",
         process_grace_seconds=0.01,
         wait_for=wait_for,
     )
-    process = ScriptedProcess([completed_event()])
 
     with pytest.raises(CodexProtocolError, match="write deadline"):
         await collect(adapter, "hello", FakeSpawner(process).spawn)
 
-    assert wait_for.timeouts == [5.0]
+    assert wait_for.failed
+    assert wait_for.calls == [("drain", "initialize", 5.0)]
     assert process.terminated or process.killed
 
 
@@ -1027,25 +1061,27 @@ async def test_stalled_stdin_drain_hits_io_deadline_before_handshake(
 async def test_stalled_interrupt_write_is_attempted_only_once(
     adapter_settings: AdapterSettings,
 ) -> None:
-    wait_for = TimeoutOnCall(fail_on=9)
+    process = ScriptedProcess(
+        [
+            {
+                "method": "item/agentMessage/delta",
+                "params": {"delta": "x" * 800},
+            }
+        ]
+    )
+    wait_for = TimeoutWriteOperation(process, "turn/interrupt")
     adapter = CodexAdapter(
         adapter_settings,
         model="gpt-5.6-terra",
         process_grace_seconds=0.01,
         wait_for=wait_for,
     )
-    process = ScriptedProcess(
-        [
-            {
-                "method": "item/agentMessage/delta",
-                "params": {"delta": "x" * 700},
-            }
-        ]
-    )
 
     with pytest.raises(CodexProtocolError, match="write deadline"):
         await collect(adapter, "hello", FakeSpawner(process).spawn)
 
+    assert wait_for.failed
+    assert wait_for.calls[-1] == ("drain", "turn/interrupt", 5.0)
     assert [item["method"] for item in process.requests].count("turn/interrupt") == 1
     assert process.terminated or process.killed
 
