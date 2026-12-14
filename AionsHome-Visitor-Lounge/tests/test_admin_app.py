@@ -646,11 +646,11 @@ def test_expired_quota_is_presented_as_a_fresh_full_window(admin_lounge):
             INSERT INTO quota_windows
                 (id, visitor_id, limit_count, used_count, reserved_count,
                  started_at, ends_at)
-            VALUES ('expired-window', ?, 10, 9, 1, ?, ?)
+            VALUES ('expired-window', ?, 15, 14, 1, ?, ?)
             """,
             (
                 visitor_id,
-                (NOW - timedelta(days=1, seconds=1)).isoformat(),
+                (NOW - timedelta(hours=13)).isoformat(),
                 expired_at.isoformat(),
             ),
         )
