@@ -6,6 +6,9 @@ How the engineering skills should consume this repo's domain documentation when 
 
 - **`GLOSSARY.md`** at the repo root, or
 - **`GLOSSARY-MAP.md`** at the repo root if it exists: it points at one `GLOSSARY.md` per context. Read each one relevant to the topic.
+  This repo is multi-context: core (`GLOSSARY.md`, `docs/adr/`) and Visitor
+  Lounge (`AionsHome-Visitor-Lounge/GLOSSARY.md`,
+  `AionsHome-Visitor-Lounge/docs/adr/`).
 - **`docs/adr/`**: read ADRs that touch the area you're about to work in. In multi-context repos, also check `src/<context>/docs/adr/` for context-scoped decisions.
 - **`docs/providers.md`**: read before adding or auditing any external capability (chat / tts / asr / image / embedding / search). The accepted decision record is `docs/adr/0001-capability-provider-layer.md`.
 
