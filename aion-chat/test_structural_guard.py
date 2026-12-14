@@ -13,6 +13,8 @@ Dependency direction: ``routes -> services -> repositories/providers``.
 from __future__ import annotations
 
 import ast
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -20,6 +22,15 @@ import pytest
 pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parent
+#: The deleted-module import ban covers the sibling Visitor Lounge package too,
+#: not just ``aion-chat``.  Caches, virtualenvs and Node dependencies are skipped.
+REPO_ROOT = ROOT.parent
+IMPORT_SCAN_ROOTS = (ROOT, REPO_ROOT / "AionsHome-Visitor-Lounge")
+IMPORT_SCAN_SKIP_DIRS = frozenset({"__pycache__", ".venv", "node_modules", ".git"})
+
+#: P6-T7 deleted the legacy business module outright.  The name is assembled
+#: from pieces so that a grep for direct imports of the dead module stays clean.
+LEGACY_BUSINESS_MODULE = "ai_" + "providers"
 
 #: Ordinary runtime modules (capability packages, services, repositories).
 NORMAL_LIMIT = 1000
@@ -29,7 +40,7 @@ ROUTE_LIMIT = 400
 #: the upper bound is enforceable because several cohesive services are smaller.
 SERVICE_LIMIT = 800
 
-NORMAL_PACKAGES = ("camera", "xhs", "autonomy", "services", "repositories")
+NORMAL_PACKAGES = ("camera", "xhs", "autonomy", "services", "repositories", "chat_runtime")
 ROUTE_PACKAGES = ("routes/chat", "routes/chatroom")
 P4_PACKAGES = NORMAL_PACKAGES + ROUTE_PACKAGES
 
@@ -45,6 +56,7 @@ FORBIDDEN_ROOT_MODULES = (
     "autonomy_reading.py",
     "routes/chat.py",
     "routes/chatroom.py",
+    f"{LEGACY_BUSINESS_MODULE}.py",
 )
 
 #: ``camera.legacy`` / duplicate-implementation style files must not return.
@@ -82,7 +94,7 @@ HTTP_CLIENT_MODULES = (
     "urllib3",
     "websockets",
 )
-PROVIDER_MODULES = ("ai_providers", "providers")
+PROVIDER_MODULES = (LEGACY_BUSINESS_MODULE, "providers")
 
 
 # ---------------------------------------------------------------------------
@@ -254,6 +266,70 @@ def test_no_shadowing_or_duplicate_modules():
     present = [name for name in FORBIDDEN_ROOT_MODULES if (ROOT / name).exists()]
     present += [name for name in FORBIDDEN_DUPLICATE_MODULES if (ROOT / name).exists()]
     assert not present, "Compatibility shims / duplicate implementations returned:\n" + "\n".join(present)
+
+
+def _import_scan_files() -> list[Path]:
+    """All production/test modules covered by the deleted-module import ban."""
+    paths: list[Path] = []
+    for base in IMPORT_SCAN_ROOTS:
+        if not base.is_dir():
+            continue
+        for path in sorted(base.rglob("*.py")):
+            if any(
+                part in IMPORT_SCAN_SKIP_DIRS
+                for part in path.relative_to(base).parts
+            ):
+                continue
+            paths.append(path)
+    return paths
+
+
+def test_no_module_imports_the_deleted_legacy_module():
+    """Production *and* test modules, in both packages, must not reach for it."""
+    files = _import_scan_files()
+    # Guard the guard: the Visitor Lounge scan must not silently become a no-op.
+    assert any(
+        "AionsHome-Visitor-Lounge" in path.as_posix() for path in files
+    ), "Visitor Lounge was not scanned"
+    violations = []
+    for path in files:
+        rel = path.relative_to(REPO_ROOT).as_posix()
+        for module in _imported_modules(_parse(path)):
+            if _matches(module, (LEGACY_BUSINESS_MODULE,)):
+                violations.append(f"{rel} imports {module}")
+    assert not violations, (
+        "The deleted business module must not be imported anywhere "
+        "(import from ``chat_runtime`` instead):\n" + "\n".join(violations)
+    )
+
+
+def test_deleted_legacy_module_cannot_be_imported():
+    code = f"""
+import importlib.util, sys
+sys.path.insert(0, r'{ROOT}')
+assert importlib.util.find_spec({LEGACY_BUSINESS_MODULE!r}) is None, 'legacy module is discoverable'
+try:
+    __import__({LEGACY_BUSINESS_MODULE!r})
+except ModuleNotFoundError:
+    pass
+else:
+    raise AssertionError('legacy module imported')
+print('ok')
+"""
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", code],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ok"
+
+
+def test_chat_runtime_is_covered_by_the_shim_and_size_guards():
+    """The P6 business package participates in the P4 guard set (T1 added it)."""
+    assert "chat_runtime" in NORMAL_PACKAGES
+    assert "chat_runtime" in P4_PACKAGES
 
 
 def test_no_module_level_getattr_shims():

@@ -8,11 +8,13 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parent
 
 from config import normalize_custom_model_routes
-from ai_providers import (
+from chat_runtime import (
     build_gemini_contents,
     build_multimodal_messages,
     filter_audio_attachments_for_model,
 )
+import ai_runtime
+from chat_runtime import attachments as chat_attachments
 from services.chat_attachments import process_voice_attachments_in_history as _process_voice_attachments_in_history
 from services.chatroom_turn_stream import _process_voice_attachments
 
@@ -128,7 +130,7 @@ class LatestUserVoiceRetentionTests(unittest.TestCase):
                     with self.subTest(who=who, second=bool(replies)):
                         history = render_merged_timeline([user, *replies], who)
                         _process_voice_attachments(history)
-                        with patch('ai_providers._resolve_attachment_path', return_value=source):
+                        with patch('chat_runtime.attachments._resolve_attachment_path', return_value=source):
                             contents = build_gemini_contents(history, include_audio=True)
                         audio = [part['inline_data'] for message in contents for part in message['parts']
                                  if 'inline_data' in part]
@@ -237,7 +239,7 @@ class ProviderAudioSerializationTests(unittest.TestCase):
             audio_bytes = b"RIFF-unit-audio"
             audio_path.write_bytes(audio_bytes)
 
-            with patch("ai_providers._resolve_attachment_path", return_value=audio_path):
+            with patch("chat_runtime.attachments._resolve_attachment_path", return_value=audio_path):
                 messages = build_multimodal_messages(self._history(), include_audio=True)
 
         parts = messages[0]["content"]
@@ -250,7 +252,7 @@ class ProviderAudioSerializationTests(unittest.TestCase):
             audio_path = Path(tmpdir) / "voice.wav"
             audio_path.write_bytes(b"RIFF-unit-audio")
 
-            with patch("ai_providers._resolve_attachment_path", return_value=audio_path):
+            with patch("chat_runtime.attachments._resolve_attachment_path", return_value=audio_path):
                 messages = build_multimodal_messages(self._history(), include_audio=False)
 
         self.assertEqual(messages, [{"role": "user", "content": "[语音消息] 暗号内容"}])
@@ -260,7 +262,7 @@ class ProviderAudioSerializationTests(unittest.TestCase):
             audio_path = Path(tmpdir) / "voice.wav"
             audio_path.write_bytes(b"RIFF-unit-audio")
 
-            with patch("ai_providers._resolve_attachment_path", return_value=audio_path):
+            with patch("chat_runtime.attachments._resolve_attachment_path", return_value=audio_path):
                 disabled = build_gemini_contents(self._history(), include_audio=False)
                 enabled = build_gemini_contents(self._history(), include_audio=True)
 
@@ -282,7 +284,7 @@ class ProviderAudioSerializationTests(unittest.TestCase):
                 "content": "transcript",
                 "attachments": ["/uploads/voice.wav", "/uploads/photo.png"],
             }]
-            with patch("ai_providers._resolve_attachment_path", side_effect=resolve):
+            with patch("chat_runtime.attachments._resolve_attachment_path", side_effect=resolve):
                 filtered = filter_audio_attachments_for_model(history, include_audio=False)
 
         self.assertEqual(filtered[0]["attachments"], ["/uploads/photo.png"])
@@ -291,17 +293,17 @@ class ProviderAudioSerializationTests(unittest.TestCase):
 
 class RelayAudioRequestTests(unittest.IsolatedAsyncioTestCase):
     async def test_missing_converter_reports_error_instead_of_silently_dropping_voice(self):
-        import ai_providers
+        import chat_runtime
         from test_relay_provider_errors import FakeStreamResponse, fake_client_factory
 
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / 'voice.webm'
             source.write_bytes(b'browser-recording')
             factory = fake_client_factory(FakeStreamResponse())
-            with patch('ai_providers._resolve_attachment_path', return_value=source), patch(
-                'ai_providers.shutil.which', return_value=None
+            with patch('chat_runtime.attachments._resolve_attachment_path', return_value=source), patch(
+                'ai_runtime.shutil.which', return_value=None
             ), patch('providers.http.httpx.AsyncClient', new=factory):
-                chunks = [chunk async for chunk in ai_providers.call_custom_openai(
+                chunks = [chunk async for chunk in chat_runtime.call_custom_openai(
                     [{'role': 'user', 'content': 'transcript', 'attachments': [voice_attachment()]}],
                     {'model': 'test', 'base_url': 'https://relay.example/v1', 'audio': True})]
             self.assertIn('FFmpeg', ''.join(chunks))
@@ -309,7 +311,7 @@ class RelayAudioRequestTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(factory.clients, [])
 
     async def test_saved_audio_toggle_controls_actual_relay_payload(self):
-        import ai_providers
+        import chat_runtime
         import config
         from test_relay_provider_errors import FakeStreamResponse, fake_client_factory
 
@@ -325,9 +327,9 @@ class RelayAudioRequestTests(unittest.IsolatedAsyncioTestCase):
                 history = [{'role': 'user', 'content': 'transcript', 'attachments': [voice_attachment()]}]
                 config.apply_settings({'custom_model_routes': routes})
                 with self.subTest(enabled=enabled), patch.object(
-                    ai_providers, 'UPLOADS_DIR', Path(directory)
+                    chat_attachments, 'UPLOADS_DIR', Path(directory)
                 ), patch('providers.http.httpx.AsyncClient', new=factory):
-                    _ = [chunk async for chunk in ai_providers.stream_ai(
+                    _ = [chunk async for chunk in chat_runtime.stream_ai(
                         history, 'test-relay-audio', include_device_context=False)]
                 content = factory.clients[0].calls[0][1]['json']['messages'][0]['content']
                 if enabled:
@@ -357,7 +359,7 @@ class RelayAudioRequestTests(unittest.IsolatedAsyncioTestCase):
                                 '-c:a', codec, str(source)], check=True, capture_output=True, timeout=15,
                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
                 history = [{'role': 'user', 'content': 'transcript', 'attachments': [voice_attachment()]}]
-                with self.subTest(extension=extension), patch('ai_providers._resolve_attachment_path', return_value=source):
+                with self.subTest(extension=extension), patch('chat_runtime.attachments._resolve_attachment_path', return_value=source):
                     enabled = build_multimodal_messages(history, include_audio=True)
                     disabled = build_multimodal_messages(history, include_audio=False, include_video=True)
                     self.assertEqual(disabled[0]['content'], 'transcript')
@@ -371,7 +373,7 @@ class RelayAudioRequestTests(unittest.IsolatedAsyncioTestCase):
 
 class OfficialGeminiAudioRequestTests(unittest.IsolatedAsyncioTestCase):
     async def test_official_models_send_original_voice_bytes_in_api_request(self):
-        import ai_providers
+        import chat_runtime
         from test_relay_provider_errors import FakeStreamResponse, fake_client_factory
 
         with tempfile.TemporaryDirectory() as directory:
@@ -386,10 +388,10 @@ class OfficialGeminiAudioRequestTests(unittest.IsolatedAsyncioTestCase):
                         voice_attachment('/uploads/' + filename)]}]
                     _process_voice_attachments_in_history(history)
                     factory = fake_client_factory(FakeStreamResponse())
-                    with patch.object(ai_providers, 'UPLOADS_DIR', Path(directory)), patch(
+                    with patch.object(chat_attachments, 'UPLOADS_DIR', Path(directory)), patch(
                         'providers.http.httpx.AsyncClient', new=factory
-                    ), patch('ai_providers.get_key', return_value='test'):
-                        _ = [chunk async for chunk in ai_providers.stream_ai(
+                    ), patch('chat_runtime.get_key', return_value='test'):
+                        _ = [chunk async for chunk in chat_runtime.stream_ai(
                             history, model_key, include_device_context=False)]
                     payload = factory.clients[0].calls[0][1]['json']
                     parts = payload['contents'][0]['parts']
@@ -405,7 +407,7 @@ class OfficialGeminiAudioRequestTests(unittest.IsolatedAsyncioTestCase):
                 source = Path(directory) / filename
                 source.write_bytes(b'original-audio')
                 history = [{'role': 'user', 'content': 'transcript', 'attachments': [voice_attachment()]}]
-                with patch('ai_providers._resolve_attachment_path', return_value=source):
+                with patch('chat_runtime.attachments._resolve_attachment_path', return_value=source):
                     enabled = build_gemini_contents(history, include_audio=True)
                     disabled = build_gemini_contents(history, include_audio=False)
                 self.assertEqual(enabled[0]['parts'][1]['inline_data']['mime_type'], mime)

@@ -12,7 +12,10 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from ai_providers import build_multimodal_messages, call_custom_openai, call_gemini
+from chat_runtime import build_multimodal_messages, call_custom_openai, call_gemini
+from chat_runtime import attachments as chat_attachments
+from chat_runtime import entrypoints as chat_entrypoints
+from chat_runtime import registry as runtime_registry
 import services.chat_stream as chat_routes
 from stream_safety import StreamActivity
 
@@ -67,7 +70,7 @@ def fake_client_factory(response):
 
 class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
     async def _replay_completion(self, provider, frames, *, timeout_at_end=True, use_meta=True):
-        import ai_providers
+        import chat_runtime
         class Response(FakeStreamResponse):
             closed = False
             async def __aexit__(self, *args):
@@ -79,7 +82,7 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
                     raise httpx.ReadTimeout('upstream kept the completed connection open')
         response = Response()
         meta = {}
-        target = getattr(ai_providers, 'call_' + provider)
+        target = getattr(chat_runtime, 'call_' + provider)
         cfg = {'base_url': 'https://relay.example', 'model': 'test'} if provider == 'custom_openai' else 'test'
         with patch('providers.http.httpx.AsyncClient', new=fake_client_factory(response)):
             chunks = [chunk async for chunk in target([], cfg, meta if use_meta else None)]
@@ -130,7 +133,7 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(meta['total_tokens'], 7)
 
     async def test_gemini_thought_summaries_flow_through_both_routes(self):
-        import ai_providers
+        import chat_runtime
 
         frames = [
             {'candidates': [{'content': {'parts': [{'thought': True, 'text': '先整理场景。'}]}}]},
@@ -149,14 +152,14 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
                         lines=['data: ' + json.dumps(frame) for frame in frames]))
                     meta = {}
                     with (
-                        patch.object(ai_providers, 'model_config', side_effect=lambda key: route if key == 'test-thinking' else None),
-                        patch.object(ai_providers, 'model_catalog_entries', return_value={'test-thinking': route}),
-                        patch.object(ai_providers, 'resolve_model_key', side_effect=lambda key: key),
-                        patch.object(ai_providers, 'is_model_deprecated', return_value=False),
+                        patch.object(chat_entrypoints, 'model_config', side_effect=lambda key: route if key == 'test-thinking' else None),
+                        patch.object(runtime_registry, 'model_catalog_entries', return_value={'test-thinking': route}),
+                        patch.object(chat_entrypoints, 'resolve_model_key', side_effect=lambda key: key),
+                        patch.object(chat_entrypoints, 'is_model_deprecated', return_value=False),
                         patch.object(VertexChatProvider, '_token_endpoint', return_value=('https://vertex.example/stream', {})),
                         patch('providers.http.httpx.AsyncClient', new=factory),
                     ):
-                        chunks = [chunk async for chunk in ai_providers.stream_ai(
+                        chunks = [chunk async for chunk in chat_runtime.stream_ai(
                             [{'role': 'user', 'content': '写一章'}], 'test-thinking', meta,
                             max_tokens=24000, include_device_context=False, include_thoughts=True)]
                     self.assertEqual(sum(isinstance(chunk, StreamActivity) for chunk in chunks), 2)
@@ -176,7 +179,7 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload['generationConfig']['thinkingConfig'], {'thinkingLevel': 'LOW'})
 
     async def test_vertex_stream_uses_project_endpoint(self):
-        from ai_providers import call_vertex
+        from chat_runtime import call_vertex
         from providers.chat.vertex import VertexChatProvider
 
         def endpoint(model):
@@ -205,7 +208,7 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(kwargs["headers"], {"Authorization": "Bearer test-token"})
 
     async def test_gemini_thought_summaries_stay_off_unless_requested(self):
-        import ai_providers
+        import chat_runtime
         factory = fake_client_factory(FakeStreamResponse())
         messages = [{'role': 'user', 'content': 'hello'}]
         with patch('providers.http.httpx.AsyncClient', new=factory):
@@ -220,13 +223,13 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
             seen.append(request.include_thoughts)
             yield TextChunk('OK')
         route = {'provider': 'gemini', 'model': 'unit'}
-        with patch.object(ai_providers, 'model_config', side_effect=lambda key: route if key == 'unit-gemini' else None), \
-             patch.object(ai_providers, 'model_catalog_entries', return_value={'unit-gemini': route}), \
-             patch.object(ai_providers, 'resolve_model_key', side_effect=lambda key: key), \
-             patch.object(ai_providers, 'is_model_deprecated', return_value=False), \
+        with patch.object(chat_entrypoints, 'model_config', side_effect=lambda key: route if key == 'unit-gemini' else None), \
+             patch.object(runtime_registry, 'model_catalog_entries', return_value={'unit-gemini': route}), \
+             patch.object(chat_entrypoints, 'resolve_model_key', side_effect=lambda key: key), \
+             patch.object(chat_entrypoints, 'is_model_deprecated', return_value=False), \
              patch.object(GeminiChatProvider, 'stream', new=provider):
             for wanted in (False, True):
-                _ = [chunk async for chunk in ai_providers.stream_ai(
+                _ = [chunk async for chunk in chat_runtime.stream_ai(
                     messages, 'unit-gemini', {}, include_device_context=False, include_thoughts=wanted)]
         self.assertEqual(seen, [False, True])
 
@@ -246,7 +249,7 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(seen[0]['timeout'], 300)
 
     async def test_reasoning_reports_progress_before_visible_reply(self):
-        from ai_providers import CLI_STATUS_PREFIX
+        from chat_runtime import CLI_STATUS_PREFIX
 
         response = FakeStreamResponse(lines=[
             'data: {"choices":[{"delta":{"reasoning_content":"分析"}}]}',
@@ -272,7 +275,7 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
             video_path = Path(tmpdir) / "clip.mp4"
             video_path.write_bytes(b"unit video bytes")
 
-            with patch("ai_providers._resolve_attachment_path", return_value=video_path):
+            with patch("chat_runtime.attachments._resolve_attachment_path", return_value=video_path):
                 messages = build_multimodal_messages([{
                     "role": "user",
                     "content": "please inspect",
@@ -296,7 +299,7 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
             }
 
             with (
-                patch("ai_providers._resolve_attachment_path", return_value=video_path),
+                patch("chat_runtime.attachments._resolve_attachment_path", return_value=video_path),
                 patch("providers.http.httpx.AsyncClient", new=factory),
             ):
                 chunks = [
@@ -438,7 +441,7 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
             audio_bytes = b"RIFF-provider-audio"
             audio_path.write_bytes(audio_bytes)
             with (
-                patch("ai_providers._resolve_attachment_path", return_value=audio_path),
+                patch("chat_runtime.attachments._resolve_attachment_path", return_value=audio_path),
                 patch("providers.http.httpx.AsyncClient", new=factory),
             ):
                 chunks = [

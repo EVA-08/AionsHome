@@ -12,6 +12,8 @@ import pytest
 
 import antigravity_cli as agy
 import antigravity_image_hook
+from chat_runtime import attachments as chat_attachments
+from chat_runtime import codex as chat_codex
 
 
 
@@ -197,7 +199,7 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
 
     @pytest.mark.requires_cli  # needs AGY CLI / Gemini credentials
     async def test_acp_chat_uses_existing_reasoning_field_and_original_route(self):
-        import ai_providers
+        import chat_runtime
         import config
 
         original = 'AGY · Gemini 4 Hydrogen (High)'
@@ -218,10 +220,10 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
             yield 'usage', {'inputTokens': 509, 'outputTokens': 25, 'thoughtTokens': 22, 'totalTokens': 534}
 
         meta = {}
-        with patch.object(ai_providers.antigravity_acp, 'stream', events):
-            chunks = [part async for part in ai_providers.stream_ai(
+        with patch.object(chat_runtime.antigravity_acp, 'stream', events):
+            chunks = [part async for part in chat_runtime.stream_ai(
                 [{'role': 'user', 'content': '问题'}], key, meta, include_device_context=False)]
-        self.assertEqual(''.join(c for c in chunks if not c.startswith(ai_providers.CLI_STATUS_PREFIX)), '答复')
+        self.assertEqual(''.join(c for c in chunks if not c.startswith(chat_runtime.CLI_STATUS_PREFIX)), '答复')
         self.assertEqual(meta['reasoning_content'], '第一段第二段')
         self.assertEqual(meta['raw']['completion_tokens_details']['reasoning_tokens'], 22)
 
@@ -300,7 +302,7 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
         ])
 
     async def test_chat_waits_for_agy_retry_in_both_stream_modes_only(self):
-        import ai_providers
+        import chat_runtime
         from dataclasses import replace
         import services.chat_stream as chat
         from services import chatroom_turn_stream as chatroom
@@ -337,9 +339,9 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
             'test-relay': {'provider': 'custom_openai', 'model': 'fake'},
         }
         with patch.object(
-            ai_providers, 'model_config', side_effect=lambda key: routes.get(key)
-        ), patch.object(ai_providers, 'resolve_model_key', side_effect=lambda key: key), patch.object(
-            ai_providers, '_ANTIGRAVITY_CHAT_IDLE_TIMEOUT', .15, create=True
+            chat_codex, 'model_config', side_effect=lambda key: routes.get(key)
+        ), patch.object(chat_codex, 'resolve_model_key', side_effect=lambda key: key), patch.object(
+            chat_codex, '_ANTIGRAVITY_CHAT_IDLE_TIMEOUT', .15, create=True
         ), patch.object(
             chat, 'CHAT_STREAM_POLICY', policy
         ), patch.object(chatroom, 'CHAT_STREAM_POLICY', policy), patch.object(
@@ -479,7 +481,7 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
 
     @pytest.mark.requires_cli  # needs AGY CLI / Gemini credentials
     async def test_acp_route_passes_gemini_voice_and_labels_it(self):
-        import ai_providers
+        import chat_runtime
         import config
         from services.chat_attachments import _process_voice_attachments_in_history
 
@@ -504,10 +506,10 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual('（语音附件：音频1）' in args[0], bool(expected))
                     yield 'text', '收到'
 
-                with self.subTest(key=key), patch.object(ai_providers, 'UPLOADS_DIR', Path(directory)), patch.object(
-                    ai_providers.antigravity_acp, 'stream', stream
+                with self.subTest(key=key), patch.object(chat_attachments, 'UPLOADS_DIR', Path(directory)), patch.object(
+                    chat_runtime.antigravity_acp, 'stream', stream
                 ):
-                    chunks = [chunk async for chunk in ai_providers.stream_ai(history, key, include_device_context=False)]
+                    chunks = [chunk async for chunk in chat_runtime.stream_ai(history, key, include_device_context=False)]
                     self.assertIn('收到', chunks)
 
     async def test_acp_allows_only_reads_of_staged_audio(self):

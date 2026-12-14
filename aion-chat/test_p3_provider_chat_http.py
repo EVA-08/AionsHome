@@ -551,7 +551,8 @@ class VertexChatAdapterTests(unittest.IsolatedAsyncioTestCase):
 
 class StreamAiVisibleEquivalenceTests(unittest.IsolatedAsyncioTestCase):
     async def test_stream_ai_custom_openai_keeps_status_activity_and_meta(self):
-        import ai_providers
+        import chat_runtime
+        from chat_runtime import entrypoints, registry as runtime_registry
         from stream_safety import StreamActivity
 
         response = b"".join(
@@ -574,15 +575,15 @@ class StreamAiVisibleEquivalenceTests(unittest.IsolatedAsyncioTestCase):
             "api_key": SECRET,
         }
         with (
-            patch.object(ai_providers, "model_config", side_effect=lambda key: route if key == "unit-relay" else None),
-            patch.object(ai_providers, "model_catalog_entries", return_value={"unit-relay": route}),
-            patch.object(ai_providers, "resolve_model_key", side_effect=lambda key: key),
-            patch.object(ai_providers, "is_model_deprecated", return_value=False),
+            patch.object(entrypoints, "model_config", side_effect=lambda key: route if key == "unit-relay" else None),
+            patch.object(runtime_registry, "model_catalog_entries", return_value={"unit-relay": route}),
+            patch.object(entrypoints, "resolve_model_key", side_effect=lambda key: key),
+            patch.object(entrypoints, "is_model_deprecated", return_value=False),
             patch("providers.http.httpx.AsyncClient", return_value=client),
         ):
             chunks = [
                 chunk
-                async for chunk in ai_providers.stream_ai(
+                async for chunk in chat_runtime.stream_ai(
                     [{"role": "user", "content": "你好"}],
                     "unit-relay",
                     meta,
@@ -590,7 +591,7 @@ class StreamAiVisibleEquivalenceTests(unittest.IsolatedAsyncioTestCase):
                 )
             ]
 
-        self.assertTrue(chunks[0].startswith(ai_providers.CLI_STATUS_PREFIX))
+        self.assertTrue(chunks[0].startswith(chat_runtime.CLI_STATUS_PREFIX))
         self.assertIn("正在思考", chunks[0])
         self.assertEqual(sum(isinstance(chunk, StreamActivity) for chunk in chunks), 1)
         self.assertEqual(chunks[-1], "你好")
@@ -599,16 +600,17 @@ class StreamAiVisibleEquivalenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(SECRET, json.dumps(meta, ensure_ascii=False))
 
     async def test_stream_ai_vertex_auth_failure_keeps_legacy_visible_text(self):
-        import ai_providers
+        import chat_runtime
+        from chat_runtime import entrypoints, registry as runtime_registry
 
         from providers.chat.vertex import VertexChatProvider
 
         route = {"provider": "vertex", "model": VERTEX_MODEL}
         with (
-            patch.object(ai_providers, "model_config", side_effect=lambda key: route if key == "unit-vertex" else None),
-            patch.object(ai_providers, "model_catalog_entries", return_value={"unit-vertex": route}),
-            patch.object(ai_providers, "resolve_model_key", side_effect=lambda key: key),
-            patch.object(ai_providers, "is_model_deprecated", return_value=False),
+            patch.object(entrypoints, "model_config", side_effect=lambda key: route if key == "unit-vertex" else None),
+            patch.object(runtime_registry, "model_catalog_entries", return_value={"unit-vertex": route}),
+            patch.object(entrypoints, "resolve_model_key", side_effect=lambda key: key),
+            patch.object(entrypoints, "is_model_deprecated", return_value=False),
             patch.object(
                 VertexChatProvider, "_token_endpoint",
                 side_effect=FileNotFoundError("missing credentials"),
@@ -616,7 +618,7 @@ class StreamAiVisibleEquivalenceTests(unittest.IsolatedAsyncioTestCase):
         ):
             chunks = [
                 chunk
-                async for chunk in ai_providers.stream_ai(
+                async for chunk in chat_runtime.stream_ai(
                     [{"role": "user", "content": "你好"}],
                     "unit-vertex",
                     include_device_context=False,

@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-from ai_providers import (
+from chat_runtime import (
     MODEL_RAW_RESPONSE_RETENTION_SECONDS,
     _cleanup_model_raw_responses,
     _save_model_raw_response,
@@ -80,7 +80,7 @@ class DigestDiaryCircuitBreakerTests(unittest.IsolatedAsyncioTestCase):
             "givegift": True, "gift": {"image_prompt": "a bookmark", "message": "送给你"},
         }
         model = AsyncMock(return_value=json.dumps(decision))
-        with patch("ai_providers.simple_ai_call", model):
+        with patch("chat_runtime.simple_ai_call", model):
             payload, status = await _generate_digest_diary([], "primary-model")
 
         self.assertTrue(status["ok"])
@@ -94,7 +94,7 @@ class DigestDiaryCircuitBreakerTests(unittest.IsolatedAsyncioTestCase):
             calls.append((model_key, trace_label))
             return "not-json"
 
-        with patch("ai_providers.simple_ai_call", new=fake_call):
+        with patch("chat_runtime.simple_ai_call", new=fake_call):
             payload, status = await _generate_digest_diary(
                 [{"role": "user", "content": "write diary"}],
                 "primary-model",

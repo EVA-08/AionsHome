@@ -13,8 +13,10 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import ai_providers
+import chat_runtime
 import ai_runtime
+from chat_runtime import codex as chat_codex
+from chat_runtime import registry as chat_codex_registry
 from codex_app_server import CodexAppServerEvent
 from stream_safety import StreamActivity
 
@@ -35,15 +37,15 @@ class CodexCliMinimalModeTests(unittest.TestCase):
         )
         with (
             tempfile.TemporaryDirectory() as tmpdir,
-            patch.object(ai_providers, "_CODEX_HOME", str(Path(tmpdir) / "desktop")),
-            patch.object(ai_providers, "_CODEX_CHAT_HOME", tmpdir),
+            patch.object(chat_codex, "_CODEX_HOME", str(Path(tmpdir) / "desktop")),
+            patch.object(chat_codex, "_CODEX_CHAT_HOME", tmpdir),
             patch.object(ai_runtime, "_discover_codex_skill_files", return_value=skill_files),
             patch.object(ai_runtime, "prepare_chat_model_catalog"),
         ):
-            env = ai_providers._build_codex_chat_environment()
+            env = chat_runtime._build_codex_chat_environment()
             commands = [
-                ai_providers._build_codex_chat_command("node", "codex.js", "workspace", "gpt-6.1-sol"),
-                ai_providers._build_codex_sentinel_command("node", "codex.js"),
+                chat_runtime._build_codex_chat_command("node", "codex.js", "workspace", "gpt-6.1-sol"),
+                chat_runtime._build_codex_sentinel_command("node", "codex.js"),
             ]
             for command in commands:
                 self.assertLess(len(subprocess.list2cmdline(command)), 32767)
@@ -52,7 +54,7 @@ class CodexCliMinimalModeTests(unittest.TestCase):
             self.assertTrue(all(not item["enabled"] for item in config["skills"]["config"]))
 
     def test_chat_command_uses_a_minimal_read_only_profile(self):
-        command = ai_providers._build_codex_chat_command(
+        command = chat_runtime._build_codex_chat_command(
             "node",
             "codex.js",
             "workspace",
@@ -73,7 +75,7 @@ class CodexCliMinimalModeTests(unittest.TestCase):
         self.assertNotIn("--dangerously-bypass-approvals-and-sandbox", command)
 
     def test_chat_command_grants_companion_capabilities_at_developer_priority(self):
-        command = ai_providers._build_codex_chat_command(
+        command = chat_runtime._build_codex_chat_command(
             "node",
             "codex.js",
             "workspace",
@@ -86,7 +88,7 @@ class CodexCliMinimalModeTests(unittest.TestCase):
         ]
         self.assertEqual(developer_overrides, [])
 
-        instructions = ai_providers._CODEX_CHAT_DEVELOPER_INSTRUCTIONS
+        instructions = chat_runtime._CODEX_CHAT_DEVELOPER_INSTRUCTIONS
         self.assertIn("持续授权", instructions)
         self.assertIn("主动调用", instructions)
         self.assertIn("原样输出", instructions)
@@ -94,7 +96,7 @@ class CodexCliMinimalModeTests(unittest.TestCase):
         self.assertNotIn("常规代码任务", instructions)
 
     def test_chat_command_replaces_development_context_and_disables_dev_features(self):
-        command = ai_providers._build_codex_chat_command(
+        command = chat_runtime._build_codex_chat_command(
             "node",
             "codex.js",
             "workspace",
@@ -107,7 +109,7 @@ class CodexCliMinimalModeTests(unittest.TestCase):
 
         self.assertEqual(
             Path(parsed["model_instructions_file"]),
-            ai_providers._CODEX_COMPANION_INSTRUCTIONS_FILE.resolve(),
+            chat_runtime._CODEX_COMPANION_INSTRUCTIONS_FILE.resolve(),
         )
         self.assertFalse(parsed["features"]["shell_tool"])
         self.assertFalse(parsed["features"]["multi_agent"])
@@ -128,7 +130,7 @@ class CodexCliMinimalModeTests(unittest.TestCase):
         self.assertFalse(parsed["tools"]["update_plan"]["enabled"])
         self.assertEqual(
             Path(parsed["model_catalog_json"]),
-            Path(ai_providers._CODEX_CHAT_HOME) / "companion-models.json",
+            Path(chat_runtime._CODEX_CHAT_HOME) / "companion-models.json",
         )
 
     def test_chat_catalog_removes_model_forced_tools_without_changing_model_parameters(self):
@@ -154,18 +156,18 @@ class CodexCliMinimalModeTests(unittest.TestCase):
         self.assertEqual(json.dumps(source), original)
 
     def test_real_cli_prompt_omits_multi_agent_guidance(self):
-        script = ai_providers._CODEX_SCRIPT
+        script = chat_runtime._CODEX_SCRIPT
         if not script or not Path(script).is_file():
             self.skipTest("bundled Codex CLI is unavailable")
 
         with tempfile.TemporaryDirectory() as tmpdir:
             from codex_chat_profile import prepare_chat_model_catalog
             prepare_chat_model_catalog(Path(tmpdir), "node", script)
-            with patch.object(ai_providers, "_CODEX_CHAT_HOME", tmpdir):
-                command = ai_providers._build_codex_chat_command(
-                    "node", script, ai_providers._CODEX_WORKSPACE, "",
+            with patch.object(chat_codex, "_CODEX_CHAT_HOME", tmpdir):
+                command = chat_runtime._build_codex_chat_command(
+                    "node", script, chat_runtime._CODEX_WORKSPACE, "",
                 )
-                ai_providers._build_codex_chat_environment()
+                chat_runtime._build_codex_chat_environment()
             command = command[:-2] + ["debug", "prompt-input", "hello"]
             env = {
                 **os.environ,
@@ -176,7 +178,7 @@ class CodexCliMinimalModeTests(unittest.TestCase):
             }
             completed = subprocess.run(
                 command,
-                cwd=ai_providers._CODEX_WORKSPACE,
+                cwd=chat_runtime._CODEX_WORKSPACE,
                 env=env,
                 capture_output=True,
                 check=True,
@@ -193,7 +195,7 @@ class CodexCliMinimalModeTests(unittest.TestCase):
         self.assertNotIn("Do not spawn sub-agents unless", prompt_text)
 
     def test_companion_base_prompt_is_short_generic_and_non_coding(self):
-        text = ai_providers._CODEX_COMPANION_INSTRUCTIONS_FILE.read_text(
+        text = chat_runtime._CODEX_COMPANION_INSTRUCTIONS_FILE.read_text(
             encoding="utf-8"
         )
 
@@ -233,12 +235,12 @@ class CodexCliMinimalModeTests(unittest.TestCase):
             desktop_config.write_text('model = "desktop-model"', encoding="utf-8")
 
             with (
-                patch.object(ai_providers, "_CODEX_HOME", str(desktop_home)),
-                patch.object(ai_providers, "_CODEX_CHAT_HOME", str(chat_home)),
+                patch.object(chat_codex, "_CODEX_HOME", str(desktop_home)),
+                patch.object(chat_codex, "_CODEX_CHAT_HOME", str(chat_home)),
                 patch.object(ai_runtime, "prepare_chat_model_catalog", create=True),
                 patch.object(ai_runtime, "_discover_codex_skill_files", return_value=()),
             ):
-                env = ai_providers._build_codex_chat_environment({
+                env = chat_runtime._build_codex_chat_environment({
                     "PATH": "test", "CODEX_APP_TOOLS_PIPE_PATH": "desktop-pipe",
                     "CODEX_PERMISSION_PROFILE": "desktop-profile",
                     "CODEX_THREAD_ID": "desktop-thread",
@@ -265,20 +267,38 @@ class CodexCliMinimalModeTests(unittest.TestCase):
 
 
 class CodexCliMinimalModeAsyncTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        # The runtime registry is a generation-keyed cache; a registry built by
+        # an earlier test under patched transports must not leak into this one.
+        self._registry = chat_codex_registry
+        self._registry_original = (
+            self._registry._RUNTIME_REGISTRY,
+            self._registry._RUNTIME_REGISTRY_GENERATION,
+        )
+        self._registry._RUNTIME_REGISTRY = None
+        self._registry._RUNTIME_REGISTRY_GENERATION = None
+        self.addCleanup(self._restore_registry)
+
+    def _restore_registry(self):
+        (
+            self._registry._RUNTIME_REGISTRY,
+            self._registry._RUNTIME_REGISTRY_GENERATION,
+        ) = self._registry_original
+
     async def test_missing_companion_prompt_does_not_spawn_codex(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             missing_prompt = Path(tmpdir) / "missing.md"
             with (
-                patch.object(ai_providers, "_CODEX_SCRIPT", "codex.js"),
+                patch.object(chat_codex, "_CODEX_SCRIPT", "codex.js"),
                 patch.object(
-                    ai_providers,
+                    chat_codex,
                     "_CODEX_COMPANION_INSTRUCTIONS_FILE",
                     missing_prompt,
                 ),
             ):
                 chunks = [
                     chunk
-                    async for chunk in ai_providers.call_codex_cli(
+                    async for chunk in chat_runtime.call_codex_cli(
                         [{"role": "user", "content": "hello"}],
                         "gpt-5.6-terra",
                     )
@@ -307,18 +327,18 @@ class CodexCliMinimalModeAsyncTests(unittest.IsolatedAsyncioTestCase):
 
         meta = {}
         with (
-            patch.object(ai_providers, "_CODEX_SCRIPT", "codex.js"),
+            patch.object(chat_codex, "_CODEX_SCRIPT", "codex.js"),
             patch.object(
-                ai_providers,
+                chat_codex,
                 "_CODEX_COMPANION_INSTRUCTIONS_FILE",
                 Path(__file__),
             ),
-            patch.object(ai_providers, "stream_codex_app_server", fake_stream),
-            patch.object(ai_providers, "_build_codex_chat_environment", return_value={}),
+            patch.object(chat_codex, "stream_codex_app_server", fake_stream),
+            patch.object(chat_codex, "_build_codex_chat_environment", return_value={}),
         ):
             chunks = [
                 chunk
-                async for chunk in ai_providers.call_codex_cli(
+                async for chunk in chat_runtime.call_codex_cli(
                     [{"role": "user", "content": "hello"}],
                     "gpt-5.6-sol",
                     meta,
@@ -355,22 +375,22 @@ class CodexCliMinimalModeAsyncTests(unittest.IsolatedAsyncioTestCase):
         ]
 
         with (
-            patch.object(ai_providers, "_CODEX_SCRIPT", "codex.js"),
-            patch.object(ai_providers, "_CODEX_COMPANION_INSTRUCTIONS_FILE", Path(__file__)),
-            patch.object(ai_providers, "stream_codex_app_server", fake_stream),
-            patch.object(ai_providers, "_build_codex_chat_environment", return_value={}),
-            patch.object(ai_providers, "record_cli_prompt", fake_record_cli_prompt),
+            patch.object(chat_codex, "_CODEX_SCRIPT", "codex.js"),
+            patch.object(chat_codex, "_CODEX_COMPANION_INSTRUCTIONS_FILE", Path(__file__)),
+            patch.object(chat_codex, "stream_codex_app_server", fake_stream),
+            patch.object(chat_codex, "_build_codex_chat_environment", return_value={}),
+            patch.object(chat_codex, "record_cli_prompt", fake_record_cli_prompt),
         ):
             chunks = [
                 chunk
-                async for chunk in ai_providers.call_codex_cli(messages, "gpt-5.6-sol")
+                async for chunk in chat_runtime.call_codex_cli(messages, "gpt-5.6-sol")
             ]
 
         self.assertEqual(chunks, ["收到"])
         expected_dev = (
             "[你的角色设定]\nConnor 设定\n\n"
             "[用户信息]\n用户资料\n\n"
-            f"{ai_providers._CODEX_CHAT_DEVELOPER_INSTRUCTIONS}"
+            f"{chat_runtime._CODEX_CHAT_DEVELOPER_INSTRUCTIONS}"
         )
         self.assertEqual(captured["developer_instructions"], expected_dev)
         self.assertNotIn("Connor 设定", captured["prompt"])
@@ -390,15 +410,15 @@ class CodexCliMinimalModeAsyncTests(unittest.IsolatedAsyncioTestCase):
             yield CodexAppServerEvent("completed")
 
         with (
-            patch.object(ai_providers, "_CODEX_SCRIPT", "codex.js"),
-            patch.object(ai_providers, "_CODEX_COMPANION_INSTRUCTIONS_FILE", Path(__file__)),
-            patch.object(ai_providers, "stream_codex_app_server", fake_stream),
-            patch.object(ai_providers, "_build_codex_chat_environment", return_value={}),
-            patch.object(ai_providers, "record_cli_prompt", AsyncMock()),
+            patch.object(chat_codex, "_CODEX_SCRIPT", "codex.js"),
+            patch.object(chat_codex, "_CODEX_COMPANION_INSTRUCTIONS_FILE", Path(__file__)),
+            patch.object(chat_codex, "stream_codex_app_server", fake_stream),
+            patch.object(chat_codex, "_build_codex_chat_environment", return_value={}),
+            patch.object(chat_codex, "record_cli_prompt", AsyncMock()),
         ):
             chunks = [
                 chunk
-                async for chunk in ai_providers.call_codex_cli(
+                async for chunk in chat_runtime.call_codex_cli(
                     [{"role": "user", "content": "你好"}],
                     "gpt-5.6-sol",
                 )
@@ -407,39 +427,39 @@ class CodexCliMinimalModeAsyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(chunks, ["好"])
         self.assertEqual(
             captured["developer_instructions"],
-            ai_providers._CODEX_CHAT_DEVELOPER_INSTRUCTIONS,
+            chat_runtime._CODEX_CHAT_DEVELOPER_INSTRUCTIONS,
         )
         self.assertIn("[User]\n你好", captured["prompt"])
 
 
 class CodexRuntimeConfigTests(unittest.TestCase):
     def test_reasoning_summary_is_configurable_with_safe_auto_fallback(self):
-        self.assertEqual(ai_providers._codex_reasoning_summary({}), "auto")
+        self.assertEqual(chat_runtime._codex_reasoning_summary({}), "auto")
         for value in ("auto", "concise", "detailed", "none"):
             with self.subTest(value=value):
                 self.assertEqual(
-                    ai_providers._codex_reasoning_summary(
+                    chat_runtime._codex_reasoning_summary(
                         {"codex_reasoning_summary": value}
                     ),
                     value,
                 )
         self.assertEqual(
-            ai_providers._codex_reasoning_summary(
+            chat_runtime._codex_reasoning_summary(
                 {"codex_reasoning_summary": "unexpected"}
             ),
             "auto",
         )
 
     def test_concurrency_is_configurable_and_bounded(self):
-        self.assertEqual(ai_providers._codex_max_concurrency({}), 2)
+        self.assertEqual(chat_runtime._codex_max_concurrency({}), 2)
         self.assertEqual(
-            ai_providers._codex_max_concurrency(
+            chat_runtime._codex_max_concurrency(
                 {"codex_max_concurrent_requests": 1}
             ),
             1,
         )
         self.assertEqual(
-            ai_providers._codex_max_concurrency(
+            chat_runtime._codex_max_concurrency(
                 {"codex_max_concurrent_requests": 99}
             ),
             8,

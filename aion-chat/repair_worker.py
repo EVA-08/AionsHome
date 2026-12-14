@@ -76,7 +76,7 @@ AION_DISCUSSION_TIMEOUT = 45
 async def reply_aion(store, job):
     from config import default_model_key
     from chatroom import load_chatroom_config
-    from ai_providers import stream_ai, CLI_STATUS_PREFIX
+    from chat_runtime import stream_ai, CLI_STATUS_PREFIX
     from repair_context import build_context
 
     task_id, actor = job['task_id'], 'aion'

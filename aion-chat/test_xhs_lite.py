@@ -12,8 +12,9 @@ from unittest.mock import AsyncMock, patch
 
 from PIL import Image
 
-import ai_providers
+import chat_runtime
 import autonomy
+from chat_runtime import attachments as chat_attachments
 from autonomy import niches as autonomy_niches
 import context_builder
 import link_preview
@@ -765,7 +766,7 @@ class XhsImageAttachmentTests(unittest.IsolatedAsyncioTestCase):
             patch.object(xhs_cache, "NOTE_CACHE_PATH", self._root / "xhs_lite_note_cache.json"),
             patch.object(xhs_media, "XHS_IMAGES_DIR", self._uploads / "xhs-images"),
             patch.object(xhs_media, "XHS_CARD_IMAGES_DIR", self._uploads / "xhs-cards"),
-            patch.object(ai_providers, "UPLOADS_DIR", self._uploads),
+            patch.object(chat_attachments, "UPLOADS_DIR", self._uploads),
             patch.object(xhs_mentions, "actor_label", side_effect=lambda a: "Aion" if a == "aion" else "Connor"),
             patch.object(xhs_roam, "actor_label", side_effect=lambda a: "Aion" if a == "aion" else "Connor"),
         ]
@@ -785,7 +786,7 @@ class XhsImageAttachmentTests(unittest.IsolatedAsyncioTestCase):
         Image.new("RGBA", (120, 80), color).save(buf, format=fmt)
         return buf.getvalue()
 
-    async def test_download_limits_to_max_3_and_resolves_via_ai_providers(self):
+    async def test_download_limits_to_max_3_and_resolves_via_chat_runtime(self):
         png_bytes = self._make_image_bytes("PNG", "navy")
         webp_bytes = self._make_image_bytes("WEBP", "green")
         requested_urls: list[str] = []
@@ -826,7 +827,7 @@ class XhsImageAttachmentTests(unittest.IsolatedAsyncioTestCase):
         for att in atts:
             self.assertEqual(att["type"], "image")
             self.assertTrue(att["url"].startswith("/uploads/xhs-images/"))
-            resolved = ai_providers._resolve_attachment_path(att)
+            resolved = chat_runtime._resolve_attachment_path(att)
             self.assertIsNotNone(resolved)
             self.assertTrue(resolved.is_file())
             with Image.open(resolved) as loaded:
@@ -962,7 +963,7 @@ class XhsUpgradedFlowTests(unittest.IsolatedAsyncioTestCase):
             patch.object(xhs_cache, "NOTE_CACHE_PATH", self._root / "xhs_lite_note_cache.json"),
             patch.object(xhs_media, "XHS_IMAGES_DIR", self._uploads / "xhs-images"),
             patch.object(xhs_media, "XHS_CARD_IMAGES_DIR", self._uploads / "xhs-cards"),
-            patch.object(ai_providers, "UPLOADS_DIR", self._uploads),
+            patch.object(chat_attachments, "UPLOADS_DIR", self._uploads),
             patch.object(xhs_mentions, "actor_label", side_effect=lambda a: "Aion" if a == "aion" else "Connor"),
             patch.object(xhs_roam, "actor_label", side_effect=lambda a: "Aion" if a == "aion" else "Connor"),
         ]
@@ -1209,7 +1210,7 @@ class XhsUpgradedFlowTests(unittest.IsolatedAsyncioTestCase):
             "怎么打消想谈恋爱的想法???",
         )
 
-    def test_context_builder_and_ai_providers_inject_xhs_card_text_and_images(self):
+    def test_context_builder_and_chat_runtime_inject_xhs_card_text_and_images(self):
         card_img = self._uploads / "xhs-cards" / "card_pic.jpg"
         card_img.parent.mkdir(parents=True, exist_ok=True)
         buf = io.BytesIO()
@@ -1227,7 +1228,7 @@ class XhsUpgradedFlowTests(unittest.IsolatedAsyncioTestCase):
             shared_by="user",
             fetched=True,
         )
-        self.assertEqual(ai_providers._attachment_file_ref(card), "")
+        self.assertEqual(chat_runtime._attachment_file_ref(card), "")
 
         merged = [{
             "id": "m_1",
@@ -1247,7 +1248,7 @@ class XhsUpgradedFlowTests(unittest.IsolatedAsyncioTestCase):
         img_urls = [a.get("url") for a in user_msg.get("attachments", []) if isinstance(a, dict)]
         self.assertIn("/uploads/xhs-cards/card_pic.jpg", img_urls)
 
-        mm = ai_providers.build_multimodal_messages([user_msg])
+        mm = chat_runtime.build_multimodal_messages([user_msg])
         self.assertTrue(isinstance(mm[-1]["content"], list))
         image_parts = [p for p in mm[-1]["content"] if p.get("type") == "image_url"]
         self.assertEqual(len(image_parts), 1)

@@ -22,7 +22,7 @@ from game_invites import process_game_invites
 from chat_ambience import process_ambience_commands
 from compositions import process_compositions
 from rps import process_rps_commands
-from ai_providers import stream_ai, CLI_STATUS_PREFIX
+from chat_runtime import stream_ai, CLI_STATUS_PREFIX
 from memory import recall_memories, format_recalled_memories_for_prompt
 from schedule_history import finish_schedule
 from stream_safety import (

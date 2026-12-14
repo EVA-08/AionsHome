@@ -170,7 +170,7 @@ class GenerationControlTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(generation_status('chatroom', 'test-room', 'http-stop')['active'])
 
     async def test_custom_relay_connection_closes_even_between_chunks(self):
-        from ai_providers import call_custom_openai
+        from chat_runtime import call_custom_openai
         closed, ready = asyncio.Event(), asyncio.Event()
 
         class Body(httpx.AsyncByteStream):

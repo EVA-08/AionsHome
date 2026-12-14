@@ -13,7 +13,10 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import ai_providers
+import chat_runtime
+from chat_runtime import entrypoints as chat_entrypoints
+from chat_runtime import registry as runtime_registry
+from chat_runtime import sentinel as chat_sentinel
 import config
 import memory
 from routes import settings as settings_routes
@@ -155,24 +158,24 @@ class SentinelLunaDispatchTests(unittest.TestCase):
         route = {"provider": "custom_openai", "model": "unit-model", "vision": False}
 
         async def collect():
-            return [chunk async for chunk in ai_providers.stream_ai(
+            return [chunk async for chunk in chat_runtime.stream_ai(
                 [{"role": "user", "content": "吃完了"}],
                 "unit-non-vision", include_device_context=False,
             )]
 
         with (
-            patch.object(ai_providers, "model_config", side_effect=lambda key: route if key == "unit-non-vision" else None),
-            patch.object(ai_providers, "model_catalog_entries", return_value={"unit-non-vision": route}),
-            patch.object(ai_providers, "resolve_model_key", side_effect=lambda key: key),
-            patch.object(ai_providers, "is_model_deprecated", return_value=False),
-            patch.object(ai_providers, "_messages_have_images", return_value=True),
-            patch.object(ai_providers, "_sentinel_describe_images", AsyncMock(return_value=prepared)),
+            patch.object(chat_entrypoints, "model_config", side_effect=lambda key: route if key == "unit-non-vision" else None),
+            patch.object(runtime_registry, "model_catalog_entries", return_value={"unit-non-vision": route}),
+            patch.object(chat_entrypoints, "resolve_model_key", side_effect=lambda key: key),
+            patch.object(chat_entrypoints, "is_model_deprecated", return_value=False),
+            patch.object(chat_entrypoints, "_messages_have_images", return_value=True),
+            patch.object(chat_entrypoints, "_sentinel_describe_images", AsyncMock(return_value=prepared)),
             patch.object(OpenAICompatibleChatProvider, "stream", new=provider),
         ):
             chunks = asyncio.run(collect())
 
         self.assertIn("识别图片", chunks[0])
-        self.assertTrue(chunks[1].startswith(ai_providers.CLI_STATUS_PREFIX))
+        self.assertTrue(chunks[1].startswith(chat_runtime.CLI_STATUS_PREFIX))
         self.assertIn("等待模型回复", chunks[1])
         self.assertEqual(chunks[-1], "回复正文")
 
@@ -233,13 +236,13 @@ class SentinelLunaDispatchTests(unittest.TestCase):
             image = Path(td) / "input.jpg"
             image.write_bytes(b"fake-image")
             call = AsyncMock(side_effect=[RuntimeError("sentinel down"), "一只猫"])
-            with patch.object(ai_providers, "_resolve_attachment_path", return_value=image), \
+            with patch.object(chat_sentinel, "_resolve_attachment_path", return_value=image), \
                     patch.object(memory, "_call_sentinel_vision", call), \
-                    patch.object(ai_providers, "get_key", return_value="free-key"), \
-                    patch.object(ai_providers, "get_sentinel_config", return_value={
+                    patch.object(chat_sentinel, "get_key", return_value="free-key"), \
+                    patch.object(chat_sentinel, "get_sentinel_config", return_value={
                         "provider": "codex", "model": "gpt-6-luna",
                     }):
-                result = asyncio.run(ai_providers._sentinel_describe_images([
+                result = asyncio.run(chat_runtime._sentinel_describe_images([
                     {"role": "user", "content": "这是什么", "attachments": ["input.jpg"]},
                 ]))
 
@@ -251,7 +254,7 @@ class SentinelLunaDispatchTests(unittest.TestCase):
         self.assertEqual(fallback_cfg["model"], "gemini-3.1-flash-lite")
 
     def test_codex_sentinel_command_disables_reasoning_and_extra_context(self):
-        command = ai_providers._build_codex_sentinel_command(
+        command = chat_runtime._build_codex_sentinel_command(
             "node",
             "codex.js",
         )

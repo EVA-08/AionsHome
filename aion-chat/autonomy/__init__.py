@@ -9,7 +9,7 @@ from typing import Any
 
 import aiosqlite
 
-from ai_providers import CLI_STATUS_PREFIX, stream_ai
+from chat_runtime import CLI_STATUS_PREFIX, stream_ai
 from album import get_album_store
 import config
 from config import default_model_key, SETTINGS, load_worldbook

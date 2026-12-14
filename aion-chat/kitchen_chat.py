@@ -187,7 +187,7 @@ def _without_kitchen_ability(messages):
 
 
 async def stream_with_kitchen(messages, generate, *, actor, scope, parent_id, query, status, state, target_meal='', proposal_id=''):
-    from ai_providers import CLI_STATUS_PREFIX
+    from chat_runtime import CLI_STATUS_PREFIX
     state.clear()
     state.update(epoch=None, payloads=[], cards=[], requested=False, queried=False, protocol_error=False,
                  target_meal=target_meal, proposal_id=proposal_id, scope=scope, parent_id=parent_id)
@@ -358,7 +358,7 @@ async def chat_stream(messages, generate, *, actor, scope, parent_id, query, que
 
 
 async def generate_plan(*, actor='aion', meal='', proposal_id=''):
-    from ai_providers import stream_ai, CLI_STATUS_PREFIX
+    from chat_runtime import stream_ai, CLI_STATUS_PREFIX
     from config import default_model_key
     from chatroom import load_chatroom_config, resolve_aion_model_with_pool, _read_connor_persona
     if not kitchen.enabled():

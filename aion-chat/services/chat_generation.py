@@ -13,7 +13,7 @@ import json
 import time
 from datetime import datetime
 
-from ai_providers import CLI_STATUS_PREFIX, stream_ai
+from chat_runtime import CLI_STATUS_PREFIX, stream_ai
 from band_commands import process_band_vibration, with_band_vibration_attachment
 from capabilities import is_capability_enabled, process_pat_commands
 from chat_ambience import process_ambience_commands

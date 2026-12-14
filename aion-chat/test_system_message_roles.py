@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-import ai_providers
+import chat_runtime
 import chatroom
 from test_relay_provider_errors import FakeStreamResponse, fake_client_factory
 
@@ -75,15 +75,15 @@ class SystemMessageRolesTest(unittest.IsolatedAsyncioTestCase):
                     {'role': 'user', 'content': 'hello'}, {'role': 'assistant', 'content': 'hi'},
                     {'role': 'user', 'content': 'continue'}]
         factory = fake_client_factory(FakeStreamResponse())
-        with patch('providers.http.httpx.AsyncClient', new=factory), patch('ai_providers.get_key', return_value='test'):
-            _ = [chunk async for chunk in ai_providers.call_gemini(messages, 'test')]
+        with patch('providers.http.httpx.AsyncClient', new=factory), patch('chat_runtime.get_key', return_value='test'):
+            _ = [chunk async for chunk in chat_runtime.call_gemini(messages, 'test')]
         payload = factory.clients[0].calls[0][1]['json']
         self.assertEqual(payload.get('systemInstruction'), {'parts': [{'text': 'persona'}, {'text': 'rules'}]})
         self.assertEqual([m['role'] for m in payload['contents']], ['user', 'model', 'user'])
-        self.assertEqual(ai_providers.build_multimodal_messages(messages), messages)
+        self.assertEqual(chat_runtime.build_multimodal_messages(messages), messages)
 
     def test_cli_keeps_system_prefix_and_legacy_ability_pairs_together(self):
-        prompt = ai_providers._build_cli_prompt([
+        prompt = chat_runtime._build_cli_prompt([
             {'role': 'system', 'content': 'persona'},
             {'role': 'system', 'content': 'rules'},
             {'role': 'user', 'content': 'abilities'},

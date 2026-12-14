@@ -15,7 +15,7 @@ from active_memory_search import (
     format_memory_search_context,
     search_actor_memories,
 )
-from ai_providers import CLI_STATUS_PREFIX, stream_ai
+from chat_runtime import CLI_STATUS_PREFIX, stream_ai
 from chat_image_delivery import deliver_chat_image
 from chatroom import connor_1v1_on_message
 from config import SETTINGS, load_worldbook

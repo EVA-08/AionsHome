@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 import aiosqlite
 
-from ai_providers import simple_ai_call
+from chat_runtime import simple_ai_call
 from config import default_model_key, load_worldbook, save_worldbook
 from database import get_db
 

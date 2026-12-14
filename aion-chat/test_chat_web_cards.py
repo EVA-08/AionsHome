@@ -130,7 +130,7 @@ class WebCardStreamTests(unittest.IsolatedAsyncioTestCase):
                 await db.commit()
             fixed = AsyncMock(return_value='好的：\n```svg\n<svg viewBox="0 0 9 9"><title>亮星</title><circle r="4"/></svg>\n```')
             with (patch.object(web_cards, 'get_db', lambda: aiosqlite.connect(path)),
-                  patch('ai_providers.simple_ai_call', fixed),
+                  patch('chat_runtime.simple_ai_call', fixed),
                   patch('sync_events.append_sync_event', AsyncMock()),
                   patch('sync_events.broadcast_synced', AsyncMock())):
                 self.assertEqual(await web_cards.revision_context('private','conv','今晚好吗','aion'), '')

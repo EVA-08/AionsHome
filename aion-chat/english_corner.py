@@ -311,7 +311,7 @@ async def _call_generation_actor(actor, messages, model_key) -> str:
             model_key=model_key,
             trace_label="english_corner_generation",
         )
-    from ai_providers import simple_ai_call
+    from chat_runtime import simple_ai_call
 
     return await simple_ai_call(
         messages,

@@ -10,7 +10,7 @@ from __future__ import annotations
 import random
 import time
 
-from ai_providers import CLI_STATUS_PREFIX, stream_ai
+from chat_runtime import CLI_STATUS_PREFIX, stream_ai
 from capabilities import is_capability_enabled
 from chat_web_cards import chat_stream as kitchen_stream, finish_reply as finish_kitchen_reply
 from chatroom import (

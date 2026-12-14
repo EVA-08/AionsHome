@@ -15,7 +15,7 @@ from config import default_model_key, DATA_DIR, SETTINGS, THEATER_TTS_CACHE_DIR,
 from database import get_db
 from ws import manager
 import theater_studio
-from ai_providers import stream_ai, CLI_STATUS_PREFIX
+from chat_runtime import stream_ai, CLI_STATUS_PREFIX
 from stream_safety import (
     THEATER_STREAM_POLICY,
     StreamSafetyResult,

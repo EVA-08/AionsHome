@@ -123,7 +123,7 @@ python scripts/import_legacy_settings.py --data-dir aion-chat/data --apply --for
     ├── config.py                 # 全局路径、常量、配置入口（config.json/secrets.json）与 worldbook/chat_status/cam_config 读写
     ├── database.py               # SQLite 初始化（conversations/messages/memories/schedules/theater 等表 + 性能索引）
     ├── ws.py                     # WebSocket ConnectionManager 单例，含 tts_clients 状态追踪 + _tts_fallback HTTP 回落机制 + client_id 注册/定向推送
-    ├── ai_providers.py           # AI 调用：Gemini / Vertex / Codex CLI / Antigravity ACP / 自定义 OpenAI 兼容 流式 + 非流式 + 多模态消息构建
+    ├── chat_runtime/             # 聊天业务运行时：兼容入口（stream_ai/simple_ai_call 等）、附件/请求归一化、流过滤（think-tag/状态行/错误文案）、Codex 业务装配、设备上下文、哨兵、原始响应留存、Registry 工厂；外部调用经 providers/
     ├── memory.py                 # 向量记忆：embedding、综合评分召回、手动/自动总结（合并私聊+群聊消息）、即时哨兵(RAG路由)、原文追溯
     ├── camera.py                 # 摄像头：CameraMonitor 类、Sentinel 分析（注入设备活动摘要）、Core 唤醒、[CAM_CHECK]、ESP32-CAM 双摄切换+App桥接
     ├── location.py               # 高德地图定位：GPS心跳处理、三级研判、状态机(at_home/outside)、哨兵通知、POI搜索
@@ -1452,7 +1452,7 @@ python scripts/import_legacy_settings.py --data-dir aion-chat/data --apply --for
 ```
 
 ## 关键实现细节
-- **模块化架构**：main.py 仅约 70 行，业务逻辑拆分到 config/database/ws/ai_providers/memory/camera + routes/ 下 5 个路由模块
+- **模块化架构**：main.py 仅约 70 行，业务逻辑拆分到 config/database/ws/chat_runtime/memory/camera + routes/ 下 5 个路由模块
 - **多模态构建**：`build_multimodal_messages()`（OpenAI 兼容线路 base64 data URL）和 `build_gemini_contents()`（Gemini inline_data）
 - **Token 用量捕获**：stream_ai 通过 meta dict 在流式过程中捕获 Gemini usageMetadata / OpenAI 兼容线路 usage
 - **Gemini 轮次交替**：Gemini API 要求 user/model 严格交替，所有系统注入都以 user+assistant 对形式插入

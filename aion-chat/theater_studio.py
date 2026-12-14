@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from config import THEATER_TTS_CACHE_DIR, UPLOADS_DIR
 from database import get_db
-from ai_providers import stream_ai, CLI_STATUS_PREFIX
+from chat_runtime import stream_ai, CLI_STATUS_PREFIX
 from stream_safety import consume_safe_stream, StreamActivity, THEATER_STREAM_POLICY
 from tts import _request_tts_audio, _find_cut_position_for_text, _strip_tags
 

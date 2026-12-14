@@ -244,7 +244,7 @@ if persona and not has_persona:
 | `aion-chat/routes/chat.py` | 主角色私聊、编辑重发、主动发言和后续回复的设定前缀 |
 | `aion-chat/chatroom.py` | 主角色群聊、第二角色群聊及私聊；第二角色人设兜底检查 |
 | `aion-chat/routes/chatroom.py` | 聊天室相关操作完成后的后续回复前缀 |
-| `aion-chat/ai_providers.py` | Gemini 原生系统字段适配；CLI 前缀扫描兼容显式 system |
+| `aion-chat/chat_runtime/attachments.py`、`aion-chat/chat_runtime/codex.py` | Gemini 原生系统字段适配；CLI 前缀扫描兼容显式 system |
 | `aion-chat/test_system_message_roles.py` | 消息角色、内容保留、渠道转换及人设去重的回归测试 |
 | `aion-chat/antigravity_image_hook.py` | 后续读图修复：按 UTF-8 解析 AGY 权限钩子的标准输入 |
 | `aion-chat/test_antigravity_cli.py` | 后续读图修复：真实钩子子进程的编码及附件权限回归测试 |

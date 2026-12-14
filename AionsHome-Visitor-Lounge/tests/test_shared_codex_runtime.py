@@ -17,7 +17,7 @@ def _write_fake_aionshome(root: Path) -> Path:
     auth_home = root / "existing-chat-home"
     auth_home.mkdir()
     (auth_home / "auth.json").write_text("{}", "utf-8")
-    provider = root / "aion-chat/ai_providers.py"
+    provider = root / "aion-chat/chat_runtime/__init__.py"
     provider.parent.mkdir(parents=True)
     provider.write_text(
         "\n".join(
@@ -102,8 +102,8 @@ def test_shared_runtime_skips_dependencyless_worktree_and_uses_parent_checkout(
     aionshome = tmp_path / "AionsHome"
     local_script = _write_fake_aionshome(aionshome)
     worktree = aionshome / ".worktrees/visitor-lounge"
-    (worktree / "aion-chat").mkdir(parents=True)
-    (worktree / "aion-chat/ai_providers.py").write_text("", "utf-8")
+    (worktree / "aion-chat/chat_runtime").mkdir(parents=True)
+    (worktree / "aion-chat/chat_runtime/__init__.py").write_text("", "utf-8")
     (worktree / "Connor-Codex").mkdir()
     lounge = worktree / "AionsHome-Visitor-Lounge"
     instructions = lounge / "config/codex_base.md"

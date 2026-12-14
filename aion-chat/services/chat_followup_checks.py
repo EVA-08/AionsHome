@@ -12,7 +12,7 @@ import json
 import time
 
 from activity import get_activity_summary_for_prompt, get_user_dynamics_for_prompt
-from ai_providers import CLI_STATUS_PREFIX, stream_ai
+from chat_runtime import CLI_STATUS_PREFIX, stream_ai
 from band_commands import with_band_vibration_attachment
 from chatroom import insert_private_assistant_message
 from config import SETTINGS, load_worldbook

@@ -190,7 +190,7 @@ class TriggeredMessageReasoningTests(unittest.IsolatedAsyncioTestCase):
             stack.enter_context(patch("memory.recall_memories", new=AsyncMock(return_value=([], []))))
             stack.enter_context(patch("context_builder.fetch_merged_timeline", new=AsyncMock(return_value=[])))
             stack.enter_context(patch("context_builder.render_merged_timeline", return_value=[]))
-            stack.enter_context(patch("ai_providers.stream_ai", new=fake_stream_ai))
+            stack.enter_context(patch("chat_runtime.stream_ai", new=fake_stream_ai))
             stack.enter_context(patch("schedule.schedule_mgr", new=fake_schedule_mgr))
 
             await location_module._call_core_location(
@@ -242,7 +242,7 @@ class TriggeredMessageReasoningTests(unittest.IsolatedAsyncioTestCase):
             stack.enter_context(patch("memory.recall_memories", new=AsyncMock(return_value=([], []))))
             stack.enter_context(patch("context_builder.fetch_merged_timeline", new=AsyncMock(return_value=[])))
             stack.enter_context(patch("context_builder.render_merged_timeline", return_value=[]))
-            stack.enter_context(patch("ai_providers.stream_ai", new=interrupted_stream))
+            stack.enter_context(patch("chat_runtime.stream_ai", new=interrupted_stream))
             stack.enter_context(patch("schedule.schedule_mgr", new=fake_schedule_mgr))
 
             await location_module._call_core_location(

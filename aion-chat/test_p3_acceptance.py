@@ -7,6 +7,7 @@ AI provider module, and every old entry point is a Registry delegate.
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import inspect
 import re
@@ -18,6 +19,19 @@ import pytest
 
 
 ROOT = Path(__file__).resolve().parent
+
+#: The P6-T7 deleted business module.  Assembled from pieces so a grep for
+#: direct imports of the dead name stays clean.
+LEGACY_BUSINESS_MODULE = "ai_" + "providers"
+
+#: P6 provider boundary: provider code must not import the deleted legacy
+#: module, ``ai_runtime`` or ``chat_runtime`` (statically or lazily).  The
+#: pre-existing P3 lazy injection defaults (``codex_image_gen`` /
+#: ``codex_app_server`` in ``providers/cli.py``, ``providers/image/codex.py``
+#: and ``providers/image/flowai_session.py``) are documented exceptions outside
+#: P6's scope, so this guard deliberately names only the three P6 modules
+#: rather than "the business layer" as a whole.
+FORBIDDEN_PROVIDER_IMPORTS = (LEGACY_BUSINESS_MODULE, "ai_runtime", "chat_runtime")
 
 
 def _source(name: str) -> str:
@@ -79,9 +93,16 @@ def test_antigravity_replacement_only_updates_source_state():
         config.replace_antigravity_models(before)
 
 
-# ── ai_providers: no transport branches, HTTP, subprocess or log decorators ──
-def test_ai_providers_is_a_thin_compatibility_module():
-    source = _source("ai_providers.py")
+# ── chat_runtime: no transport branches, HTTP, subprocess or log decorators ──
+def _chat_runtime_source() -> str:
+    return "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in sorted((ROOT / "chat_runtime").glob("*.py"))
+    )
+
+
+def test_chat_runtime_is_the_business_implementation():
+    source = _chat_runtime_source()
 
     assert "import httpx" not in source
     assert "subprocess" not in source
@@ -93,9 +114,35 @@ def test_ai_providers_is_a_thin_compatibility_module():
     assert "_runtime_registry()" in source
     assert "provider_call(" in source
 
+    # The legacy module is deleted outright: no file, no renamed shim.
+    assert not (ROOT / f"{LEGACY_BUSINESS_MODULE}.py").exists()
 
-def test_process_and_environment_helpers_live_outside_ai_providers():
-    source = _source("ai_providers.py")
+
+def test_deleted_legacy_module_is_not_importable():
+    import subprocess
+    import sys
+
+    code = f"""
+import importlib.util, sys
+sys.path.insert(0, r'{ROOT}')
+assert importlib.util.find_spec({LEGACY_BUSINESS_MODULE!r}) is None, 'legacy module is discoverable'
+try:
+    __import__({LEGACY_BUSINESS_MODULE!r})
+except ModuleNotFoundError:
+    pass
+else:
+    raise AssertionError('legacy module imported')
+print('ok')
+"""
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ok"
+
+
+def test_process_and_environment_helpers_live_outside_chat_runtime():
+    source = _chat_runtime_source()
     runtime = _source("ai_runtime.py")
 
     assert "npm" not in source
@@ -138,15 +185,16 @@ class _Registry:
 
 
 def test_call_gemini_delegates_to_registry_and_maps_chunks():
-    import ai_providers
+    import chat_runtime
+    from chat_runtime import entrypoints
     from providers import TextChunk
 
     registry = _Registry("gemini", [TextChunk("hello")])
-    with patch.object(ai_providers, "model_config", return_value={"provider": "gemini"}), \
-            patch.object(ai_providers, "resolve_model_key", side_effect=lambda key: key), \
-            patch.object(ai_providers, "is_model_deprecated", return_value=False), \
-            patch.object(ai_providers, "_runtime_registry", return_value=registry):
-        chunks = asyncio.run(_collect(ai_providers.call_gemini(
+    with patch.object(entrypoints, "model_config", return_value={"provider": "gemini"}), \
+            patch.object(entrypoints, "resolve_model_key", side_effect=lambda key: key), \
+            patch.object(entrypoints, "is_model_deprecated", return_value=False), \
+            patch.object(entrypoints, "_runtime_registry", return_value=registry):
+        chunks = asyncio.run(_collect(chat_runtime.call_gemini(
             [{"role": "user", "content": "hi"}], "unit"
         )))
 
@@ -154,17 +202,18 @@ def test_call_gemini_delegates_to_registry_and_maps_chunks():
 
 
 def test_stream_ai_uses_the_registry_fallback_chain():
-    import ai_providers
+    import chat_runtime
+    from chat_runtime import entrypoints
     from providers import TextChunk
 
     registry = _Registry("custom_openai", [TextChunk("reply")])
     route = {"provider": "custom_openai", "model": "unit", "vision": True, "audio": False}
-    with patch.object(ai_providers, "model_config", side_effect=lambda key: route), \
-            patch.object(ai_providers, "model_catalog_entries", return_value={"unit": route}), \
-            patch.object(ai_providers, "resolve_model_key", side_effect=lambda key: key), \
-            patch.object(ai_providers, "is_model_deprecated", return_value=False), \
-            patch.object(ai_providers, "_runtime_registry", return_value=registry):
-        chunks = asyncio.run(_collect(ai_providers.stream_ai(
+    with patch.object(entrypoints, "model_config", side_effect=lambda key: route), \
+            patch.object(entrypoints, "model_catalog_entries", return_value={"unit": route}), \
+            patch.object(entrypoints, "resolve_model_key", side_effect=lambda key: key), \
+            patch.object(entrypoints, "is_model_deprecated", return_value=False), \
+            patch.object(entrypoints, "_runtime_registry", return_value=registry):
+        chunks = asyncio.run(_collect(chat_runtime.stream_ai(
             [{"role": "user", "content": "hi"}], "unit",
             include_device_context=False,
         )))
@@ -209,10 +258,10 @@ def test_system_log_usage_sink_attaches_one_record_to_the_active_attempt():
 
 
 def test_runtime_registry_injects_the_system_log_sink():
-    import ai_providers
+    import chat_runtime
     import system_logs
 
-    registry = ai_providers._runtime_registry()
+    registry = chat_runtime._runtime_registry()
     assert isinstance(registry._usage_sink, system_logs.SystemLogUsageSink)
 
 
@@ -226,7 +275,7 @@ def test_providers_import_is_side_effect_free():
         f"sys.path.insert(0, r'{ROOT}');"
         "import providers;"
         "assert 'config' not in sys.modules;"
-        "assert 'ai_providers' not in sys.modules;"
+        f"assert {LEGACY_BUSINESS_MODULE!r} not in sys.modules;"
         "print('ok')"
     )
     result = subprocess.run(
@@ -264,6 +313,134 @@ def test_image_adapters_do_not_import_config_at_import_time():
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "ok"
+
+
+def test_providers_never_import_business_modules_statically():
+    """Provider production code may not import the three P6 modules, even lazily.
+
+    This is the AST half of the P6-T2 guard: a call-time import inside a
+    function is still a reverse dependency and must fail here.  P3's lazy
+    ``codex_image_gen`` / ``codex_app_server`` defaults are documented
+    out-of-scope exceptions (see ``docs/providers.md``).
+    """
+    offenders = []
+    for path in sorted((ROOT / "providers").rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            names: list[str] = []
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                if node.level or not node.module:
+                    continue
+                names = [node.module]
+            for name in names:
+                if name.split(".")[0] in FORBIDDEN_PROVIDER_IMPORTS:
+                    offenders.append(f"{path.relative_to(ROOT).as_posix()} imports {name}")
+    assert not offenders, "\n".join(offenders)
+
+
+def test_importing_providers_leaves_business_modules_unloaded():
+    """The subprocess half of the guard: no provider import pulls in business."""
+    import subprocess
+    import sys
+
+    code = f"""
+import sys
+sys.path.insert(0, r'{ROOT}')
+import providers, providers.image.codex, providers.image.flowai
+for name in ('config', {LEGACY_BUSINESS_MODULE!r}, 'ai_runtime', 'chat_runtime'):
+    assert name not in sys.modules, name + ' was imported'
+print('ok')
+"""
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ok"
+
+
+def _codex_script_at(root: Path) -> Path:
+    script = root / "@openai" / "codex" / "bin" / "codex.js"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text("", encoding="utf-8")
+    return script
+
+
+def test_provider_codex_paths_prefer_the_project_local_install(tmp_path):
+    from providers import codex_paths
+
+    source = tmp_path / "aion-chat"
+    source.mkdir()
+    script = _codex_script_at(tmp_path / "Connor-Codex" / "node_modules")
+    assert codex_paths.find_codex_script(source) == str(script)
+
+
+def test_provider_codex_paths_fall_back_to_the_npm_global_install(tmp_path, monkeypatch):
+    from providers import codex_paths
+
+    source = tmp_path / "aion-chat"
+    source.mkdir()
+    npm_root = tmp_path / "npm-global"
+    script = _codex_script_at(npm_root)
+    calls = []
+
+    def fake_check_output(argv, **kwargs):
+        calls.append(argv)
+        return str(npm_root)
+
+    monkeypatch.setattr(codex_paths.subprocess, "check_output", fake_check_output)
+    assert codex_paths.find_codex_script(source) == str(script)
+    assert calls == [["npm", "root", "-g"]]
+
+
+def test_provider_codex_paths_return_none_when_no_install_exists(tmp_path, monkeypatch):
+    from providers import codex_paths
+
+    source = tmp_path / "aion-chat"
+    source.mkdir()
+
+    def missing_npm(*args, **kwargs):
+        raise OSError("npm not found")
+
+    monkeypatch.setattr(codex_paths.subprocess, "check_output", missing_npm)
+    assert codex_paths.find_codex_script(source) is None
+
+
+def test_provider_codex_home_reads_the_environment_at_call_time(tmp_path, monkeypatch):
+    from providers import codex_paths
+
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    assert codex_paths.codex_home() == str(tmp_path)
+    monkeypatch.delenv("CODEX_HOME")
+    assert codex_paths.codex_home() == str(Path.home() / ".codex")
+
+
+def test_provider_codex_paths_resolve_at_call_time(tmp_path, monkeypatch):
+    from providers import codex_paths
+
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(codex_paths, "find_codex_script", lambda: "codex.js")
+    assert codex_paths.codex_paths() == (str(tmp_path / "home"), "codex.js")
+
+
+def test_flow_session_requires_the_codex_cli_and_keeps_the_error_text(monkeypatch):
+    from providers.image import flowai_session
+
+    monkeypatch.setattr(flowai_session, "_codex_paths", lambda: ("/nonexistent", None))
+    monkeypatch.setattr(flowai_session, "_app_server_client", lambda: (None, None, None))
+    monkeypatch.setattr(flowai_session.shutil, "which", lambda _name: None)
+
+    with pytest.raises(
+        ValueError,
+        match=re.escape("Flow AI 需要本机已登录 flowwall MCP 的 Codex CLI"),
+    ):
+        asyncio.run(_enter_flow_session(flowai_session))
+
+
+async def _enter_flow_session(module):
+    async with module._flow_session():
+        pass
 
 
 def test_external_call_primitives_are_confined_to_providers():
@@ -304,10 +481,10 @@ def test_external_call_primitives_are_confined_to_providers():
     assert ".post(" not in memory_source
     assert ".stream(" not in memory_source
 
-    # ai_providers delegates every external call to providers.
-    ai_source = _source("ai_providers.py")
+    # chat_runtime delegates every external call to providers.
+    ai_source = _chat_runtime_source()
     for marker in forbidden_calls:
-        assert marker not in ai_source, f"ai_providers still calls {marker}"
+        assert marker not in ai_source, f"chat_runtime still calls {marker}"
 
     # providers owns the actual httpx client and subprocess transports.
     http_source = _source("providers/http.py")

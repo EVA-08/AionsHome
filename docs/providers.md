@@ -7,7 +7,8 @@ do not open HTTP/WebSocket connections or start CLI processes themselves.
 
 ```
 caller
-  → business module (old entry point: stream_ai, synthesize_text_to_mp3, …)
+  → chat_runtime (chat entry points: stream_ai, simple_ai_call, …)
+    / other business modules (synthesize_text_to_mp3, generate_image, …)
   → ProviderRegistry (readiness, defaults, explicit fallback, UsageSink)
   → Adapter (providers/<capability>/…)
   → external service / local CLI
@@ -17,6 +18,16 @@ caller
 starts a subprocess or writes a file. The business layer composes a registry
 from a read-only config snapshot, a `get_secret(name)` callable and optional
 probes/transports.
+
+The provider boundary is precise: `providers/` must not import the deleted
+legacy business module, `ai_runtime`, or `chat_runtime` (statically or inside a
+function). The pre-existing P3 lazy-injection defaults are explicit, documented
+exceptions outside P6's scope: `providers/cli.py`, `providers/image/codex.py`
+and `providers/image/flowai_session.py` lazily import `codex_image_gen` /
+`codex_app_server`. P6's spec only removed the Flow AI → legacy-module edge, so
+do not treat these as a pattern for new code. The `chat_runtime` → `memory`
+sentinel-vision seam is documented in
+`docs/architecture/p6-chat-runtime.md`.
 
 ## Capabilities and adapters
 
@@ -82,25 +93,36 @@ registry resolves `chat(model_key)`, `tts(voice)`, `asr(provider_id)`,
 
 ## Compatibility entry points
 
-Callers keep importing the old names; these are thin delegates only:
+Callers keep importing the old names; these are thin delegates only. Chat
+compatibility names live in the `aion-chat/chat_runtime/` business package; the
+other capabilities keep their names in their own business modules:
 
-- chat: `stream_ai`, `simple_ai_call`, `call_gemini`, `call_vertex`,
-  `call_custom_openai`, `call_custom_openai_completion`, `call_codex_cli`,
-  `call_antigravity_acp`, `call_codex_sentinel`, `build_multimodal_messages`,
-  `build_gemini_contents`, `CLI_STATUS_PREFIX`, `StreamActivity`, think-tag
-  filtering.
+- chat (`chat_runtime`): `stream_ai`, `simple_ai_call`, `call_gemini`,
+  `call_vertex`, `call_custom_openai`, `call_custom_openai_completion`,
+  `call_codex_cli`, `call_antigravity_acp`, `call_codex_sentinel`,
+  `build_multimodal_messages`, `build_gemini_contents`, `CLI_STATUS_PREFIX`,
+  `StreamActivity`, think-tag filtering.
 - tts: `synthesize_text_to_mp3`, `_request_tts_audio`, `TTSStreamer`.
 - asr: `transcribe_audio`.
 - image: `generate_image`, `generate_chat_image`, `describe_image_routes`.
 - embedding: `get_embedding`.
 - search: `tavily_search`, `tavily_extract`, `run_web_commands`.
 
-`ai_providers.py` contains no provider branch that selects a transport, no
-`httpx` calls, no subprocess calls and no per-adapter `@logged_ai_call`
-decorators. Process/environment helpers that still belong to the business side
-(Codex discovery/environment, CLI event bridging) live in `ai_runtime.py`; the
-compatibility wrappers call into that module so the old AI provider module stays
-free of those I/O primitives. FFmpeg audio conversion is split by purpose:
+`chat_runtime` contains no provider branch that selects a transport, no `httpx`
+calls, no subprocess calls and no per-adapter `@logged_ai_call` decorators. Its
+helpers are split by responsibility (`entrypoints`, `attachments`, `streaming`,
+`codex`, `device_context`, `sentinel`, `raw_responses`, `registry`; see
+`docs/architecture/p6-chat-runtime.md`). Process/environment helpers that
+belong to the business side (Codex environment construction, CLI event
+bridging) live in `ai_runtime.py`; the compatibility wrappers call into that
+module so the business runtime stays free of those I/O primitives. Codex CLI
+discovery is shared through
+`providers/codex_paths.py`, so the Flow AI adapter can resolve the script and
+`CODEX_HOME` without importing the business layer;
+`ai_runtime.find_codex_script` delegates to it. Both entry points use the same
+project-local root (`<repo>/Connor-Codex`); see
+`docs/architecture/p6-chat-runtime.md` for the deliberate correction. FFmpeg
+audio conversion is split by purpose:
 ASR PCM normalization belongs to the ASR adapter
 (`providers/asr/base.py::to_pcm`), while `ai_runtime.openai_input_audio` is the
 chat-attachment conversion and stays in the business layer. There is no
@@ -123,6 +145,8 @@ Production external calls for the six capabilities appear only under
 - `providers/http.py` — `httpx` request/SSE calls (including the shared
   `iter_sse_or_json` used by the official OpenAI image stream).
 - `providers/cli.py` and CLI adapters — process transports.
+- `providers/codex_paths.py` — Codex CLI discovery (`npm root -g`); no model
+  call is issued here.
 - `providers/image/flowai_session.py` — Flow AI app-server subprocess,
   upload/download HTTP and polling.
 - `providers/asr/dashscope.py` — WebSocket connection.

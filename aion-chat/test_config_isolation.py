@@ -168,7 +168,7 @@ def test_module_level_data_paths_follow_the_temp_root(module_name, attribute):
 
 
 def test_qq_media_attachment_lookup_uses_the_temp_root():
-    from ai_providers import _resolve_attachment_path
+    from chat_runtime import _resolve_attachment_path
 
     path = _resolve_attachment_path("/qq-media/test.jpg")
 

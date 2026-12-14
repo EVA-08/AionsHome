@@ -150,7 +150,7 @@ async def private_context(actor, query, qq_model=''):
 
 
 async def call_model(messages, model):
-    from ai_providers import stream_ai, CLI_STATUS_PREFIX
+    from chat_runtime import stream_ai, CLI_STATUS_PREFIX
     from config import model_config, is_model_deprecated
     cfg = model_config(model) or {}
     if not cfg or is_model_deprecated(model):

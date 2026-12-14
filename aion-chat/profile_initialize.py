@@ -60,7 +60,7 @@ async def _collect_sources(start=None, end=None):
 
 
 async def run():
-    from ai_providers import simple_ai_call
+    from chat_runtime import simple_ai_call
     from chatroom import get_chatroom_names
     from model_json import extract_json_object
     await profile.ensure_schema()

@@ -148,3 +148,13 @@ Node worker 文件与调用协议保持独立、内容不变。根目录不再�
 - `services/` 中 7 处对 `routes.files`、`routes.lounge_friends`、`routes.moments` 的既有惰性 import 指向 P4 之外的模块，#62 Out of Scope 明确不服务化这些辅助文件；守卫以 `(文件, 模块)` 白名单逐条记录，新增反向 import 仍会失败。
 - 根目录 `schedule.py`、`context_builder.py`、`database.py`、`location.py` 与 `routes/seeky.py`、`memory.py`、`doodle_board.py` 属于 #62 Out of Scope 的既有模块，不参与 P4 规模检查，也不要求在 P4 内拆分。
 - 包根 `__init__.py` 的公开 re-export 是唯一允许的 re-export 例外；行为模块内为既有调用点保留的 re-export 不构成 shim。
+
+## P6（#108）：聊天业务运行时
+
+P6 删除旧的 `ai_providers.py`，把聊天业务层收口到 `aion-chat/chat_runtime/`。模块边界、职责表与 `callers -> chat_runtime -> providers` 依赖方向见 [p6-chat-runtime.md](p6-chat-runtime.md)。
+
+P6 对结构守卫的增补（均由默认套件执行）：
+
+- `test_structural_guard.py`：旧模块进入 `FORBIDDEN_ROOT_MODULES`（禁止复活），新增全仓库 import 扫描与子进程 `find_spec` 断言；`chat_runtime` 加入 `NORMAL_PACKAGES` / `P4_PACKAGES`，受 ≤1000 行、禁止 `__getattr__` 与纯 re-export shim 的约束。
+- `test_p3_acceptance.py`：Provider 侧 AST 审计禁止 import `ai_providers` / `ai_runtime` / `chat_runtime`（含惰性 import），并用子进程确认 `import providers` 后业务模块均未加载；同时断言 `chat_runtime` 无直接外部调用、仍走 Registry 委托。
+- `test_chat_runtime_package.py`：固定 `chat_runtime` 的兼容名字集合，并验证导入不触发 npm 查询、原始响应清理、Registry 构建等启动副作用。

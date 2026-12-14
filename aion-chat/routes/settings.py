@@ -61,11 +61,16 @@ async def _refresh_agy_catalog():
 
 
 def _provider_registry():
-    """Registry for read-only status endpoints (no network/subprocess work)."""
-    import ai_providers
+    """Registry for read-only status endpoints.
+
+    Startup warms the lazy Codex script in a worker thread, so the probe
+    normally returns a cached value; resolving it may still run one discovery
+    call on first use.
+    """
+    from chat_runtime import _CODEX_SCRIPT
 
     probe = {
-        "codex_script": lambda: ai_providers._CODEX_SCRIPT,
+        "codex_script": lambda: _CODEX_SCRIPT,
         "which": shutil.which,
         "find_spec": importlib.util.find_spec,
     }
@@ -384,10 +389,10 @@ async def get_settings():
         "secret_sources": config.secret_sources(),
         "config_schema_version": config.CONFIG_SCHEMA_VERSION,
         "legacy_import_detected": config.legacy_import_detected(),
-        # Pure-local status: no network, subprocess, or optional imports.
-        # Dependency groups are reported from the single table; registry
-        # statuses own the six capabilities, out-of-scope integrations stay
-        # with the integration registry.
+        # Pure-local status: no network or optional imports. The Codex script
+        # probe is warmed at startup and cached; dependency groups are reported
+        # from the single table, registry statuses own the six capabilities,
+        # out-of-scope integrations stay with the integration registry.
         "dependencies": dependency_groups.dependency_statuses(),
         "integrations": {
             **integration_registry.integration_statuses(

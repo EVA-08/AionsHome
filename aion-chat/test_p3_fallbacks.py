@@ -276,7 +276,8 @@ class ImageFallbackTests(unittest.IsolatedAsyncioTestCase):
 
 class ChatFallbackTests(unittest.IsolatedAsyncioTestCase):
     async def test_stream_ai_does_not_replay_bad_request_on_fallback(self):
-        import ai_providers
+        import chat_runtime
+        from chat_runtime import entrypoints
 
         calls = []
 
@@ -318,12 +319,12 @@ class ChatFallbackTests(unittest.IsolatedAsyncioTestCase):
                 "unit-b": {"provider": "custom_openai", "model": "unit-b"},
             }[key]
 
-        with patch.object(ai_providers, "model_config", side_effect=route), \
-                patch.object(ai_providers, "resolve_model_key", side_effect=lambda key: key), \
-                patch.object(ai_providers, "is_model_deprecated", return_value=False), \
-                patch.object(ai_providers, "_runtime_registry", return_value=Registry()), \
-                patch.object(ai_providers, "_request_builder", return_value=builder):
-            chunks = [chunk async for chunk in ai_providers.stream_ai(
+        with patch.object(entrypoints, "model_config", side_effect=route), \
+                patch.object(entrypoints, "resolve_model_key", side_effect=lambda key: key), \
+                patch.object(entrypoints, "is_model_deprecated", return_value=False), \
+                patch.object(entrypoints, "_runtime_registry", return_value=Registry()), \
+                patch.object(entrypoints, "_request_builder", return_value=builder):
+            chunks = [chunk async for chunk in chat_runtime.stream_ai(
                 [{"role": "user", "content": "hi"}], "unit-a",
                 include_device_context=False,
             )]

@@ -27,6 +27,7 @@ from typing import AsyncIterator
 import httpx
 
 from ..cli import CliEvent
+from ..codex_paths import codex_paths
 from .flowai import FLOWAI_DEFAULT_MODEL, FLOWAI_MODEL_LIMITS
 
 __all__ = [
@@ -51,9 +52,8 @@ def _app_server_client():
 
 
 def _codex_paths():
-    from ai_providers import _CODEX_HOME, _CODEX_SCRIPT
-
-    return _CODEX_HOME, _CODEX_SCRIPT
+    """Return ``(CODEX_HOME, codex_script)``; discovery runs at call time."""
+    return codex_paths()
 
 
 @asynccontextmanager

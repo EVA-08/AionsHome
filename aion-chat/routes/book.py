@@ -19,7 +19,7 @@ from pydantic import BaseModel
 
 from config import DATA_DIR, load_worldbook, model_catalog_entries, default_model_key
 from database import get_db
-from ai_providers import stream_ai, CLI_STATUS_PREFIX
+from chat_runtime import stream_ai, CLI_STATUS_PREFIX
 from book import parse_epub, delete_book_files, build_annotate_text, BOOKS_DIR, _compute_segments, split_long_paragraphs
 from context_builder import fetch_merged_timeline, render_merged_timeline
 from chatroom import stream_connor_cli, check_connor_online, _read_connor_persona, load_chatroom_config, resolve_aion_model_with_pool

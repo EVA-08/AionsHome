@@ -835,7 +835,7 @@ async def _call_core_location(
 ):
     """唤醒 Core 通知位置变化"""
     from camera import read_logs_since, append_monitor_log, async_get_last_aion_timeline_user_msg_time
-    from ai_providers import stream_ai, CLI_STATUS_PREFIX
+    from chat_runtime import stream_ai, CLI_STATUS_PREFIX
     from tts import TTSStreamer
     from memory import recall_memories, format_recalled_memories_for_prompt
     from context_builder import fetch_merged_timeline, render_merged_timeline
