@@ -57,7 +57,7 @@ def main():
 
     cache_dir = Path(args.cache_dir)
     if not cache_dir.is_absolute():
-        cache_dir = Path(__file__).resolve().parents[1] / cache_dir
+        cache_dir = Path(__file__).resolve().parents[2] / cache_dir
     cache_dir = cache_dir.resolve()
 
     groups = collect_groups(cache_dir)
