@@ -150,6 +150,7 @@ class OpenAIImageProvider(BaseImageProvider):
         use_images = _uses_images_endpoint(url, model)
         content: list[dict[str, Any]] = [{"type": "text", "text": request.prompt}]
         files: list[tuple[str, tuple[str, bytes, str]]] = []
+        reference_images: list[tuple[str, bytes]] = []
         labels: list[str] = []
         for index, reference in enumerate(request.references, 1):
             path = Path(reference.path)
@@ -160,6 +161,7 @@ class OpenAIImageProvider(BaseImageProvider):
             label = reference.label_indexed if use_images else reference.label_inline
             if use_images:
                 files.append(("image[]", (f"anchor-{index}{path.suffix}", data, mime)))
+                reference_images.append((mime, data))
                 if label:
                     labels.append(label)
             else:
@@ -180,18 +182,45 @@ class OpenAIImageProvider(BaseImageProvider):
                 url += "/v1"
             if files:
                 url += "/images/edits"
-                kwargs: dict[str, Any] = {
-                    "data": {
+                if urlsplit(url).hostname == "api.x.ai":
+                    # xAI's /images/edits expects JSON image objects, not the
+                    # OpenAI multipart ``image[]`` shape.
+                    images = [
+                        {
+                            "url": "data:"
+                            + mime
+                            + ";base64,"
+                            + base64.b64encode(data).decode("ascii"),
+                            "type": "image_url",
+                        }
+                        for mime, data in reference_images
+                    ]
+                    payload: dict[str, Any] = {
                         "model": model,
                         "prompt": "\n".join([*labels, request.prompt]),
-                        "n": "1",
-                    },
-                    "files": files,
-                }
+                        "n": 1,
+                    }
+                    if len(images) == 1:
+                        payload["image"] = images[0]
+                    else:
+                        payload["images"] = images
+                    kwargs = {"json": payload}
+                else:
+                    kwargs = {
+                        "data": {
+                            "model": model,
+                            "prompt": "\n".join([*labels, request.prompt]),
+                            "n": "1",
+                        },
+                        "files": files,
+                    }
             else:
                 url += "/images/generations"
                 kwargs = {"json": {"model": model, "prompt": request.prompt, "n": 1}}
-            if request.effective_format == "gif":
+            if (
+                request.effective_format == "gif"
+                and urlsplit(url).hostname != "api.x.ai"
+            ):
                 animation = {
                     "output_format": "gif",
                     "frame_count": 9,

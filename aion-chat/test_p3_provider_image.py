@@ -258,6 +258,55 @@ class ImageProviderContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("参考图 2 对应人物：角色乙。", fields["prompt"])
         self.assertTrue(fields["prompt"].endswith("两人喝茶"))
 
+    async def test_xai_edits_send_json_image_objects(self):
+        requests = []
+        with tempfile.TemporaryDirectory() as tmpdir:
+            references = []
+            for index in (1, 2):
+                path = Path(tmpdir) / f"anchor-{index}.png"
+                path.write_bytes(sample_image())
+                references.append(
+                    ImageReference(
+                        path=str(path),
+                        label_indexed=f"参考图 {index}。",
+                        mime_type="image/png",
+                    )
+                )
+
+            async def handler(request: httpx.Request) -> httpx.Response:
+                requests.append(request)
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": [
+                            {"b64_json": base64.b64encode(sample_image()).decode()}
+                        ]
+                    },
+                )
+
+            await _registry(handler).image("openai_api").generate(
+                ImageRequest(
+                    prompt="两人喝茶",
+                    model="grok-imagine-image-2.0",
+                    base_url="https://api.x.ai/v1/images/generations",
+                    api_key="xai-secret",
+                    references=tuple(references),
+                )
+            )
+
+        request = requests[0]
+        self.assertEqual(request.url.path, "/v1/images/edits")
+        payload = json.loads(request.content)
+        self.assertEqual(payload["model"], "grok-imagine-image-2.0")
+        self.assertEqual(payload["n"], 1)
+        self.assertEqual(len(payload["images"]), 2)
+        self.assertEqual(payload["images"][0]["type"], "image_url")
+        self.assertTrue(
+            payload["images"][0]["url"].startswith("data:image/png;base64,")
+        )
+        self.assertIn("参考图 1。", payload["prompt"])
+        self.assertTrue(payload["prompt"].endswith("两人喝茶"))
+
     async def test_gif_capability_and_frame_parameters(self):
         requests = []
 
