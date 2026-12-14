@@ -1008,6 +1008,31 @@
       ]
     },
     {
+      "file": "httpcore2-2.18.1-py3-none-any.whl",
+      "name": "httpcore2",
+      "version": "2.18.1",
+      "sha256": "7efa2a2bb6ee1c499859276252e65083b7ac434f9781a96c9a6d7178b9eec252",
+      "group": "core",
+      "requires_dist": [
+        "h11>=0.16",
+        "truststore>=0.10",
+        "anyio<5.0,>=4.5.0; extra == 'asyncio'",
+        "h2<5,>=3; extra == 'http2'",
+        "socksio==1.*; extra == 'socks'",
+        "trio<1.0,>=0.34.0; extra == 'trio'"
+      ],
+      "requires_python": ">=3.11",
+      "python_tags": [
+        "py3"
+      ],
+      "abi_tags": [
+        "none"
+      ],
+      "platform_tags": [
+        "any"
+      ]
+    },
+    {
       "file": "httpx-0.28.1-py3-none-any.whl",
       "name": "httpx",
       "version": "0.28.1",
@@ -1039,13 +1064,29 @@
       ]
     },
     {
-      "file": "httpx_sse-0.4.3-py3-none-any.whl",
-      "name": "httpx-sse",
-      "version": "0.4.3",
-      "sha256": "0ac1c9fe3c0afad2e0ebb25a934a59f4c7823b60792691f779fad2c5568830fc",
+      "file": "httpx2-2.18.1-py3-none-any.whl",
+      "name": "httpx2",
+      "version": "2.18.1",
+      "sha256": "72412b3d2491b60287ed0d261b197e3b1b884212a2054925cc486a8f3d878372",
       "group": "mcp",
-      "requires_dist": [],
-      "requires_python": ">=3.9",
+      "requires_dist": [
+        "anyio>=4.10; sys_platform != 'emscripten'",
+        "httpcore2==2.18.1; sys_platform != 'emscripten'",
+        "httpx2-jsfetch; sys_platform == 'emscripten' and python_version >= '3.12'",
+        "idna>=3.18",
+        "truststore>=0.10; sys_platform != 'emscripten'",
+        "typing-extensions>=4.5.0; python_version < '3.13'",
+        "brotli>=1.2.0; (platform_python_implementation == 'CPython') and extra == 'brotli'",
+        "brotlicffi>=1.2.0.2; (platform_python_implementation != 'CPython') and extra == 'brotli'",
+        "click>=8.4.2; extra == 'cli'",
+        "pygments==2.*; extra == 'cli'",
+        "rich<16,>=10; extra == 'cli'",
+        "h2<5,>=3; extra == 'http2'",
+        "socksio==1.*; extra == 'socks'",
+        "wsproto>=1.2; extra == 'ws'",
+        "backports-zstd>=1.0.0; (python_version <= '3.13') and extra == 'zstd'"
+      ],
+      "requires_python": ">=3.11",
       "python_tags": [
         "py3"
       ],
@@ -1057,17 +1098,20 @@
       ]
     },
     {
-      "file": "idna-3.13-py3-none-any.whl",
+      "file": "idna-3.22-py3-none-any.whl",
       "name": "idna",
-      "version": "3.13",
-      "sha256": "892ea0cde124a99ce773decba204c5552b69c3c67ffd5f232eb7696135bc8bb3",
+      "version": "3.22",
+      "sha256": "31a31af1332d71003834bba75d6ace36b5c68932a27e803d745d3fb0e78988e4",
       "group": "core",
       "requires_dist": [
-        "ruff >= 0.6.2 ; extra == \"all\"",
+        "ruff >= 0.16.0 ; extra == \"all\"",
         "mypy >= 1.11.2 ; extra == \"all\"",
-        "pytest >= 8.3.2 ; extra == \"all\""
+        "ty >= 0.0.37 ; extra == \"all\"",
+        "pytest >= 8.3.2 ; extra == \"all\"",
+        "hypothesis >= 6.141.1 ; extra == \"all\"",
+        "coverage >= 7.10.0 ; extra == \"all\""
       ],
-      "requires_python": ">=3.8",
+      "requires_python": ">=3.10",
       "python_tags": [
         "py3"
       ],
@@ -1336,30 +1380,52 @@
       ]
     },
     {
-      "file": "mcp-1.27.0-py3-none-any.whl",
+      "file": "mcp-2.3.0-py3-none-any.whl",
       "name": "mcp",
-      "version": "1.27.0",
-      "sha256": "5ce1fa81614958e267b21fb2aa34e0aea8e2c6ede60d52aba45fd47246b4d741",
+      "version": "2.3.0",
+      "sha256": "dd0c44c089d16453e8ae31a3877a0054d7a2314caaa81f5e0541b9b1734b2377",
       "group": "mcp",
       "requires_dist": [
-        "anyio>=4.5",
-        "httpx-sse>=0.4",
-        "httpx>=0.27.1",
+        "anyio>=4.10; python_version >= '3.14'",
+        "anyio>=4.9; python_version < '3.14'",
+        "httpx2>=2.10.0",
         "jsonschema>=4.20.0",
-        "pydantic-settings>=2.5.2",
-        "pydantic<3.0.0,>=2.11.0",
+        "mcp-types==2.3.0",
+        "opentelemetry-api>=1.28.0",
+        "pydantic>=2.12.0",
         "pyjwt[crypto]>=2.10.1",
         "python-multipart>=0.0.9",
-        "pywin32>=310; sys_platform == 'win32'",
-        "sse-starlette>=1.6.1",
-        "starlette>=0.27",
-        "typing-extensions>=4.9.0",
+        "pywin32>=311; sys_platform == 'win32'",
+        "sse-starlette>=3.0.0",
+        "starlette>=0.27; python_version < '3.14'",
+        "starlette>=0.48.0; python_version >= '3.14'",
+        "typing-extensions>=4.13.0",
         "typing-inspection>=0.4.1",
         "uvicorn>=0.31.1; sys_platform != 'emscripten'",
         "python-dotenv>=1.0.0; extra == 'cli'",
         "typer>=0.16.0; extra == 'cli'",
-        "rich>=13.9.4; extra == 'rich'",
-        "websockets>=15.0.1; extra == 'ws'"
+        "rich>=13.9.4; extra == 'rich'"
+      ],
+      "requires_python": ">=3.10",
+      "python_tags": [
+        "py3"
+      ],
+      "abi_tags": [
+        "none"
+      ],
+      "platform_tags": [
+        "any"
+      ]
+    },
+    {
+      "file": "mcp_types-2.3.0-py3-none-any.whl",
+      "name": "mcp-types",
+      "version": "2.3.0",
+      "sha256": "968efdbdaedfab06adae40d378a34395f1090c5921d4be3c9cde283aaf76d91d",
+      "group": "mcp",
+      "requires_dist": [
+        "pydantic>=2.12.0",
+        "typing-extensions>=4.13.0"
       ],
       "requires_python": ">=3.10",
       "python_tags": [
@@ -1567,6 +1633,26 @@
       "requires_python": ">=3.8",
       "python_tags": [
         "py2",
+        "py3"
+      ],
+      "abi_tags": [
+        "none"
+      ],
+      "platform_tags": [
+        "any"
+      ]
+    },
+    {
+      "file": "opentelemetry_api-1.46.1-py3-none-any.whl",
+      "name": "opentelemetry-api",
+      "version": "1.46.1",
+      "sha256": "d1250d198381c8e55dc42239e073a9c413cd4149281419971ab766f9e8e2e4b5",
+      "group": "mcp",
+      "requires_dist": [
+        "typing-extensions>=4.5.0"
+      ],
+      "requires_python": ">=3.10",
+      "python_tags": [
         "py3"
       ],
       "abi_tags": [
@@ -2542,35 +2628,6 @@
       ]
     },
     {
-      "file": "pydantic_settings-2.14.0-py3-none-any.whl",
-      "name": "pydantic-settings",
-      "version": "2.14.0",
-      "sha256": "fc8d5d692eb7092e43c8647c1c35a3ecd00e040fcf02ed86f4cb5458ca62182e",
-      "group": "mcp",
-      "requires_dist": [
-        "pydantic>=2.7.0",
-        "python-dotenv>=0.21.0",
-        "typing-inspection>=0.4.0",
-        "boto3>=1.35.0; extra == 'aws-secrets-manager'",
-        "types-boto3[secretsmanager]; extra == 'aws-secrets-manager'",
-        "azure-identity>=1.16.0; extra == 'azure-key-vault'",
-        "azure-keyvault-secrets>=4.8.0; extra == 'azure-key-vault'",
-        "google-cloud-secret-manager>=2.23.1; extra == 'gcp-secret-manager'",
-        "tomli>=2.0.1; extra == 'toml'",
-        "pyyaml>=6.0.1; extra == 'yaml'"
-      ],
-      "requires_python": ">=3.10",
-      "python_tags": [
-        "py3"
-      ],
-      "abi_tags": [
-        "none"
-      ],
-      "platform_tags": [
-        "any"
-      ]
-    },
-    {
       "file": "pygments-2.20.0-py3-none-any.whl",
       "name": "pygments",
       "version": "2.20.0",
@@ -2734,26 +2791,6 @@
         "typing_extensions>=4.9.0"
       ],
       "requires_python": ">=3.9",
-      "python_tags": [
-        "py3"
-      ],
-      "abi_tags": [
-        "none"
-      ],
-      "platform_tags": [
-        "any"
-      ]
-    },
-    {
-      "file": "python_dotenv-1.2.2-py3-none-any.whl",
-      "name": "python-dotenv",
-      "version": "1.2.2",
-      "sha256": "1d8214789a24de455a8b8bd8ae6fe3c6b69a5e3d64aa8a8e5d68e694bbcb285a",
-      "group": "mcp",
-      "requires_dist": [
-        "click>=5.0; extra == \"cli\""
-      ],
-      "requires_python": ">=3.10",
       "python_tags": [
         "py3"
       ],
@@ -3184,6 +3221,24 @@
         "ipywidgets>=6; extra == \"notebook\""
       ],
       "requires_python": ">=3.7",
+      "python_tags": [
+        "py3"
+      ],
+      "abi_tags": [
+        "none"
+      ],
+      "platform_tags": [
+        "any"
+      ]
+    },
+    {
+      "file": "truststore-0.10.5-py3-none-any.whl",
+      "name": "truststore",
+      "version": "0.10.5",
+      "sha256": "9aaaedaefaf06d8b206278cf8b5012bc897f485a874503501e12d776df78951c",
+      "group": "core",
+      "requires_dist": [],
+      "requires_python": ">= 3.10",
       "python_tags": [
         "py3"
       ],

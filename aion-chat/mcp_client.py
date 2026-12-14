@@ -7,7 +7,7 @@ import asyncio
 import copy
 import importlib
 import json, logging, os
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any
 
 import anyio
@@ -38,12 +38,15 @@ class MCPUnavailableError(RuntimeError):
 # module attributes, so an explicit module global wins over the lazy import.
 _MCP_SDK_SYMBOLS: dict[str, tuple[str, str]] = {
     "ClientSession": ("mcp", "ClientSession"),
-    "McpError": ("mcp", "McpError"),
-    "streamablehttp_client": ("mcp.client.streamable_http", "streamablehttp_client"),
+    "MCPError": ("mcp", "MCPError"),
+    "streamable_http_client": (
+        "mcp.client.streamable_http",
+        "streamable_http_client",
+    ),
     "stdio_client": ("mcp.client.stdio", "stdio_client"),
     "StdioServerParameters": ("mcp.client.stdio", "StdioServerParameters"),
     "sse_client": ("mcp.client.sse", "sse_client"),
-    "CONNECTION_CLOSED": ("mcp.shared.session", "CONNECTION_CLOSED"),
+    "CONNECTION_CLOSED": ("mcp.types", "CONNECTION_CLOSED"),
 }
 
 
@@ -86,6 +89,23 @@ for _symbol_name in _MCP_SDK_SYMBOLS:
 del _symbol_name
 
 
+@asynccontextmanager
+async def _http_transport(streamable_http_client, url: str, headers: dict):
+    """Open the MCP 2.x Streamable HTTP transport with its own HTTP client.
+
+    The 2.x transport no longer owns timeout/header options; callers pass a
+    pre-built ``httpx2.AsyncClient``. Keep the client alive for as long as the
+    transport context is open.
+    """
+    httpx2 = importlib.import_module("httpx2")
+    async with httpx2.AsyncClient(
+        headers=headers,
+        timeout=httpx2.Timeout(30.0, read=300.0),
+    ) as client:
+        async with streamable_http_client(url=url, http_client=client) as streams:
+            yield streams
+
+
 _ANYIO_STREAM_ERRORS = (
     anyio.BrokenResourceError,
     anyio.ClosedResourceError,
@@ -107,13 +127,49 @@ _HTTPCORE_TRANSPORT_ERRORS = (
     httpcore.RemoteProtocolError,
 )
 
+# MCP 2.x transports use httpx2/httpcore2. Those packages are transitive
+# dependencies of the optional ``mcp`` group, so resolve them lazily and keep
+# the core-only import path free of them.
+_TRANSPORT_ERROR_NAMES: dict[str, tuple[str, ...]] = {
+    "httpx2": (
+        "TimeoutException",
+        "NetworkError",
+        "ProxyError",
+        "RemoteProtocolError",
+        "CloseError",
+    ),
+    "httpcore2": (
+        "NetworkError",
+        "TimeoutException",
+        "ConnectionNotAvailable",
+        "ProxyError",
+        "RemoteProtocolError",
+    ),
+}
+
+
+def _transport_error_types() -> tuple[type[BaseException], ...]:
+    types: list[type[BaseException]] = [
+        *_HTTPX_TRANSIENT_TRANSPORT_ERRORS,
+        *_HTTPCORE_TRANSPORT_ERRORS,
+    ]
+    for module_name, names in _TRANSPORT_ERROR_NAMES.items():
+        try:
+            module = importlib.import_module(module_name)
+        except ImportError:
+            continue
+        types.extend(
+            getattr(module, name) for name in names if hasattr(module, name)
+        )
+    return tuple(types)
+
 
 def _is_known_tool_transport_failure(error: Exception) -> bool:
-    if isinstance(error, (TimeoutError,) + _HTTPX_TRANSIENT_TRANSPORT_ERRORS):
+    if isinstance(error, (TimeoutError,) + _transport_error_types()):
         return True
-    if isinstance(error, _ANYIO_STREAM_ERRORS + _HTTPCORE_TRANSPORT_ERRORS):
+    if isinstance(error, _ANYIO_STREAM_ERRORS):
         return True
-    if isinstance(error, _sdk("McpError")):
+    if isinstance(error, _sdk("MCPError")):
         code = error.error.code
         message = error.error.message
         return code == _sdk("CONNECTION_CLOSED") and message == "Connection closed"
@@ -285,13 +341,13 @@ class MCPManager:
     async def _connect_http(self, name: str, cfg: dict) -> list[dict]:
         url = cfg["url"]
         headers = cfg.get("headers", {})
-        streamablehttp_client = _sdk("streamablehttp_client")
+        streamable_http_client = _sdk("streamable_http_client")
         ClientSession = _sdk("ClientSession")
 
         async with AsyncExitStack() as initialization:
-            transport_cm = streamablehttp_client(url=url, headers=headers)
+            transport_cm = _http_transport(streamable_http_client, url, headers)
             streams = await initialization.enter_async_context(transport_cm)
-            read_stream, write_stream, _ = streams
+            read_stream, write_stream = streams
 
             session = ClientSession(read_stream, write_stream)
             await initialization.enter_async_context(session)
@@ -316,10 +372,11 @@ class MCPManager:
         ClientSession = _sdk("ClientSession")
 
         # SSE 传输（旧版 MCP 协议，部分远程服务仍在使用）
+        httpx2 = importlib.import_module("httpx2")
         transport_cm = sse_client(
             url=url,
             headers=headers,
-            httpx_client_factory=lambda **kw: httpx.AsyncClient(
+            httpx_client_factory=lambda **kw: httpx2.AsyncClient(
                 verify=False, proxy=None, **kw
             ),
         )
@@ -422,7 +479,10 @@ class MCPManager:
             if _is_known_tool_transport_failure(error):
                 raise MCPToolTransportError("MCP tool transport failed") from None
             raise MCPToolProtocolError("MCP tool payload is invalid") from None
-        structured = getattr(result, "structuredContent", None)
+        structured = getattr(result, "structured_content", None)
+        if structured is None:
+            # MCP 1.x attribute name, kept for older test doubles.
+            structured = getattr(result, "structuredContent", None)
         if isinstance(structured, dict):
             return structured
         if structured is not None:
@@ -464,10 +524,14 @@ class MCPManager:
     # ── 辅助 ────────────────────────────────
     @staticmethod
     def _tool_to_dict(tool) -> dict:
+        schema = getattr(tool, "input_schema", None)
+        if schema is None:
+            # MCP 1.x attribute name, kept for older test doubles.
+            schema = getattr(tool, "inputSchema", None)
         return {
             "name": tool.name,
             "description": getattr(tool, "description", "") or "",
-            "input_schema": tool.inputSchema if hasattr(tool, "inputSchema") else {},
+            "input_schema": schema or {},
         }
 
     def is_connected(self, server_name: str) -> bool:

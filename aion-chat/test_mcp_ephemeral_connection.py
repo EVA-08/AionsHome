@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 import anyio
 import httpx
 import pytest
-from mcp import McpError
+from mcp import MCPError
 from mcp.types import ErrorData
 from pydantic import BaseModel, ValidationError
 
@@ -95,7 +95,7 @@ def test_http_connection_unwinds_transport_when_session_enter_fails(
     class Transport:
         async def __aenter__(self):
             events.append("transport_enter")
-            return object(), object(), object()
+            return object(), object()
 
         async def __aexit__(self, *_args):
             events.append("transport_exit")
@@ -108,7 +108,7 @@ def test_http_connection_unwinds_transport_when_session_enter_fails(
         async def __aexit__(self, *_args):
             events.append("session_exit")
 
-    monkeypatch.setattr(mcp_client, "streamablehttp_client", lambda **_kwargs: Transport())
+    monkeypatch.setattr(mcp_client, "streamable_http_client", lambda **_kwargs: Transport())
     monkeypatch.setattr(mcp_client, "ClientSession", lambda *_args: Session())
     manager = MCPManager()
 
@@ -135,7 +135,7 @@ def test_http_connection_unwinds_session_then_transport_on_cancellation(
     class Transport:
         async def __aenter__(self):
             events.append("transport_enter")
-            return object(), object(), object()
+            return object(), object()
 
         async def __aexit__(self, *_args):
             events.append("transport_exit")
@@ -152,7 +152,7 @@ def test_http_connection_unwinds_session_then_transport_on_cancellation(
         async def __aexit__(self, *_args):
             events.append("session_exit")
 
-    monkeypatch.setattr(mcp_client, "streamablehttp_client", lambda **_kwargs: Transport())
+    monkeypatch.setattr(mcp_client, "streamable_http_client", lambda **_kwargs: Transport())
     monkeypatch.setattr(mcp_client, "ClientSession", lambda *_args: Session())
     manager = MCPManager()
 
@@ -277,19 +277,19 @@ def test_call_tool_json_classifies_malformed_payloads_as_protocol_errors(result)
 @pytest.mark.parametrize(
     "failure",
     [
-        McpError(
+        MCPError.from_error_data(
             ErrorData(
                 code=-32603,
                 message="private deterministic JSON-RPC failure",
             )
         ),
-        McpError(
+        MCPError.from_error_data(
             ErrorData(
                 code=-32000,
                 message="private server error using connection code",
             )
         ),
-        McpError(
+        MCPError.from_error_data(
             ErrorData(
                 code=408,
                 message="application failure",
@@ -328,7 +328,7 @@ def test_call_tool_json_classifies_sdk_protocol_and_validation_failures(failure)
         anyio.ClosedResourceError("private closed stream"),
         anyio.EndOfStream("private ended stream"),
         TimeoutError("private timeout"),
-        McpError(
+        MCPError.from_error_data(
             ErrorData(
                 code=-32000,
                 message="Connection closed",
@@ -359,4 +359,4 @@ def test_sdk_symbol_overrides_are_explicit_module_attributes():
 
     assert not hasattr(mcp_client, "__getattr__")
     assert "ClientSession" in vars(mcp_client)
-    assert "streamablehttp_client" in vars(mcp_client)
+    assert "streamable_http_client" in vars(mcp_client)

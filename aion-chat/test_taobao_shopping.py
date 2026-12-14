@@ -4,7 +4,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-from taobao_shopping import TaobaoStore, normalize_product, search_and_record, roam
+import pytest
+
+from taobao_shopping import TaobaoStore, normalize_product, search_and_record, roam, tool_payload
 
 
 def product(item_id="805862215859", **overrides):
@@ -14,6 +16,19 @@ def product(item_id="805862215859", **overrides):
         "image": "https://img.alicdn.com/test.jpg", "shopName": "测试商店",
         **overrides,
     }
+
+
+def test_tool_payload_reads_mcp_v2_result_fields():
+    mcp_types = pytest.importorskip("mcp.types")
+    result = mcp_types.CallToolResult(
+        content=[
+            mcp_types.TextContent(
+                type="text", text=json.dumps({"products": []}, ensure_ascii=False)
+            )
+        ],
+        structured_content={"products": []},
+    )
+    assert tool_payload(result) == {"products": []}
 
 
 class ProductTests(unittest.TestCase):

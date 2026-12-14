@@ -12,7 +12,6 @@ from urllib.parse import parse_qs, urlsplit
 import uuid
 
 import aiosqlite
-import httpx
 
 import config
 from config import DB_PATH
@@ -262,26 +261,38 @@ async def mcp_session(settings):
     require_mcp()
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
-    from mcp.client.streamable_http import streamablehttp_client
+    from mcp.client.streamable_http import streamable_http_client
 
     if settings["transport"] == "native_bridge":
         params = StdioServerParameters(command=sys.executable, args=[str(Path(__file__).with_name("taobao_native_mcp.py"))])
-        transport = stdio_client(params)
-    else:
-        transport = streamablehttp_client(
-            settings["url"], timeout=15, sse_read_timeout=140,
-            httpx_client_factory=lambda **kwargs: httpx.AsyncClient(trust_env=False, **kwargs),
-        )
-    async with transport as streams:
-        async with ClientSession(streams[0], streams[1]) as session:
-            await session.initialize()
-            yield session
+        async with stdio_client(params) as streams:
+            async with ClientSession(streams[0], streams[1]) as session:
+                await session.initialize()
+                yield session
+        return
+
+    import httpx2
+
+    async with httpx2.AsyncClient(
+        trust_env=False,
+        timeout=httpx2.Timeout(15.0, read=140.0),
+    ) as client:
+        transport = streamable_http_client(settings["url"], http_client=client)
+        async with transport as streams:
+            async with ClientSession(streams[0], streams[1]) as session:
+                await session.initialize()
+                yield session
 
 
 def tool_payload(result):
-    if result.isError:
+    is_error = getattr(result, "is_error", None)
+    if is_error is None:
+        is_error = getattr(result, "isError", False)
+    if is_error:
         raise RuntimeError("；".join(c.text for c in result.content if getattr(c, "type", "") == "text"))
-    data = result.structuredContent
+    data = getattr(result, "structured_content", None)
+    if data is None:
+        data = getattr(result, "structuredContent", None)
     if not isinstance(data, dict):
         texts = [c.text for c in result.content if getattr(c, "type", "") == "text"]
         try:

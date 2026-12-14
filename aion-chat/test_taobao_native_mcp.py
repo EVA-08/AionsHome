@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-import httpx
+import httpx2
 import pytest
 
 import taobao_native_mcp as bridge
@@ -52,18 +52,18 @@ class NativeSearchTests(unittest.IsolatedAsyncioTestCase):
     @pytest.mark.requires_cli  # needs Taobao native Node CLI (H:/taobao/bin/cli-rpc.js)
     async def test_authorization_failure_survives_unavailable_cli_fallback(self):
         def unauthorized(request):
-            return httpx.Response(401, json={
+            return httpx2.Response(401, json={
                 "jsonrpc": "2.0", "id": json.loads(request.content)["id"],
                 "error": {"code": -32000,
                           "message": "Unauthorized: missing, invalid or expired access token",
                           "data": None},
             })
 
-        client = httpx.AsyncClient(transport=httpx.MockTransport(unauthorized))
+        client = httpx2.AsyncClient(transport=httpx2.MockTransport(unauthorized))
         response = subprocess.CompletedProcess([], 1, '', json.dumps({
             "error": "应用未运行，请先执行 taobao-native start",
         }, ensure_ascii=False))
-        with patch.object(bridge.httpx, "AsyncClient", return_value=client), \
+        with patch.object(httpx2, "AsyncClient", return_value=client), \
              patch.object(bridge.subprocess, "run", return_value=response):
             with self.assertRaises(RuntimeError) as caught:
                 await bridge.search_products("桌面手机支架")
