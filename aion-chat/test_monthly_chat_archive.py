@@ -1,8 +1,13 @@
 import sqlite3
+import sys
 import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
+
+ARCHIVE_DIR = Path(__file__).resolve().parent / "scripts" / "archive"
+if str(ARCHIVE_DIR) not in sys.path:
+    sys.path.insert(0, str(ARCHIVE_DIR))
 
 from monthly_chat_archive import archive_chat_windows
 
