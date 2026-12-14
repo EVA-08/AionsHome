@@ -198,17 +198,18 @@ def test_admin_dashboard_reports_activity_without_visitor_routes(admin_lounge):
     response = admin_lounge["client"].get("/admin")
 
     assert response.status_code == 200
-    assert "今日有活动" in response.text
+    assert "今日任务" in response.text
+    assert "今日访客" in response.text
     assert "模型调用" in response.text
-    assert "最新摘要" in response.text
-    assert "当前队列" in response.text
-    assert "资源暂停" in response.text
+    assert "最新访客记忆" in response.text
+    assert "排队" in response.text
+    assert "资源状态未知" in response.text
     assert "创建邀请" in response.text
     assert "青鸟" in response.text
     assert "剩余 6 / 10" in response.text
-    assert "额度恢复" in response.text
+    assert "状态与额度" in response.text
     assert "模型调用</span><strong>3" in response.text
-    assert "chat calls + summary attempts" in response.text
+    assert "聊天与记忆" in response.text
     assert admin_lounge["client"].post("/api/login", json={"key": "x"}).status_code == 404
 
 
@@ -242,7 +243,9 @@ def test_empty_dashboard_creates_an_unclaimed_invitation_atomically(admin_lounge
         connection.execute("DELETE FROM visitors")
         connection.execute("DELETE FROM audit_events")
 
-    response = admin_lounge["client"].post("/admin/api/invitations")
+    response = admin_lounge["client"].post(
+        "/admin/api/invitations", json={"visitor_kind": "human"}
+    )
 
     assert response.status_code == 201
     assert response.headers["Cache-Control"] == "no-store"
@@ -287,7 +290,7 @@ def test_invitation_rolls_back_when_audit_cannot_be_persisted(
     monkeypatch.setattr(service, "_audit", fail_audit)
     response = TestClient(
         admin_lounge["app"], raise_server_exceptions=False
-    ).post("/admin/api/invitations")
+    ).post("/admin/api/invitations", json={"visitor_kind": "human"})
 
     assert response.status_code == 500
     with admin_lounge["database"].connection() as connection:
@@ -366,8 +369,15 @@ def test_copy_controls_use_server_disclosure_before_clipboard_write(
         for index in range(len(script))
         if script.startswith("navigator.clipboard.writeText", index)
     ]
-    assert len(disclosure_calls) == len(clipboard_calls) == 2
-    assert all(disclosure < clipboard for disclosure, clipboard in zip(disclosure_calls, clipboard_calls))
+    assert len(disclosure_calls) == 3
+    assert len(clipboard_calls) == 4
+    for index, disclosure in enumerate(disclosure_calls):
+        next_disclosure = (
+            disclosure_calls[index + 1] if index + 1 < len(disclosure_calls) else len(script)
+        )
+        assert any(
+            disclosure < clipboard < next_disclosure for clipboard in clipboard_calls
+        )
     assert "key/copied" not in script
     assert "copyButton.disabled = true" not in script
     assert "已为复制而披露，但写入剪贴板失败" in script
@@ -388,8 +398,7 @@ def test_admin_dashboard_reads_persisted_resource_state_and_expires_it(admin_lou
     stale = TestClient(stale_app).get("/admin")
 
     assert "资源暂停" in paused.text
-    assert "已暂停" in paused.text
-    assert "状态过期" in stale.text
+    assert "资源状态未知" in stale.text
 
 
 def test_visitor_detail_shows_complete_history_summary_usage_and_latency(admin_lounge):
@@ -408,13 +417,13 @@ def test_visitor_detail_shows_complete_history_summary_usage_and_latency(admin_l
     assert "1,400 输入" in response.text
     assert "350 输出" in response.text
     assert "模型报告 usage" in response.text
-    assert "attempt 结果表示模型生成与内容校验" in response.text
+    assert "每一次实际调用都会留下记录" in response.text
     assert "summary-attempt-completed" in response.text
     assert "summary-attempt-failed" in response.text
     assert "completed" in response.text
     assert "failed" in response.text
     assert "1.00 秒" in response.text
-    assert "usage 未报告" in response.text
+    assert "已调用，用量未报告" in response.text
     assert "费用估算" not in response.text
     assert admin_lounge["raw_key"] not in response.text
     assert admin_lounge["raw_key"][-4:] in response.text
@@ -515,7 +524,7 @@ def test_chat_usage_totals_and_rows_only_claim_explicitly_reported_usage(admin_l
     zero_row = response.text.split("request-usage-zero", 1)[1].split("</tr>", 1)[0]
     assert "1,400 \u8f93\u5165" in response.text
     assert "350 \u8f93\u51fa" in response.text
-    assert "usage \u672a\u62a5\u544a" in unknown_row
+    assert "\u5df2\u8c03\u7528\uff0c\u7528\u91cf\u672a\u62a5\u544a" in unknown_row
     assert "9000" not in unknown_row
     assert "8000" not in unknown_row
     assert "\u2014" in unknown_row
@@ -583,9 +592,9 @@ def test_viewing_one_visitor_marks_only_their_summaries_read(admin_lounge):
     )
     after = admin_lounge["client"].get("/admin")
 
-    assert "未读摘要</span><strong>2" in before.text
+    assert "未读记忆</span><strong>2" in before.text
     assert viewed.status_code == 200
-    assert "未读摘要</span><strong>1" in after.text
+    assert "未读记忆</span><strong>1" in after.text
     with admin_lounge["database"].connection() as connection:
         rows = connection.execute(
             "SELECT visitor_id, delivered_at FROM notification_events ORDER BY id"
@@ -652,15 +661,14 @@ def test_expired_quota_is_presented_as_a_fresh_full_window(admin_lounge):
         json={"confirmation": "EXPORT"},
     ).json()
 
-    assert "剩余 10 / 10" in dashboard.text
-    assert "下一条消息开始新 24h 窗口" in dashboard.text
+    assert "剩余 15 / 15" in dashboard.text
     assert detail["quota_current"] == {
-        "limit_count": 10,
+        "limit_count": 15,
         "used_count": 0,
         "reserved_count": 0,
-        "remaining": 10,
+        "remaining": 15,
         "reset_at": None,
-        "message": "下一条消息开始新 24h 窗口",
+        "message": "下一条消息开始新 12 小时窗口",
     }
 
 
@@ -687,8 +695,8 @@ def test_today_visitors_uses_configured_local_day_and_activity(admin_lounge):
 
     response = TestClient(app).get("/admin")
 
-    assert "今日有活动" in response.text
-    assert "今日有活动</span><strong>1" in response.text
+    assert "今日访客" in response.text
+    assert "今日访客</span><strong>1" in response.text
 
 
 def test_dashboard_shows_readable_recent_security_and_admin_activity(admin_lounge):
@@ -746,7 +754,7 @@ def test_delete_warning_names_all_irrecoverable_related_data(admin_lounge):
         f"/admin/visitors/{admin_lounge['visitor_id']}"
     )
 
-    for label in ("消息", "摘要", "Key", "Session", "额度", "任务", "不可恢复"):
+    for label in ("聊天", "记忆", "Key", "Session", "额度", "任务", "不可恢复"):
         assert label in response.text
 
 
@@ -896,8 +904,8 @@ def test_delete_requires_exact_confirmation_and_is_audited(admin_lounge):
         deleted = connection.execute(
             "SELECT kind, payload FROM audit_events ORDER BY rowid DESC LIMIT 1"
         ).fetchone()
-    assert deleted[0] == "visitor_deleted"
-    assert visitor_id in deleted[1]
+    assert deleted[0] == "visitors_deleted"
+    assert '"count":1' in deleted[1]
 
 
 def test_admin_app_rejects_non_loopback_binding(admin_lounge):
@@ -995,9 +1003,11 @@ def test_reception_settings_page_saves_and_restores_all_global_fields(admin_loun
         "returning_welcome": "又见面了，{访客名字}",
         "quota_exhausted": "额度已用完。",
         "unsafe_request": "这项请求不合适。",
+        "credential_detected": "检测到疑似凭据。",
         "input_too_long": "请缩短消息。",
         "lounge_closed": "会客室休息中。",
         "system_unavailable": "暂时无法回复。",
+        "hourly_quota_limit": 20,
         "lounge_enabled": False,
         "idle_minutes": 30,
     }
@@ -1017,7 +1027,10 @@ def test_dashboard_shows_each_visitor_masked_key_and_copy_action(admin_lounge):
 
     assert page.status_code == 200
     assert admin_lounge["raw_key"][-4:] in page.text
-    assert f'data-copy-key="{admin_lounge["visitor_id"]}"' in page.text
+    assert (
+        f'data-key-command="copy" data-visitor-id="{admin_lounge["visitor_id"]}"'
+        in page.text
+    )
 
 
 def test_dashboard_reports_lightweight_lounge_runtime_metrics(admin_lounge):
@@ -1025,7 +1038,7 @@ def test_dashboard_reports_lightweight_lounge_runtime_metrics(admin_lounge):
 
     assert metrics["lounge_enabled"] is True
     assert metrics["active_generations"] == 0
-    assert metrics["today_completed"] == 1
-    assert metrics["today_failed"] == 0
-    assert metrics["reported_input_tokens"] == 1000
-    assert metrics["reported_output_tokens"] == 250
+    assert metrics["today_completed"] == 2
+    assert metrics["today_failed"] == 1
+    assert metrics["reported_input_tokens"] == 1400
+    assert metrics["reported_output_tokens"] == 350
