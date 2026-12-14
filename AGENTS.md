@@ -10,7 +10,9 @@ Five canonical triage roles, label strings unchanged. See `docs/agents/triage-la
 
 ### Domain docs
 
-Single-context: root `GLOSSARY.md` and `docs/adr/`. See `docs/agents/domain.md`.
+Multi-context: root `GLOSSARY-MAP.md` points at the core and Visitor Lounge
+glossaries; system-wide decisions live in `docs/adr/`, service decisions in the
+service's own `docs/adr/`. See `docs/agents/domain.md`.
 
 ### Provider architecture
 
