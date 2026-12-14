@@ -871,6 +871,17 @@ def _effective_models() -> dict[str, dict]:
                 "route_id": route["id"],
                 "route_name": route["name"],
             }
+    visible = SETTINGS.get("models_visible_providers")
+    if isinstance(visible, str):
+        visible = [visible]
+    if isinstance(visible, (list, tuple)):
+        allowed = {str(item).strip() for item in visible if str(item).strip()}
+        if allowed:
+            models = {
+                key: cfg
+                for key, cfg in models.items()
+                if str(cfg.get("provider") or "").strip() in allowed
+            }
     return models
 
 
@@ -926,10 +937,8 @@ def visible_models():
 
 
 def default_model_key() -> str:
-    """First visible model key; ``""`` when no model is registered."""
-    for key, _cfg in visible_models():
-        return key
-    return ""
+    """Operator default when configured, else the first visible model key."""
+    return resolve_model_key("")
 
 
 def resolve_model_key(model_key: str | None) -> str:

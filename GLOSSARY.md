@@ -42,6 +42,10 @@ _Avoid_: 旧接口、遗留 API
 用户在设置页选择的模型条目；一个 route 指向 Model Catalog 中的一个模型键。
 _Avoid_: 渠道、provider
 
+**Connor（第二 AI）**:
+小家里的第二位 AI 伴侣，独立于 Aion 的 actor；有自己的模型、人设、音色和记忆，可参与聊天室 1v1/群聊、自主行动、朋友圈、阅读批注和微信/QQ 接入。模型由 `connor_model` 配置，未配置时跟随操作者的聊天默认模型。
+_Avoid_: 第二模型、Codex 代理
+
 ## 配置与集成
 
 **Integration（集成）**:

@@ -292,10 +292,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(lifespan=lifespan)
 
-# 维修室 owns its routes and independent worker; companion chat is unchanged.
-from repair_routes import router as repair_router
-app.include_router(repair_router)
-
+# 维修室 is retired from this build: its modules stay in the tree for a
+# possible future generic executor, but the router is not registered.
 # Static files keep their existing URLs, so browsers must revalidate them. The
 # Android app additionally uses /api/client-assets to share verified objects
 # between LAN, Tailscale, and Cloudflare origins.

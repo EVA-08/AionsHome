@@ -33,14 +33,13 @@ def _resolve_connor_model(model_key: str | None = None) -> str:
     if configured and configured != "Codex":
         return configured
 
-    for key, cfg in catalog.items():
-        if cfg.get("provider") == "codex_cli":
-            return key
-    if requested:
-        return requested
-    if configured:
-        return configured
-    return "Codex"
+    # No implicit Codex fallback. When the operator runs without Codex, Connor
+    # follows the same operator default as the rest of the app (or returns the
+    # explicit request so the normal "unknown model" error is visible).
+    fallback = default_model_key()
+    if fallback:
+        return fallback
+    return requested or configured
 
 
 def _resolve_aion_chat_model(

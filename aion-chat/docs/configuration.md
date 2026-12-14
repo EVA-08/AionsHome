@@ -99,6 +99,38 @@ cp aion-chat/config.example.json aion-chat/data/config.json
 - 没有隐式跨 Provider 回退：Codex / FlowAI 生图失败不切线路等现有行为不变。每次尝试都单独记录用量；最终错误只列出尝试过的 Provider id，不包含任何密钥。
 - 这两个字段保存在 `config.json`；后续任何设置保存都会保留手写的值，清空为空对象即恢复迁移前行为。
 
+### 只启用自定义线路（单提供方部署）
+
+`models.visible_providers` 是可选的白名单；留空表示所有模型可见。设为
+`["custom_openai"]` 时，内置 Gemini/Vertex/Codex 与 ACP 目录都不会出现在
+可见模型列表里。adapter 代码仍然保留，只是不再被默认选中。示例：
+
+```json
+{
+  "models": {
+    "custom_routes": [{
+      "id": "grok",
+      "name": "xAI Grok",
+      "base_url": "https://api.x.ai/v1",
+      "models": [{
+        "key": "Grok-4.7",
+        "model": "grok-4.7",
+        "vision": true,
+        "audio": false,
+        "use_default_reasoning_effort": true
+      }]
+    }],
+    "defaults": {"chat": "Grok-4.7", "embedding": "custom_openai", "image": "openai_api"},
+    "fallbacks": {},
+    "visible_providers": ["custom_openai"]
+  }
+}
+```
+
+`default_model_key()` 会先读 `models.defaults.chat`，再退回第一个可见模型。
+自定义线路的密钥仍存 `secrets.json` 的
+`custom_model_routes.<route_id>.api_key`，不要写进 `config.json`。
+
 ## 一次性导入旧配置
 
 旧的 `settings.json`、`location_config.json`、`xhs_lite_config.json`、`home_assistant_mcp.json`、`mcp_servers.json` 等文件**运行时不再读取**。迁移只在操作者显式执行一次导入脚本时发生：

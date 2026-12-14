@@ -400,6 +400,22 @@ class ModelsConfig(_StrictModel):
     # empty means "use the existing core default" and never changes behavior.
     defaults: dict[str, str] = Field(default_factory=dict)
     fallbacks: dict[str, list[str]] = Field(default_factory=dict)
+    # Optional operator allowlist for the visible model catalog. An empty list
+    # keeps the historical behaviour (every composed model is visible); a
+    # non-empty list hides models whose provider is not named here.
+    visible_providers: list[str] = Field(default_factory=list)
+
+    @field_validator("visible_providers")
+    @classmethod
+    def _check_visible_providers(cls, value: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for item in value:
+            provider = str(item or "").strip()
+            if not provider:
+                raise ValueError("models.visible_providers 不能包含空值")
+            if provider not in cleaned:
+                cleaned.append(provider)
+        return cleaned
 
     @field_validator("image_provider")
     @classmethod
@@ -661,6 +677,7 @@ _FLAT_CONFIG_PATHS: dict[str, tuple[str, ...]] = {
     # the flat mapping exists so settings saves never drop hand-edited values.
     "models_defaults": ("models", "defaults"),
     "models_fallbacks": ("models", "fallbacks"),
+    "models_visible_providers": ("models", "visible_providers"),
 }
 
 # Flat keys stored as nested collections. They need custom splitting because

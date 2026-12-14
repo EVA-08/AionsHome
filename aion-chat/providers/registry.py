@@ -1708,7 +1708,12 @@ def build_registry(
     options = dict(transports or {})
     http = _http_client(options)
     embedding_http = _http_client(options, client=embedding_client)
-    resolved_catalog = catalog or ModelCatalog(models)
+    # Runtime callers pass the complete, already-filtered catalog. The
+    # built-in Gemini mirror is only a standalone convenience; merging it here
+    # would resurrect models the operator deliberately hid.
+    resolved_catalog = catalog or ModelCatalog(
+        models, include_builtins=models is None
+    )
     probe_options = dict(probes or {})
     # Directory roots feed the cheap readiness probes (Codex login dir, ACP
     # settings, integration paths); explicit ``probes`` values still win.

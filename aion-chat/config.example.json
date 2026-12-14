@@ -79,6 +79,7 @@
     "image_provider": "existing",
     "defaults": {},
     "fallbacks": {},
+    "visible_providers": [],
     "sentinel": {
       "route": "original",
       "base_url": "",
