@@ -26,6 +26,11 @@ _INTAKE_WORDS = re.compile(r'入库|采购|进货|补货|收货|到货|买回|�
 _KITCHEN_WORDS = re.compile(r'冰箱|食材|库存|补货|做饭|吃|喝|午餐|晚餐|早餐|午饭|晚饭|黄瓜|青椒|西兰花|肥牛|鱼丸|虾|鸡蛋|玉米|牛奶|酸奶|鸡胸|蔬菜|冷冻|解冻|剩.{0,8}(?:盒|袋|根|颗|个)|(?:半|一|两|二|三|四|\d+)\s*(?:盒|袋|根|颗)')
 
 
+def is_running() -> bool:
+    """True while the kitchen sentinel worker is consuming jobs."""
+    return _worker is not None and not _worker.done()
+
+
 def candidate(text):
     text = text or ''
     return bool(_KITCHEN_WORDS.search(text) or _INTAKE_WORDS.search(text) or
@@ -111,7 +116,7 @@ async def enqueue_event(event, *, expected_generation=None, wake=True):
 
 
 def observe_message_event(event):
-    if not kitchen.enabled() or event.get('type') not in ('msg_created','chatroom_msg_created'):
+    if not is_running() or not kitchen.enabled() or event.get('type') not in ('msg_created','chatroom_msg_created'):
         return
     source_generation = kitchen.generation()
     async def enqueue():

@@ -4,7 +4,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import aiosqlite
 from chat_runtime import codex as chat_codex
@@ -36,6 +36,40 @@ class PostSentinelTests(unittest.IsolatedAsyncioTestCase):
 
     def connect(self):
         return aiosqlite.connect(self.db_path)
+
+    def test_observe_message_event_skips_enqueue_when_no_worker_runs(self):
+        import kitchen_sentinel
+        import sentinel_dispatch
+
+        event = {'type': 'msg_created', 'data': {}}
+        sentinel_dispatch._enqueue_tasks.clear()
+        try:
+            with patch.object(self.service, '_worker', None), \
+                 patch.object(kitchen_sentinel, '_worker', None), \
+                 patch.object(sentinel_dispatch, 'enqueue_event', AsyncMock()) as enqueue:
+                sentinel_dispatch.observe_message_event(event)
+            enqueue.assert_not_awaited()
+            self.assertEqual(sentinel_dispatch._enqueue_tasks, set())
+        finally:
+            sentinel_dispatch._enqueue_tasks.clear()
+
+    async def test_observe_message_event_enqueues_when_a_worker_runs(self):
+        import kitchen_sentinel
+        import sentinel_dispatch
+
+        worker = Mock()
+        worker.done.return_value = False
+        event = {'type': 'msg_created', 'data': {}}
+        sentinel_dispatch._enqueue_tasks.clear()
+        try:
+            with patch.object(self.service, '_worker', worker), \
+                 patch.object(kitchen_sentinel, '_worker', None), \
+                 patch.object(sentinel_dispatch, 'enqueue_event', AsyncMock()) as enqueue:
+                sentinel_dispatch.observe_message_event(event)
+                await sentinel_dispatch.flush_enqueued()
+            enqueue.assert_awaited_once_with(event)
+        finally:
+            sentinel_dispatch._enqueue_tasks.clear()
 
     async def message(self, msg_id='one', *, text='明天要取药', scope='private', ts=None):
         ts = ts or time.time()
