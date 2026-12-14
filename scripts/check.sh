@@ -22,6 +22,20 @@ if [ "$timeout_seconds" -le 0 ]; then
     exit 2
 fi
 
+# Soft wall-clock budget for the default suite. Exceeding it prints a warning
+# with the slowest durations; it does not fail the gate (slower machines).
+budget_seconds=${AIONSHOME_TEST_BUDGET_SECONDS:-600}
+case "$budget_seconds" in
+    ''|*[!0-9]*)
+        echo "check.sh: AIONSHOME_TEST_BUDGET_SECONDS must be a positive integer." >&2
+        exit 2
+        ;;
+esac
+if [ "$budget_seconds" -le 0 ]; then
+    echo "check.sh: AIONSHOME_TEST_BUDGET_SECONDS must be a positive integer." >&2
+    exit 2
+fi
+
 python=${AIONSHOME_PYTHON:-}
 if [ -z "$python" ]; then
     if [ -x "$repo_root/.venv/Scripts/python.exe" ]; then
@@ -92,13 +106,19 @@ PY
 cd "$app_dir"
 
 echo "==> Default test suite"
+default_start=$(date +%s)
 set +e
-run_with_timeout "$python" -m pytest -m "$default_selection" -q -p no:cacheprovider "$@"
+run_with_timeout "$python" -m pytest -m "$default_selection" -q -p no:cacheprovider --durations=25 "$@"
 default_status=$?
 set -e
+default_elapsed=$(( $(date +%s) - default_start ))
 if [ "$default_status" -ne 0 ]; then
     echo "check.sh: default test suite failed (exit $default_status)." >&2
     exit "$default_status"
+fi
+echo "check.sh: default suite finished in ${default_elapsed}s (budget ${budget_seconds}s)."
+if [ "$default_elapsed" -gt "$budget_seconds" ]; then
+    echo "check.sh: default suite exceeded its ${budget_seconds}s budget; see the slowest durations above." >&2
 fi
 
 echo "==> Smoke suite"

@@ -26,3 +26,9 @@ Catalog is composed on demand from the effective config snapshot
 (`SystemLogUsageSink`). See `docs/providers.md`,
 `docs/architecture/p6-chat-runtime.md` and
 `docs/adr/0001-capability-provider-layer.md`.
+
+### Testing
+
+Iterate with the affected pytest files from `aion-chat/`; run the full gate
+(`scripts/check.ps1` or `scripts/check.sh`) before a PR. See
+`aion-chat/TESTING.md`.

@@ -38,3 +38,26 @@ def test_posix_check_rejects_non_positive_or_non_numeric_timeout(tmp_path, value
 
     assert result.returncode == 2, result.stdout + result.stderr
     assert "AIONSHOME_TEST_TIMEOUT_SECONDS must be a positive integer" in result.stderr
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "abc"])
+def test_posix_check_rejects_non_positive_or_non_numeric_budget(tmp_path, value):
+    sh = shutil.which("sh")
+    if not sh:
+        pytest.skip("POSIX sh is not available")
+
+    env = dict(os.environ)
+    env["AIONSHOME_TEST_BUDGET_SECONDS"] = value
+    env["AIONSHOME_PYTHON"] = str(tmp_path / "missing-python")
+
+    result = subprocess.run(
+        [sh, str(CHECK_SH)],
+        cwd=str(REPO_ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "AIONSHOME_TEST_BUDGET_SECONDS must be a positive integer" in result.stderr

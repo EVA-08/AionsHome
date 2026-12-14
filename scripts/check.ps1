@@ -18,6 +18,18 @@ if ($env:AIONSHOME_TEST_TIMEOUT_SECONDS) {
     $timeoutSeconds = $parsed
 }
 
+# Soft wall-clock budget for the default suite. Exceeding it prints a warning
+# with the slowest durations; it does not fail the gate (slower machines).
+$budgetSeconds = 600
+if ($env:AIONSHOME_TEST_BUDGET_SECONDS) {
+    $parsed = 0
+    if (-not [int]::TryParse($env:AIONSHOME_TEST_BUDGET_SECONDS, [ref]$parsed) -or $parsed -le 0) {
+        Write-Host 'AIONSHOME_TEST_BUDGET_SECONDS must be a positive integer.' -ForegroundColor Red
+        exit 2
+    }
+    $budgetSeconds = $parsed
+}
+
 function Resolve-Python {
     param([string]$Requested)
     if ($Requested) {
@@ -93,10 +105,17 @@ if ($LASTEXITCODE -ne 0) {
 $pytestArgs = @($args)
 
 Write-Host '==> Default test suite'
-$defaultStatus = Invoke-Pytest -Arguments (@('-m', 'pytest', '-m', $defaultSelection, '-q', '-p', 'no:cacheprovider') + $pytestArgs) -TimeoutSeconds $timeoutSeconds
+$defaultTimer = [System.Diagnostics.Stopwatch]::StartNew()
+$defaultStatus = Invoke-Pytest -Arguments (@('-m', 'pytest', '-m', $defaultSelection, '-q', '-p', 'no:cacheprovider', '--durations=25') + $pytestArgs) -TimeoutSeconds $timeoutSeconds
+$defaultTimer.Stop()
+$defaultElapsed = [math]::Round($defaultTimer.Elapsed.TotalSeconds, 1)
 if ($defaultStatus -ne 0) {
     Write-Host ("check.ps1: default test suite failed (exit {0})." -f $defaultStatus) -ForegroundColor Red
     exit $defaultStatus
+}
+Write-Host ("check.ps1: default suite finished in {0}s (budget {1}s)." -f $defaultElapsed, $budgetSeconds)
+if ($defaultElapsed -gt $budgetSeconds) {
+    Write-Host ("check.ps1: default suite exceeded its {0}s budget; see the slowest durations above." -f $budgetSeconds) -ForegroundColor Yellow
 }
 
 Write-Host '==> Smoke suite'

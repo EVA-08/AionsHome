@@ -7,6 +7,7 @@
 # Usage: scripts/check-lounge.ps1 [extra pytest args...]
 # Env:   AIONSHOME_LOUNGE_PYTHON       override the Lounge interpreter
 #        AIONSHOME_LOUNGE_TEST_TIMEOUT_SECONDS  total wall-clock bound (default 900)
+#        AIONSHOME_LOUNGE_TEST_BUDGET_SECONDS   soft suite budget (default 600)
 
 $ErrorActionPreference = 'Stop'
 $Python = $env:AIONSHOME_LOUNGE_PYTHON
@@ -22,6 +23,17 @@ if ($env:AIONSHOME_LOUNGE_TEST_TIMEOUT_SECONDS) {
         exit 2
     }
     $timeoutSeconds = $parsed
+}
+
+# Soft wall-clock budget; exceeding it prints a warning with top durations.
+$budgetSeconds = 600
+if ($env:AIONSHOME_LOUNGE_TEST_BUDGET_SECONDS) {
+    $parsed = 0
+    if (-not [int]::TryParse($env:AIONSHOME_LOUNGE_TEST_BUDGET_SECONDS, [ref]$parsed) -or $parsed -le 0) {
+        Write-Host 'AIONSHOME_LOUNGE_TEST_BUDGET_SECONDS must be a positive integer.' -ForegroundColor Red
+        exit 2
+    }
+    $budgetSeconds = $parsed
 }
 
 function Resolve-LoungePython {
@@ -110,9 +122,16 @@ Write-Host '==> Visitor Lounge test suite'
 # -v makes pytest print the full node id before a test starts. pytest-timeout's
 # thread method terminates the process on timeout, so this is what names the
 # hung test in the output (a quiet run only prints the file path).
-$status = Invoke-LoungePytest -Arguments (@('-m', 'pytest', '-v', '-p', 'no:cacheprovider') + $args) -TimeoutSeconds $timeoutSeconds
+$timer = [System.Diagnostics.Stopwatch]::StartNew()
+$status = Invoke-LoungePytest -Arguments (@('-m', 'pytest', '-v', '-p', 'no:cacheprovider', '--durations=25') + $args) -TimeoutSeconds $timeoutSeconds
+$timer.Stop()
 if ($status -ne 0) {
     Write-Host ("check-lounge.ps1: Lounge test suite failed (exit {0})." -f $status) -ForegroundColor Red
     exit $status
+}
+$elapsed = [math]::Round($timer.Elapsed.TotalSeconds, 1)
+Write-Host ("check-lounge.ps1: Lounge suite finished in {0}s (budget {1}s)." -f $elapsed, $budgetSeconds)
+if ($elapsed -gt $budgetSeconds) {
+    Write-Host ("check-lounge.ps1: Lounge suite exceeded its {0}s budget; see the slowest durations above." -f $budgetSeconds) -ForegroundColor Yellow
 }
 exit 0
