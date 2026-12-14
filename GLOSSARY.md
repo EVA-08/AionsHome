@@ -1,5 +1,7 @@
 # AionsHome 领域词汇
 
+> 本仓库是多 context；完整地图见 `GLOSSARY-MAP.md`。本文件只覆盖 AionsHome core。
+
 本仓库是本地优先的 AI 陪伴小家：`aion-chat` 后端、静态前端、Android 壳与若干独立服务。以下术语用于重构后的 provider / config 边界。
 
 ## Provider 与模型
