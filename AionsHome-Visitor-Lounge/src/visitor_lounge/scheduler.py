@@ -779,7 +779,19 @@ class GenerationScheduler:
         state: str,
         refund_reason: str,
     ) -> None:
-        self.quota.refund_failed_generation(ticket.request_id, refund_reason)
+        try:
+            if ticket.visible_text:
+                # Partial text is never charged or surfaced as a host reply.
+                self.quota.refund_failed_generation(
+                    ticket.request_id, refund_reason
+                )
+            else:
+                self.quota.refund_once(ticket.request_id, refund_reason)
+        except Exception:
+            # A refund callback may raise after its database commit. The
+            # ticket must still be finalized and the worker must continue
+            # serving the next visitor.
+            pass
         message_id = None if ticket.request is None else ticket.request.message_id
         self._persist_failed_status(ticket.job_id, message_id, state)
 

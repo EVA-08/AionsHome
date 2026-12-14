@@ -779,12 +779,9 @@ async def test_terminal_ticket_history_is_bounded_and_sensitive_prompt_is_droppe
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    ("visible_text", "expected_used", "expect_refund"),
-    [("", 0, True), ("part", 1, False)],
-)
-async def test_failure_refunds_only_when_no_text_was_visible(
-    database, quota, visitors, visible_text, expected_used, expect_refund
+@pytest.mark.parametrize("visible_text", ["", "part"])
+async def test_failure_always_refunds_even_after_partial_text(
+    database, quota, visitors, visible_text
 ):
     scheduler = GenerationScheduler(
         database=database,
@@ -800,7 +797,7 @@ async def test_failure_refunds_only_when_no_text_was_visible(
         scheduler._finish_after_error(ticket, "failed", "duplicate_callback")
 
         assert (result.state, result.visible_text) == ("failed", visible_text)
-        assert quota.state(request.visitor_id).used == expected_used
+        assert quota.state(request.visitor_id).used == 0
         with database.connection() as conn:
             row = conn.execute(
                 """
@@ -817,14 +814,14 @@ async def test_failure_refunds_only_when_no_text_was_visible(
                 (request.job_id,),
             ).fetchone()
         assert row[:2] == ("failed", visible_text)
-        assert (row[2] is not None) is expect_refund
+        assert row[2] is not None
         assert call == (0, 0, 0)
         host_replies = [
             message.content
             for message in MessageRepository(database).recent(request.visitor_id)
             if message.sender == "host"
         ]
-        assert host_replies == ([visible_text] if visible_text else [])
+        assert host_replies == []
     finally:
         await scheduler.shutdown()
 
@@ -1069,7 +1066,7 @@ async def test_start_cleans_up_abandoned_persisted_jobs(database, quota, visitor
 
     assert quota.state(queued.visitor_id).reserved == 0
     assert quota.state(running_without_text.visitor_id).used == 0
-    assert quota.state(running_with_text.visitor_id).used == 1
+    assert quota.state(running_with_text.visitor_id).used == 0
     with database.connection() as conn:
         rows = conn.execute(
             "SELECT status FROM generation_jobs ORDER BY request_id"
@@ -1081,4 +1078,4 @@ async def test_start_cleans_up_abandoned_persisted_jobs(database, quota, visitor
             running_with_text.visitor_id
         )
         if message.sender == "host"
-    ] == ["visible"]
+    ] == []
