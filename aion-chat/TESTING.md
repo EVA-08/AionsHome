@@ -164,7 +164,7 @@ not requires_cli and not requires_network and not requires_playwright and not sl
 - thread 模式无法中断阻塞在子进程里的测试（例如 `subprocess.run(["node", "-e", ...])`），
   因此 `check` 脚本再加一层 OS 级超时：每个 pytest 阶段（默认套件、smoke 各算一轮）
   默认 1800 秒，超时后杀掉整个进程树。该默认值覆盖了 spec 记录的最慢实测值
-  （1308.66 秒），正常情况下无需再手动覆盖超时。可用环境变量覆盖：
+  （1326.86 秒，并发负载；安静重跑为 1308.66 秒），正常情况下无需再手动覆盖超时。可用环境变量覆盖：
 
   ```bash
   AIONSHOME_TEST_TIMEOUT_SECONDS=1800 scripts/check.sh

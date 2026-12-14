@@ -310,9 +310,9 @@ def test_chat_uses_one_rolling_memory_that_is_updated_in_place(lounge):
         second_job, "rolling-memory", {}, NOW.replace(microsecond=1)
     )
 
-    assert [memory.text for memory in background.recent_summaries(visitor_id)] == [
-        "rolling-memory"
-    ]
+    memories = background.recent_summaries(visitor_id, limit=10)
+    assert len(memories) == 1
+    assert [memory.text for memory in memories] == ["rolling-memory"]
 
     sent = lounge["client"].post(
         "/api/messages",

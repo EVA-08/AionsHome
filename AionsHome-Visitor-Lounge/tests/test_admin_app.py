@@ -136,9 +136,9 @@ def admin_lounge(database, tmp_path):
             INSERT INTO quota_windows
                 (id, visitor_id, limit_count, used_count, reserved_count,
                  started_at, ends_at)
-            VALUES ('quota-seeded', ?, 10, 4, 0, ?, ?)
+            VALUES ('quota-seeded', ?, 15, 9, 0, ?, ?)
             """,
-            (visitor_id, NOW.isoformat(), (NOW + timedelta(hours=24)).isoformat()),
+            (visitor_id, NOW.isoformat(), (NOW + timedelta(hours=12)).isoformat()),
         )
         connection.execute(
             """
@@ -206,7 +206,7 @@ def test_admin_dashboard_reports_activity_without_visitor_routes(admin_lounge):
     assert "资源状态未知" in response.text
     assert "创建邀请" in response.text
     assert "青鸟" in response.text
-    assert "剩余 6 / 10" in response.text
+    assert "剩余 6 / 15" in response.text
     assert "状态与额度" in response.text
     assert "模型调用</span><strong>3" in response.text
     assert "聊天与记忆" in response.text
