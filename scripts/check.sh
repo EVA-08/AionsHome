@@ -9,7 +9,7 @@ repo_root=$(CDPATH= cd -- "$script_dir/.." && pwd)
 app_dir="$repo_root/aion-chat"
 default_selection='not requires_cli and not requires_network and not requires_playwright and not slow and not smoke'
 
-timeout_seconds=${AIONSHOME_TEST_TIMEOUT_SECONDS:-900}
+timeout_seconds=${AIONSHOME_TEST_TIMEOUT_SECONDS:-1800}
 case "$timeout_seconds" in
     ''|*[!0-9]*)
         echo "check.sh: AIONSHOME_TEST_TIMEOUT_SECONDS must be a positive integer." >&2

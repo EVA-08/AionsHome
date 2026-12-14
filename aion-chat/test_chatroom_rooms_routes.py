@@ -78,7 +78,22 @@ def test_update_room_accepts_context_limit_and_legacy_context_minutes(app_client
     assert fetched["context_limit"] == 55
 
 
-def test_room_settings_get_and_patch_are_aggregate(app_client):
+def test_room_settings_get_and_patch_are_aggregate(app_client, monkeypatch):
+    from services import chatroom_rooms
+
+    def close_background_task(coroutine, *, background=False):
+        # The settings save fires its websocket broadcasts as untracked
+        # background tasks.  ``app_client`` uses a bare ``TestClient``, so each
+        # request's portal loop closes as soon as the response returns; a task
+        # still opening its aiosqlite connection would be cancelled with the
+        # loop and its worker thread would later report "Event loop is closed".
+        # The broadcasts are outside this HTTP-contract assertion, so release
+        # them deterministically instead of detaching them from the loop.
+        coroutine.close()
+
+    monkeypatch.setattr(
+        chatroom_rooms, "spawn_generation_task", close_background_task
+    )
     room = _create_room(app_client)
 
     settings = app_client.get(f"/api/chatroom/rooms/{room['id']}/settings")
