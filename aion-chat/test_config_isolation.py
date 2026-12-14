@@ -321,3 +321,25 @@ def test_app_client_fixture_serves_requests_on_the_isolated_database(
 
     assert response.status_code == 200
     assert isinstance(response.json(), dict)
+
+
+def test_project_module_scan_reuses_cached_modules(monkeypatch):
+    """The teardown scan must not re-resolve every module after every test."""
+    import conftest
+
+    base_dir = Path(config.BASE_DIR)
+    list(conftest._project_modules(base_dir))  # warm the cache
+
+    calls = 0
+    original_resolve = Path.resolve
+
+    def counting_resolve(self, *args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return original_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", counting_resolve)
+    modules = list(conftest._project_modules(base_dir))
+
+    assert modules
+    assert calls <= 1, f"cached scan resolved {calls} paths"

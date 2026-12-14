@@ -46,6 +46,19 @@ scripts/check.sh -k test_pytest_markers
 scripts\check.ps1 -k test_pytest_markers
 ```
 
+## 快速循环
+
+改动集中在少数模块时，先在 `aion-chat` 下跑受影响文件，避免每次等完整门禁：
+
+```bash
+cd aion-chat
+python -m pytest test_foo.py test_bar.py -q
+```
+
+提交前再跑完整门禁。默认套件会输出最慢的 25 个用例（`--durations=25`）；
+超过 `AIONSHOME_TEST_BUDGET_SECONDS`（默认 600 秒）时门禁会打印警告，但不会失败。
+需要更严格的本地预算时，把这个环境变量调小即可。
+
 ## smoke 命令
 
 smoke 不混进默认套件，单独运行：

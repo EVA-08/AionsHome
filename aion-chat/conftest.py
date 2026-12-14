@@ -14,6 +14,7 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -30,26 +31,54 @@ atexit.register(shutil.rmtree, _SESSION_DATA_DIR, ignore_errors=True)
 _TRACKED_DATA_ROOTS: set[Path] = {_SESSION_DATA_DIR.resolve()}
 
 
+# Module identity -> whether the module belongs to this project. Cache both
+# answers: re-resolving every stdlib/site-packages module is the cost we are
+# avoiding. The object map keeps ids unique (a collected module's id could
+# otherwise be reused).
+_PROJECT_MODULE_CACHE: dict[int, bool] = {}
+_PROJECT_MODULE_OBJECTS: dict[int, ModuleType] = {}
+
+
 def _project_modules(base_dir: Path):
     """Yield already-imported production modules that live in this tree.
 
     Test modules are skipped: they may intentionally snapshot the previous
     path for comparison, and rebinding those snapshots would defeat the test.
+    Results are cached by module identity, so the teardown hook pays only for
+    modules imported since the previous scan.
     """
     base_dir = base_dir.resolve()
+    live: list[ModuleType] = []
     for module in list(sys.modules.values()):
+        if module is None:
+            continue
+        live.append(module)
+        module_id = id(module)
+        if module_id in _PROJECT_MODULE_CACHE:
+            continue
         module_file = getattr(module, "__file__", None)
         if not module_file:
-            continue
-        name = getattr(module, "__name__", "") or ""
-        if name == "conftest" or name.split(".")[-1].startswith("test_"):
-            continue
-        try:
-            path = Path(module_file).resolve()
-        except OSError:
-            continue
-        if path == base_dir or base_dir in path.parents:
-            yield module
+            is_project = False
+        else:
+            name = getattr(module, "__name__", "") or ""
+            is_test = name == "conftest" or name.split(".")[-1].startswith("test_")
+            if is_test:
+                is_project = False
+            else:
+                try:
+                    path = Path(module_file).resolve()
+                except OSError:
+                    is_project = False
+                else:
+                    is_project = path == base_dir or base_dir in path.parents
+        _PROJECT_MODULE_CACHE[module_id] = is_project
+        _PROJECT_MODULE_OBJECTS[module_id] = module
+
+    live_ids = {id(module) for module in live}
+    for stale_id in set(_PROJECT_MODULE_CACHE) - live_ids:
+        _PROJECT_MODULE_CACHE.pop(stale_id, None)
+        _PROJECT_MODULE_OBJECTS.pop(stale_id, None)
+    return (module for module in live if _PROJECT_MODULE_CACHE[id(module)])
 
 
 def _relative_under_tracked_root(path: Path) -> Path | None:
