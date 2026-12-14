@@ -23,6 +23,7 @@ from visitor_lounge.quota import QuotaService
 from visitor_lounge.repository import MessageRepository, VisitorRepository
 from visitor_lounge.settings import Settings
 from visitor_lounge.visitor_app import create_visitor_app
+from visitor_lounge.visitor_service import VisitorService
 
 
 NOW = datetime(2026, 8, 6, 12, 0, tzinfo=timezone.utc)
@@ -198,7 +199,7 @@ def test_initialize_upgrades_old_job_status_constraint_for_recovery(database) ->
         ).fetchone() == ("closing",)
 
 
-def test_startup_recovery_persists_partial_reply_once_without_refunding_usage(
+def test_startup_recovery_refunds_and_discards_partial_reply(
     tmp_path, database
 ) -> None:
     settings = _settings(tmp_path, database)
@@ -232,17 +233,16 @@ def test_startup_recovery_persists_partial_reply_once_without_refunding_usage(
     assert container.startup_recovery() == 1
     assert container.startup_recovery() == 0
 
+    # A failed generation always refunds and never persists a partial host reply.
     history = messages.recent(visitor_id, limit=10)
-    assert [(message.sender, message.content) for message in history] == [
-        ("visitor", "访客原消息"),
-        ("host", "已经生成的部分回复"),
-    ]
-    assert quota.state(visitor_id).used == 1
-    assert quota.state(visitor_id).reserved == 0
+    assert history == []
+    state = quota.state(visitor_id)
+    assert state.used == 0
+    assert state.reserved == 0
     with database.connection() as connection:
         job = connection.execute(
             """
-            SELECT status, response_message_id, refunded_at
+            SELECT status, response_message_id, refunded_at, refund_reason
             FROM generation_jobs WHERE id = ?
             """,
             (reservation.job_id,),
@@ -251,15 +251,23 @@ def test_startup_recovery_persists_partial_reply_once_without_refunding_usage(
             "SELECT completed_at FROM model_calls WHERE job_id = ?",
             (reservation.job_id,),
         ).fetchone()
+        visitor_message = connection.execute(
+            "SELECT delivery_status FROM messages WHERE visitor_id = ? AND sender = 'visitor'",
+            (visitor_id,),
+        ).fetchone()
         host_count = connection.execute(
             "SELECT COUNT(*) FROM messages WHERE visitor_id = ? AND sender = 'host'",
             (visitor_id,),
         ).fetchone()[0]
-    assert job[0] == "interrupted"
-    assert job[1] == history[-1].id
-    assert job[2] is None
+    assert job == (
+        "interrupted",
+        None,
+        NOW.isoformat(),
+        "startup_recovery",
+    )
     assert model_call == (NOW.isoformat(),)
-    assert host_count == 1
+    assert visitor_message == ("failed",)
+    assert host_count == 0
 
 
 def test_two_apps_expose_only_their_own_routes(tmp_path, database) -> None:
@@ -348,7 +356,9 @@ def test_visitor_lifespan_recovers_then_starts_and_stops_owned_dependencies(
     settings = _settings(tmp_path, database)
     events: list[str] = []
 
-    class Service:
+    # A real VisitorService subclass keeps the production type guard in
+    # create_mcp_server intact while recording lifecycle ordering.
+    class Service(VisitorService):
         async def start(self):
             events.append("service.start")
 
@@ -366,9 +376,9 @@ def test_visitor_lifespan_recovers_then_starts_and_stops_owned_dependencies(
         settings,
         database,
         codex_adapter=NoCallAdapter(),
-        visitor_service=Service(),
         background=Background(),
     )
+    container.visitor_service = Service(container)
     original_recovery = container.startup_recovery
 
     def recover():
@@ -662,9 +672,18 @@ def _diagnose_fixture_project(
     )
     local_codex.parent.mkdir(parents=True)
     local_codex.write_text("// fixture", encoding="utf-8")
-    aionshome_python = aionshome / ".venv/Scripts/python.exe"
-    aionshome_python.parent.mkdir(parents=True)
-    os.link(sys.executable, aionshome_python)
+    aionshome_venv = aionshome / ".venv"
+    aionshome_python = aionshome_venv / "Scripts/python.exe"
+    if not aionshome_python.is_file():
+        # A hard link fails when pytest's tmp_path and the interpreter live on
+        # different Windows drives, so build a throwaway venv instead.
+        subprocess.run(
+            [sys.executable, "-m", "venv", "--without-pip", str(aionshome_venv)],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
     chat_home = aionshome / "fixture-chat-home"
     chat_home.mkdir()
     (chat_home / "auth.json").write_text("{}", encoding="utf-8")
