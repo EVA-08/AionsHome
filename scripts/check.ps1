@@ -8,7 +8,7 @@ $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $appDir = Join-Path $repoRoot 'aion-chat'
 $defaultSelection = 'not requires_cli and not requires_network and not requires_playwright and not slow and not smoke'
 
-$timeoutSeconds = 900
+$timeoutSeconds = 1800
 if ($env:AIONSHOME_TEST_TIMEOUT_SECONDS) {
     $parsed = 0
     if (-not [int]::TryParse($env:AIONSHOME_TEST_TIMEOUT_SECONDS, [ref]$parsed) -or $parsed -le 0) {

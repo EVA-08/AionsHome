@@ -41,6 +41,11 @@ def enabled() -> bool:
     return is_capability_enabled('post_sentinel')
 
 
+def is_running() -> bool:
+    """True while the durable post-sentinel worker is consuming jobs."""
+    return _worker is not None and not _worker.done()
+
+
 def _profile_user_name():
     return (load_worldbook().get('user_name') or '').strip() or '你'
 
@@ -292,7 +297,7 @@ async def enqueue_event(event: dict, *, wake=True):
 
 def observe_message_event(event: dict):
     """A synchronous side hook: no waiting, and no inherited chat cancellation context."""
-    if _worker is None or event.get('type') not in ('msg_created', 'chatroom_msg_created'):
+    if not is_running() or event.get('type') not in ('msg_created', 'chatroom_msg_created'):
         return
     task = asyncio.create_task(_safe_enqueue(event), context=contextvars.Context())
     _enqueue_tasks.add(task)

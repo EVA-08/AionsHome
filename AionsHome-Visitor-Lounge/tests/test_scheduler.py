@@ -22,6 +22,8 @@ from visitor_lounge.scheduler import (
     VisitorAlreadyQueued,
 )
 
+from _async_support import bounded
+
 
 NOW = datetime(2026, 8, 6, 10, 0, tzinfo=timezone.utc)
 
@@ -57,7 +59,7 @@ class ControlledAdapter:
     async def generate(self, request: GenerationRequest):
         release = self.releases.setdefault(request.job_id, asyncio.Event())
         await self.started.put(request.visitor_id)
-        await release.wait()
+        await bounded(release.wait())
         yield GenerationChunk(kind="completed")
 
     def release(self, job_id: str) -> None:
@@ -133,7 +135,7 @@ class SuccessfulAdapter:
                 "SELECT status FROM generation_jobs WHERE id = ?", (request.job_id,)
             ).fetchone()[0] == "running"
         self.entered.set()
-        await self.release.wait()
+        await bounded(self.release.wait())
         yield GenerationChunk(kind="text", text="hel")
         yield GenerationChunk(kind="text", text="lo")
         yield GenerationChunk(kind="completed")
@@ -402,7 +404,7 @@ async def test_low_priority_lease_atomically_holds_slot_while_new_chat_waits(
 
     async def summary_work() -> None:
         summary_started.set()
-        await release_summary.wait()
+        await bounded(release_summary.wait())
 
     try:
         summary_task = asyncio.create_task(scheduler.run_low_priority(summary_work))
@@ -779,12 +781,9 @@ async def test_terminal_ticket_history_is_bounded_and_sensitive_prompt_is_droppe
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    ("visible_text", "expected_used", "expect_refund"),
-    [("", 0, True), ("part", 1, False)],
-)
-async def test_failure_refunds_only_when_no_text_was_visible(
-    database, quota, visitors, visible_text, expected_used, expect_refund
+@pytest.mark.parametrize("visible_text", ["", "part"])
+async def test_failure_always_refunds_even_after_partial_text(
+    database, quota, visitors, visible_text
 ):
     scheduler = GenerationScheduler(
         database=database,
@@ -800,7 +799,7 @@ async def test_failure_refunds_only_when_no_text_was_visible(
         scheduler._finish_after_error(ticket, "failed", "duplicate_callback")
 
         assert (result.state, result.visible_text) == ("failed", visible_text)
-        assert quota.state(request.visitor_id).used == expected_used
+        assert quota.state(request.visitor_id).used == 0
         with database.connection() as conn:
             row = conn.execute(
                 """
@@ -817,14 +816,14 @@ async def test_failure_refunds_only_when_no_text_was_visible(
                 (request.job_id,),
             ).fetchone()
         assert row[:2] == ("failed", visible_text)
-        assert (row[2] is not None) is expect_refund
+        assert row[2] is not None
         assert call == (0, 0, 0)
         host_replies = [
             message.content
             for message in MessageRepository(database).recent(request.visitor_id)
             if message.sender == "host"
         ]
-        assert host_replies == ([visible_text] if visible_text else [])
+        assert host_replies == []
     finally:
         await scheduler.shutdown()
 
@@ -992,7 +991,7 @@ async def test_shutdown_is_bounded_while_stubborn_low_priority_owner_remains(
         owner_started.set()
         while not release_owner.is_set():
             try:
-                await release_owner.wait()
+                await bounded(release_owner.wait())
             except asyncio.CancelledError:
                 cancellation_suppressed.set()
 
@@ -1000,7 +999,7 @@ async def test_shutdown_is_bounded_while_stubborn_low_priority_owner_remains(
         second_started.set()
 
     owner_task = asyncio.create_task(scheduler.run_low_priority(stubborn_owner))
-    await owner_started.wait()
+    await bounded(owner_started.wait())
     try:
         await scheduler.shutdown()
 
@@ -1069,7 +1068,7 @@ async def test_start_cleans_up_abandoned_persisted_jobs(database, quota, visitor
 
     assert quota.state(queued.visitor_id).reserved == 0
     assert quota.state(running_without_text.visitor_id).used == 0
-    assert quota.state(running_with_text.visitor_id).used == 1
+    assert quota.state(running_with_text.visitor_id).used == 0
     with database.connection() as conn:
         rows = conn.execute(
             "SELECT status FROM generation_jobs ORDER BY request_id"
@@ -1081,4 +1080,4 @@ async def test_start_cleans_up_abandoned_persisted_jobs(database, quota, visitor
             running_with_text.visitor_id
         )
         if message.sender == "host"
-    ] == ["visible"]
+    ] == []

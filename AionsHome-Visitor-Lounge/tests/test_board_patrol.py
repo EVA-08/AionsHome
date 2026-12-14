@@ -9,6 +9,8 @@ from visitor_lounge.board import BoardRepository
 from visitor_lounge.database import Database
 from visitor_lounge.repository import VisitorRepository
 
+from _async_support import bounded
+
 
 @pytest.fixture
 def board_home(tmp_path, monkeypatch):
@@ -342,12 +344,12 @@ def test_duplicate_inspection_is_skipped_without_blocking_other_actor(board_home
         async def actor(actor_id, messages):
             if actor_id == "aion":
                 entered.set()
-                await release.wait()
+                await bounded(release.wait())
             return '{"action":"none","next_thread_id":""}'
 
         monkeypatch.setitem(sys.modules, "autonomy", SimpleNamespace(_call_actor=actor))
         first = asyncio.create_task(home.inspect_actor("aion"))
-        await entered.wait()
+        await bounded(entered.wait())
         assert (await home.inspect_actor("aion"))["status"] == "busy"
         assert (await home.inspect_actor("connor"))["processed_count"] == 1
         release.set()

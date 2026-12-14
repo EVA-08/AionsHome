@@ -3,17 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
-from difflib import SequenceMatcher
 import logging
-import re
 from typing import Protocol
-import unicodedata
 
 from visitor_lounge.database import Database, utc_now
-from visitor_lounge.models import Message, Summary, SummaryJob
+from visitor_lounge.models import Summary, SummaryJob
 from visitor_lounge.prompts import PromptBuilder
 from visitor_lounge.repository import BackgroundRepository, VisitorRepository
 
@@ -21,11 +18,8 @@ from visitor_lounge.repository import BackgroundRepository, VisitorRepository
 logger = logging.getLogger(__name__)
 
 
-MAX_RAW_SUMMARY_CHARACTERS = 800
-
-
 class InvalidSummary(ValueError):
-    """Raised when generated summary text is unsafe or outside its contract."""
+    """Raised when generated summary text is empty or whitespace-only."""
 
 
 SUMMARY_BATCH_VISITOR_MESSAGES = 15
@@ -65,134 +59,7 @@ class _RunEpoch:
     stopped: asyncio.Event
 
 
-_SENSITIVE_PATTERNS = (
-    re.compile(
-        r"(?i)(?:\bpassword\b|\bpasscode\b|密码|口令|验证码)"
-        r"\s*(?:(?:是|为|[:=：])\s*)?[^\s，。；,;]+"
-    ),
-    re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"),
-    re.compile(r"(?i)(?<![A-Z0-9])(?:\d{15}|\d{17}[0-9X])(?![A-Z0-9])"),
-    re.compile(r"(?i)(?:护照(?:号)?\s*(?:是|为|[:=：])?\s*)?[A-Z][0-9]{7,9}"),
-    re.compile(r"(?<!\d)1[3-9]\d(?:[-\s]?\d){8}(?!\d)"),
-    re.compile(
-        r"(?<!\d)(?:\(0\d{2,3}\)[-\s]?|0\d{2,3}[-\s]?)\d{7,8}(?!\d)"
-    ),
-    re.compile(
-        r"(?:微信(?:号)?|QQ(?:号)?|手机号|手机|座机|电话|联系方式|邮箱)"
-        r"\s*(?:是|为|[:=：])?\s*[A-Za-z0-9_.@+-]{5,}"
-    ),
-    re.compile(
-        r"(?:住址|地址)?"
-        r"(?:[\u4e00-\u9fff]{2,12}(?:省|自治区))?"
-        r"(?:[\u4e00-\u9fff]{2,12}市)?"
-        r"(?:[\u4e00-\u9fff]{1,12}(?:区|县))?"
-        r"(?:[\u4e00-\u9fff]{1,12}(?:乡|镇|街道))?"
-        r"(?:[\u4e00-\u9fff]{1,12}村)?"
-        r"[\u4e00-\u9fff]{1,12}(?:路|街|道|巷)"
-        r"\d{1,6}号"
-        r"(?:\d{1,6}(?:栋|幢))?"
-        r"(?:\d{1,6}单元)?"
-        r"(?:\d{1,6}室)?"
-    ),
-)
-
-_HIERARCHICAL_ADDRESS_CANDIDATE = re.compile(
-    r"(?:(?:住址|地址)|(?<![\u4e00-\u9fff0-9]))"
-    r"(?P<body>[\u4e00-\u9fff0-9]{4,120}\d{1,6}号"
-    r"(?:\d{1,6}(?:栋|幢))?"
-    r"(?:\d{1,6}单元)?"
-    r"(?:\d{1,6}室)?)"
-)
-_ADMINISTRATIVE_LEVEL = re.compile(
-    r"(?P<name>[\u4e00-\u9fff]{2,12}?)(?:自治区|街道|省|市|区|县|乡|镇|村|屯)"
-)
-_ADMINISTRATIVE_SUFFIX_CHARACTERS = frozenset("自治区街道省市区县乡镇村屯组")
-
-_INFERENCE_SUBJECT = (
-    r"(?:访客|对方|双方|两人|二人|其|他|她|他们|她们|此人|"
-    r"该访客|接待人|接待者|主人)"
-)
-_EMOTIONAL_CATEGORY = (
-    r"(?:焦虑|抑郁|恐惧|紧张|偏执|沮丧|悲伤|难过|愤怒|孤独|绝望|"
-    r"低落|心理脆弱|心理异常)"
-)
-_PERSONALITY_CATEGORY = (
-    r"(?:内向|外向|回避|依赖|控制|强势|敏感|孤僻|偏执|自恋)"
-)
-_RELATIONSHIP_CATEGORY = (
-    r"(?:恋人|情侣|伴侣|夫妻|朋友|好友|同事|亲密关系)"
-)
-_RELATIONSHIP_QUALITY = (
-    r"(?:稳定|不稳定|健康|有问题|亲密|疏远|破裂|和睦|融洽|紧张|"
-    r"可以判定)"
-)
-_REFLEXIVE_TARGET = r"(?:自己|本人|彼此|相互)"
-_SELF_REPORT_TIME = r"(?:最近|近期|目前|现在|当时|一度)?"
-_SELF_REPORT_DEGREE = r"(?:很|非常|比较|较为|有些|十分|略显|不太)?"
-_SELF_REPORT_PREDICATE = (
-    rf"{_SELF_REPORT_TIME}(?:"
-    rf"(?:感到|感觉|觉得){_SELF_REPORT_DEGREE}{_EMOTIONAL_CATEGORY}"
-    r"(?:症|病|障碍)?|"
-    rf"(?:患有|有){_EMOTIONAL_CATEGORY}(?:症|病|障碍)?|"
-    rf"情绪{_SELF_REPORT_DEGREE}{_EMOTIONAL_CATEGORY}|"
-    rf"{_SELF_REPORT_DEGREE}{_EMOTIONAL_CATEGORY}(?:症|病|障碍)?|"
-    rf"(?:性格|人格){_SELF_REPORT_DEGREE}{_PERSONALITY_CATEGORY}"
-    r"(?:型人格)?|"
-    rf"(?:是|为|属于){_RELATIONSHIP_CATEGORY}|"
-    rf"(?:关系|感情|婚姻){_SELF_REPORT_DEGREE}{_RELATIONSHIP_QUALITY})"
-)
-
-_ATTRIBUTED_SELF_REPORT = re.compile(
-    rf"{_INFERENCE_SUBJECT}(?:曾经|曾|也|还|明确|主动)?"
-    rf"(?:表示|称|说|提到|自述|说明){_REFLEXIVE_TARGET}"
-    rf"{_SELF_REPORT_PREDICATE}"
-)
-
-_PROHIBITED_INFERENCE_PATTERNS = (
-    re.compile(r"(?:诊断为|可以诊断)"),
-    re.compile(
-        r"(?:有|患|患有|显得|看起来|看上去|似乎|像是|表现得|表现为|"
-        r"觉得|感到|感觉|很|非常|比较|较为|有些|十分|略显|不太)"
-        rf".{{0,8}}{_EMOTIONAL_CATEGORY}(?:症|病|障碍)?"
-    ),
-    re.compile(r"(?:属于)?[\u4e00-\u9fff]{0,8}型人格"),
-    re.compile(rf"(?:性格|人格).{{0,5}}{_PERSONALITY_CATEGORY}"),
-    re.compile(
-        rf"(?:关系|感情|婚姻).{{0,6}}{_RELATIONSHIP_QUALITY}"
-    ),
-    re.compile(
-        rf"{_INFERENCE_SUBJECT}.{{0,10}}{_EMOTIONAL_CATEGORY}"
-        r"(?:症|病|障碍)?"
-    ),
-    re.compile(
-        rf"{_INFERENCE_SUBJECT}.{{0,8}}(?:性格|人格).{{0,5}}"
-        rf"{_PERSONALITY_CATEGORY}"
-    ),
-    re.compile(
-        rf"{_INFERENCE_SUBJECT}.{{0,8}}{_PERSONALITY_CATEGORY}"
-        r"(?:型人格)"
-    ),
-    re.compile(
-        rf"{_INFERENCE_SUBJECT}.{{0,8}}(?:是|为|属于|像)?"
-        rf".{{0,3}}{_RELATIONSHIP_CATEGORY}"
-    ),
-    re.compile(
-        rf"{_INFERENCE_SUBJECT}.{{0,8}}(?:关系|感情|婚姻).{{0,6}}"
-        rf"{_RELATIONSHIP_QUALITY}"
-    ),
-)
-
-_LONG_VERBATIM_QUOTE = re.compile(
-    r'(?:“[^”]{31,}”|"[^"]{31,}"|「[^」]{31,}」|『[^』]{31,}』)'
-)
-_CONTROL_MARKER = re.compile(
-    r"<<\s*LOUNGE_ACTION\s*[:=][^>]*>>", re.IGNORECASE
-)
-
-
-def sanitize_summary(
-    text: str, *, source_messages: Sequence[Message] = ()
-) -> str:
+def sanitize_summary(text: str) -> str:
     """Accept every non-empty model memory without content-based rejection."""
     if not isinstance(text, str):
         raise TypeError("summary must be text")
@@ -200,37 +67,6 @@ def sanitize_summary(
     if not memory:
         raise InvalidSummary("empty_summary")
     return memory
-
-
-def _redact_hierarchical_address(match: re.Match[str]) -> str:
-    body = match.group("body")
-    level_count = sum(
-        any(
-            character not in _ADMINISTRATIVE_SUFFIX_CHARACTERS
-            for character in level.group("name")
-        )
-        for level in _ADMINISTRATIVE_LEVEL.finditer(body)
-    )
-    return "[已隐去]" if level_count >= 2 else match.group(0)
-
-
-def _normalize_overlap_text(text: str) -> str:
-    normalized = unicodedata.normalize("NFKC", text).casefold()
-    return re.sub(r"\s+", "", normalized)
-
-
-def _contains_prohibited_inference(text: str) -> bool:
-    clauses = re.split(r"[，,。！？!?；;]+", text)
-    for clause in clauses:
-        if not clause:
-            continue
-        unmasked = _ATTRIBUTED_SELF_REPORT.sub("[明确归因]", clause)
-        if any(
-            pattern.search(unmasked)
-            for pattern in _PROHIBITED_INFERENCE_PATTERNS
-        ):
-            return True
-    return False
 
 
 class BackgroundCoordinator:
@@ -331,21 +167,13 @@ class BackgroundCoordinator:
     ) -> Summary:
         completed_at = now or self._clock()
         try:
-            safe_text = self._validate_summary(snapshot, text)
+            safe_text = sanitize_summary(text)
         except InvalidSummary:
             self.fail_summary(snapshot, completed_at)
             raise
         return self.repository.complete_summary(
             snapshot, safe_text, usage, completed_at
         )
-
-    def _validate_summary(self, snapshot: SummaryJob, text: str) -> str:
-        source = self.repository.summary_context(
-            snapshot.visitor_id,
-            snapshot.first_message_id,
-            snapshot.last_message_id,
-        )
-        return sanitize_summary(text, source_messages=source)
 
     def fail_summary(self, snapshot: SummaryJob, now: datetime) -> datetime | None:
         return self.repository.fail_summary(snapshot, now)
@@ -493,7 +321,7 @@ class BackgroundCoordinator:
                     )
                     return
                 try:
-                    safe_text = self._validate_summary(job, text)
+                    safe_text = sanitize_summary(text)
                 except InvalidSummary as exc:
                     self.repository.finish_summary_attempt(
                         attempt_id,

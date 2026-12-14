@@ -153,6 +153,48 @@ powershell -ExecutionPolicy Bypass -File scripts/stop.ps1
 
 健康端点是 <http://127.0.0.1:8001/healthz> 和 <http://127.0.0.1:8002/healthz>。
 
+## 测试与独立检查
+
+Python 套件和 Node unicode 契约测试彼此独立；下面分别注明每条命令的执行目录。
+
+### Python 套件
+
+在 `AionsHome-Visitor-Lounge` 目录中安装开发/验收依赖（包含 `pytest-timeout`），然后直接使用本目录的虚拟环境：
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+.\.venv\Scripts\python.exe -m pytest -v
+```
+
+`pyproject.toml` 已配置 60 秒 thread 方法超时。`-v` 会让 pytest 在用例开始前打印完整节点名；因为 thread 方法超时会直接终止进程，这是超时输出中指出具体用例名的依据。任何用例一旦出现无界等待，都会在 60 秒内以失败报告该用例，而不是无限阻塞整轮运行。
+
+仓库根目录另有独立检查入口 `scripts/check-lounge.ps1` / `scripts/check-lounge.sh`。该脚本根据自身位置解析仓库根目录，强制使用 `AionsHome-Visitor-Lounge/.venv`（不会退回根目录 `.venv`），并在 OS 层再加一道总超时（默认 900 秒，可用 `AIONSHOME_LOUNGE_TEST_TIMEOUT_SECONDS` 调整）。下面的命令在**仓库根目录**执行；若当前在 `AionsHome-Visitor-Lounge` 内，请把脚本路径改为 `../scripts/check-lounge.ps1` / `../scripts/check-lounge.sh`：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/check-lounge.ps1
+```
+
+```sh
+sh scripts/check-lounge.sh
+```
+
+可在脚本名之后追加任意 pytest 参数来选择用例，例如只运行一个文件，或用 `-k` 选择单个用例：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/check-lounge.ps1 tests/test_visitor_app.py
+powershell -ExecutionPolicy Bypass -File scripts/check-lounge.ps1 tests/test_visitor_app.py -k rolling_memory
+```
+
+根目录的 `scripts/check.ps1` / `scripts/check.sh` 只在 `aion-chat` 中运行主套件（其 `pytest.ini` 为 `testpaths = .`），不会收集或运行 Lounge 套件；Lounge 始终使用上面的独立入口。
+
+### Node unicode 契约测试
+
+在 `AionsHome-Visitor-Lounge` 目录中执行。需要 Node.js（仓库运行时已验证 v24），无需 npm 安装：
+
+```sh
+node tests/visitor_unicode_contract.cjs static/visitor.js
+```
+
 ## 从空库完成一次会话
 
 首次启动会自动创建 `data/visitor-lounge.sqlite3`。

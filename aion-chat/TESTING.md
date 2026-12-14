@@ -162,8 +162,9 @@ not requires_cli and not requires_network and not requires_playwright and not sl
 
 - `pytest-timeout` 以 thread 模式对每个测试兜底 60 秒（`pytest.ini`）。
 - thread 模式无法中断阻塞在子进程里的测试（例如 `subprocess.run(["node", "-e", ...])`），
-  因此 `check` 脚本再加一层 OS 级超时：默认整轮 900 秒，超时后杀掉整个进程树。
-  可用环境变量覆盖：
+  因此 `check` 脚本再加一层 OS 级超时：每个 pytest 阶段（默认套件、smoke 各算一轮）
+  默认 1800 秒，超时后杀掉整个进程树。该默认值覆盖了 spec 记录的最慢实测值
+  （1326.86 秒，并发负载；安静重跑为 1308.66 秒），正常情况下无需再手动覆盖超时。可用环境变量覆盖：
 
   ```bash
   AIONSHOME_TEST_TIMEOUT_SECONDS=1800 scripts/check.sh
@@ -172,6 +173,20 @@ not requires_cli and not requires_network and not requires_playwright and not sl
   ```powershell
   $env:AIONSHOME_TEST_TIMEOUT_SECONDS = '1800'; scripts\check.ps1
   ```
+
+### 实测时长与覆盖
+
+`check` 的两轮分别覆盖：
+
+| 阶段 | 覆盖范围 | 实测结果 | 实测时长 |
+| --- | --- | --- | --- |
+| 默认套件 | `pytest.ini` 默认选择表达式选中的全部用例（排除 `requires_cli` / `requires_network` / `requires_playwright` / `slow` / `smoke`） | 2898 passed / 6 skipped / 505 subtests | 569.76 s |
+| smoke | `-m smoke` 选中的主链路端到端用例 | 1 passed | 3.47 s |
+
+上表为 2026-12-14 在本仓库 Windows 开发机上的完整单轮实测（无并发）。
+spec 记录的主项目默认套件最慢一次为 1326.86 秒（并发负载），安静重跑为
+1308.66 秒，因此默认 1800 秒是覆盖真实时长的安全下限。OS 超时按阶段独立计时；
+任一轮超时都会杀掉整个进程树并返回 124。
 
 - 已知挂起用例：`test_idle_autonomy_friend_visit.py::test_activity_timeline_builds_safe_autonomous_visit_cards`
   曾因页面顶层 `setInterval` 未被测试桩覆盖，启动一个永不退出的 `node -e` 子进程；

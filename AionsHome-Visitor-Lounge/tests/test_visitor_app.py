@@ -12,7 +12,11 @@ import pytest
 
 from visitor_lounge.container import Container
 from visitor_lounge.models import GenerationChunk
-from visitor_lounge.repository import MessageRepository, VisitorRepository
+from visitor_lounge.repository import (
+    BackgroundRepository,
+    MessageRepository,
+    VisitorRepository,
+)
 from visitor_lounge.quota import QuotaService
 from visitor_lounge.reception_settings import ReceptionSettingsRepository
 from visitor_lounge.scheduler import ResourceGate
@@ -173,8 +177,11 @@ def test_login_claim_cookie_and_generic_denial(lounge):
         )
     unknown = client.post("/api/login", json={"key": "unknown", "device_id": "x"})
     paused = client.post("/api/login", json={"key": paused_key, "device_id": "x"})
-    assert unknown.status_code == paused.status_code == 401
-    assert unknown.json() == paused.json()
+    assert unknown.status_code == 401
+    assert unknown.json()["detail"] == "登录信息无效或已不可用"
+    # A paused visitor may still log in; the pause only blocks chat traffic.
+    assert paused.status_code == 200
+    assert paused.json()["next"] == "chat"
     assert key not in logged_in.text + denied.text + claimed.text
 
 
@@ -188,9 +195,9 @@ def test_first_claim_and_return_after_suspension_add_one_no_cost_welcome(lounge)
     assert claimed.status_code == 200
     first_state = client.get("/api/state").json()
     assert [m["content"] for m in first_state["messages"]] == [
-        "欢迎，朋友甲。这里是小鬣狗家的会客室，我是 Connor，由我来接待你。有什么想和我聊聊的吗？"
+        "欢迎，朋友甲。这里是会客室，我是林间接待人，由我来接待你。有什么想和我聊聊的吗？"
     ]
-    assert first_state["quota"]["remaining"] == 10
+    assert first_state["quota"]["remaining"] == 15
 
     lounge["repository"].set_status(visitor_id, "suspended")
     with lounge["database"].transaction(immediate=True) as connection:
@@ -205,7 +212,7 @@ def test_first_claim_and_return_after_suspension_add_one_no_cost_welcome(lounge)
     assert [m["content"] for m in returned["messages"]][-1] == (
         "再次见到你很开心，朋友甲。今天想和我聊些什么？"
     )
-    assert returned["quota"]["remaining"] == 10
+    assert returned["quota"]["remaining"] == 15
 
 
 def test_idle_suspended_visitor_login_resumes_without_resetting_history_or_quota(
@@ -224,7 +231,7 @@ def test_idle_suspended_visitor_login_resumes_without_resetting_history_or_quota
             INSERT INTO quota_windows
                 (id, visitor_id, limit_count, used_count, reserved_count,
                  started_at, ends_at)
-            VALUES ('kept-window', ?, 10, 1, 0, ?, ?)
+            VALUES ('kept-window', ?, 15, 1, 0, ?, ?)
             """,
             (visitor_id, NOW.isoformat(), NOW.replace(day=7).isoformat()),
         )
@@ -241,15 +248,16 @@ def test_idle_suspended_visitor_login_resumes_without_resetting_history_or_quota
     assert logged_in.status_code == 200
     assert lounge["repository"].visitor(visitor_id).status == "active"
     assert state.status_code == 200
-    assert state.json()["quota"]["remaining"] == 9
+    assert state.json()["quota"]["remaining"] == 14
     assert [item["content"] for item in state.json()["messages"]] == [
-        "先前保留的消息"
+        "先前保留的消息",
+        "再次见到你很开心，回来访客。今天想和我聊些什么？",
     ]
 
 
-def test_chat_state_is_configured_scoped_and_limited_to_ten_messages(lounge):
+def test_chat_state_is_configured_scoped_and_limited_to_thirty_messages(lounge):
     visitor_id, _, cookie = _identity(lounge, name="配置访客")
-    for number in range(12):
+    for number in range(32):
         lounge["messages"].append(
             visitor_id,
             "visitor" if number % 2 == 0 else "host",
@@ -266,9 +274,9 @@ def test_chat_state_is_configured_scoped_and_limited_to_ten_messages(lounge):
     assert state["host_name"] == "林间接待人"
     assert state["visitor_name"] == "配置访客"
     assert [message["content"] for message in state["messages"]] == [
-        f"message-{number}" for number in range(2, 12)
+        f"message-{number}" for number in range(2, 32)
     ]
-    assert state["quota"]["remaining"] == 10
+    assert state["quota"]["remaining"] == 15
 
     page = lounge["client"].get(
         "/", headers={"Cookie": f"visitor_session={cookie}"}
@@ -284,47 +292,43 @@ def test_chat_state_is_configured_scoped_and_limited_to_ten_messages(lounge):
     )
 
 
-def test_chat_prompt_injects_only_the_three_most_recent_coarse_summaries(lounge):
-    visitor_id, _, cookie = _identity(lounge, name="摘要访客")
-    source = lounge["messages"].append(
-        visitor_id, "visitor", "摘要来源", created_at=NOW
+def test_chat_uses_one_rolling_memory_that_is_updated_in_place(lounge):
+    visitor_id, _, cookie = _identity(lounge, name="记忆访客")
+    background = BackgroundRepository(lounge["database"])
+    first = lounge["messages"].append(
+        visitor_id, "visitor", "第一条", created_at=NOW
     )
-    with lounge["database"].transaction(immediate=True) as connection:
-        connection.executemany(
-            """
-            INSERT INTO summaries
-                (id, visitor_id, first_message_id, last_message_id, text, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            [
-                (
-                    f"summary-{number}",
-                    visitor_id,
-                    source.id,
-                    source.id,
-                    f"coarse-summary-{number}",
-                    NOW.replace(microsecond=number).isoformat(),
-                )
-                for number in range(4)
-            ],
-        )
+    second = lounge["messages"].append(
+        visitor_id, "visitor", "第二条", created_at=NOW.replace(microsecond=1)
+    )
+    first_job = background.create_summary_job(visitor_id, first.id, first.id, NOW)
+    background.complete_summary(first_job, "early-memory", {}, NOW)
+    second_job = background.create_summary_job(
+        visitor_id, second.id, second.id, NOW.replace(microsecond=1)
+    )
+    background.complete_summary(
+        second_job, "rolling-memory", {}, NOW.replace(microsecond=1)
+    )
+
+    memories = background.recent_summaries(visitor_id, limit=10)
+    assert len(memories) == 1
+    assert [memory.text for memory in memories] == ["rolling-memory"]
 
     sent = lounge["client"].post(
         "/api/messages",
         headers={"Cookie": f"visitor_session={cookie}"},
-        json={"request_id": "with-summaries", "text": "继续聊"},
+        json={"request_id": "rolling-memory", "text": "继续聊"},
     )
-    job_id = sent.json()["job_id"]
     with lounge["client"].stream(
         "GET",
-        f"/api/jobs/{job_id}/events",
+        f"/api/jobs/{sent.json()['job_id']}/events",
         headers={"Cookie": f"visitor_session={cookie}"},
     ) as streamed:
         streamed.read()
 
     prompt = lounge["adapter"].prompts[-1]
-    assert "coarse-summary-0" not in prompt
-    assert all(f"coarse-summary-{number}" in prompt for number in range(1, 4))
+    assert "rolling-memory" in prompt
+    assert "early-memory" not in prompt
 
 
 def test_next_chat_prompt_uses_live_global_persona(lounge):
