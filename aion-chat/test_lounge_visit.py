@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from mcp import McpError
+from mcp import MCPError
 from mcp.types import ErrorData
 
 ROOT = Path(__file__).resolve().parent
@@ -787,7 +787,7 @@ def test_protocol_failure_does_not_reconnect_or_expose_payload_details(
     manager = SDKBoundaryFakeMCPManager(
         standard_responses(
             talk=[
-                McpError(
+                MCPError.from_error_data(
                     ErrorData(
                         code=error_code,
                         message=error_message,

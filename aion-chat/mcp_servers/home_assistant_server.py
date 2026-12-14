@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 
 
 BASE_DIR = Path(__file__).resolve().parents[1]
@@ -31,7 +31,7 @@ import config  # noqa: E402  (path setup must run first)
 # the token now come from the config facade (#44).
 ALIASES_PATH = config.DATA_DIR / "home_assistant_aliases.json"
 
-mcp = FastMCP("Home Assistant")
+mcp = MCPServer("Home Assistant")
 
 
 def _load_config() -> dict[str, Any]:
@@ -533,4 +533,4 @@ async def call_service(
 
 
 if __name__ == "__main__":
-    mcp.run()
+    mcp.run(transport="stdio")

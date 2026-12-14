@@ -12,11 +12,11 @@ import subprocess
 import uuid
 
 import httpx
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 
 import config
 
-server = FastMCP("AionsHome Taobao native search bridge")
+server = MCPServer("AionsHome Taobao native search bridge")
 A2A_SEARCH_URL = "https://pc-taoclaw.taobao.com/a2a/itemSearch"
 
 # Defaults from the verified local install. Both are configurable through
