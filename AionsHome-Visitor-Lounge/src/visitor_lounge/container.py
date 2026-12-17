@@ -53,11 +53,27 @@ async def _generate_summary(
     return "".join(visible), usage
 
 
+class _HomeBridgeHostAdapter:
+    """Stream one non-Codex host reply through the adjacent AionsHome bridge."""
+
+    def __init__(self, bridge: Any, *, actor_id: str) -> None:
+        self._bridge = bridge
+        self._actor_id = actor_id
+
+    async def generate(self, prompt: str) -> AsyncIterator[GenerationChunk]:
+        async for chunk in self._bridge.stream_host_reply(
+            actor_id=self._actor_id,
+            prompt=prompt,
+        ):
+            yield chunk
+
+
 @dataclass
 class Container:
     settings: Settings
     database: Database
     codex_adapter: Any | None = None
+    aion_adapter: Any | None = None
     clock: Callable[[], datetime] = utc_now
     resource_sampler: Callable[[], Any] | None = None
     visitor_service: Any | None = None
@@ -99,6 +115,10 @@ class Container:
             codex_adapter=adapter,
         )
         service = VisitorService(container)
+        if settings.aion_chat_enabled:
+            container.aion_adapter = _HomeBridgeHostAdapter(
+                service.home_context, actor_id="aion"
+            )
         background = BackgroundCoordinator(
             database=container.database,
             prompt_builder=service.prompt_builder,

@@ -287,3 +287,49 @@ def test_recent_returns_latest_ten_in_display_order(messages, visitor_a):
     assert [message.content for message in recent] == [
         f"message-{number}" for number in range(2, 12)
     ]
+
+
+def test_reserve_message_persists_host_on_visitor_message_and_job(
+    database, quota, messages, visitor_a
+):
+    quota.reserve_message(visitor_a, "request-aion", "找 Aion", NOW, host_id="aion")
+
+    recent = messages.recent(visitor_a)
+    assert [(message.content, message.host_id) for message in recent] == [
+        ("找 Aion", "aion")
+    ]
+    job = VisitorRepository(database).job("request-aion")
+    assert job.host_id == "aion"
+
+
+def test_reserve_message_defaults_host_to_connor(database, quota, messages, visitor_a):
+    quota.reserve_message(visitor_a, "request-default", "你好", NOW)
+
+    assert messages.recent(visitor_a)[0].host_id == "connor"
+    assert VisitorRepository(database).job("request-default").host_id == "connor"
+
+
+def test_message_repository_round_trips_host_id_through_recent_and_timeline(
+    messages, visitor_a
+):
+    messages.append(
+        visitor_a, "visitor", "给 Aion", created_at=NOW, host_id="aion"
+    )
+    messages.append(
+        visitor_a,
+        "host",
+        "Aion 回复",
+        created_at=NOW + timedelta(seconds=1),
+        host_id="aion",
+    )
+    messages.append(
+        visitor_a,
+        "visitor",
+        "旧消息",
+        created_at=NOW + timedelta(seconds=2),
+    )
+
+    recent = messages.recent(visitor_a)
+    timeline = messages.timeline(visitor_a)
+    assert [message.host_id for message in recent] == ["aion", "aion", None]
+    assert [message.host_id for message in timeline] == ["aion", "aion", None]

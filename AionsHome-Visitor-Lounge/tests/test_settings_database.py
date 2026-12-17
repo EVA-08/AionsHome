@@ -505,3 +505,148 @@ def test_model_call_usage_migration_is_conservative_and_idempotent(database):
         ("call-nonzero", 1, 12, 3),
         ("call-zero", 0, 0, 0),
     ]
+
+
+def test_default_config_enables_chat_and_aion_reception(project_root, monkeypatch):
+    _set_valid_settings_environment(monkeypatch)
+
+    settings = Settings.load(project_root)
+
+    assert settings.chat_enabled is True
+    assert settings.aion_chat_enabled is True
+    assert settings.board_enabled is True
+    assert Settings.__dataclass_fields__["aion_chat_enabled"].default is True
+
+
+def test_initialize_adds_host_id_columns_to_legacy_database(database):
+    with database.connection() as conn:
+        conn.executescript(
+            """
+            CREATE TABLE visitors (
+                id TEXT PRIMARY KEY,
+                created_at TEXT NOT NULL,
+                display_name TEXT,
+                status TEXT NOT NULL DEFAULT 'active'
+            );
+            CREATE TABLE messages (
+                id TEXT PRIMARY KEY,
+                visitor_id TEXT NOT NULL REFERENCES visitors(id) ON DELETE CASCADE,
+                sender TEXT NOT NULL CHECK(sender IN ('visitor', 'host')),
+                content TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE generation_jobs (
+                id TEXT PRIMARY KEY,
+                visitor_id TEXT NOT NULL REFERENCES visitors(id) ON DELETE CASCADE,
+                request_id TEXT NOT NULL UNIQUE,
+                kind TEXT NOT NULL CHECK(kind IN ('chat', 'summary')),
+                status TEXT NOT NULL CHECK(status IN (
+                    'queued', 'running', 'completed', 'failed', 'cancelled',
+                    'interrupted'
+                )),
+                visible_text TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+            INSERT INTO visitors (id, created_at) VALUES ('visitor', '2026-08-06');
+            INSERT INTO messages
+                (id, visitor_id, sender, content, created_at)
+            VALUES ('legacy-message', 'visitor', 'host', 'old reply', '2026-08-06');
+            INSERT INTO generation_jobs
+                (id, visitor_id, request_id, kind, status, created_at)
+            VALUES ('legacy-job', 'visitor', 'legacy-request', 'chat', 'completed', '2026-08-06');
+            """
+        )
+        conn.commit()
+
+    database.initialize()
+
+    with database.connection() as conn:
+        message_columns = {
+            str(row[1]): row for row in conn.execute("PRAGMA table_info(messages)")
+        }
+        job_columns = {
+            str(row[1]): row for row in conn.execute("PRAGMA table_info(generation_jobs)")
+        }
+        assert "host_id" in message_columns
+        assert message_columns["host_id"][3] == 0  # nullable
+        assert "host_id" in job_columns
+        assert job_columns["host_id"][3] == 1
+        assert job_columns["host_id"][4] == "'connor'"
+        assert conn.execute(
+            "SELECT host_id FROM messages WHERE id = 'legacy-message'"
+        ).fetchone()[0] is None
+        assert conn.execute(
+            "SELECT host_id FROM generation_jobs WHERE id = 'legacy-job'"
+        ).fetchone()[0] == "connor"
+
+
+def test_upgrading_generation_job_constraints_preserves_host_id(database):
+    with database.connection() as conn:
+        conn.executescript(
+            """
+            CREATE TABLE visitors (
+                id TEXT PRIMARY KEY,
+                created_at TEXT NOT NULL,
+                display_name TEXT,
+                status TEXT NOT NULL DEFAULT 'active'
+            );
+            CREATE TABLE messages (
+                id TEXT PRIMARY KEY,
+                visitor_id TEXT NOT NULL REFERENCES visitors(id) ON DELETE CASCADE,
+                sender TEXT NOT NULL,
+                content TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE generation_jobs (
+                id TEXT PRIMARY KEY,
+                visitor_id TEXT NOT NULL REFERENCES visitors(id) ON DELETE CASCADE,
+                message_id TEXT REFERENCES messages(id) ON DELETE SET NULL,
+                response_message_id TEXT REFERENCES messages(id) ON DELETE SET NULL,
+                quota_window_id TEXT,
+                request_id TEXT NOT NULL UNIQUE,
+                kind TEXT NOT NULL CHECK(kind IN ('chat', 'summary')),
+                host_id TEXT NOT NULL DEFAULT 'connor' CHECK(host_id IN ('connor', 'aion')),
+                status TEXT NOT NULL CHECK(status IN (
+                    'queued', 'running', 'completed', 'failed', 'cancelled'
+                )),
+                visible_text TEXT NOT NULL DEFAULT '',
+                action TEXT CHECK(action IN ('continue', 'suspend', 'safety_lock')),
+                created_at TEXT NOT NULL,
+                started_at TEXT,
+                finished_at TEXT,
+                confirmed_at TEXT,
+                refunded_at TEXT,
+                refund_reason TEXT
+            );
+            INSERT INTO visitors (id, created_at) VALUES ('visitor', '2026-08-06');
+            INSERT INTO generation_jobs
+                (id, visitor_id, request_id, kind, host_id, status, created_at)
+            VALUES
+                ('job-aion', 'visitor', 'request-aion', 'chat', 'aion', 'completed', '2026-08-06'),
+                ('job-connor', 'visitor', 'request-connor', 'chat', 'connor', 'completed', '2026-08-06');
+            """
+        )
+        conn.commit()
+
+    database.initialize()
+
+    with database.connection() as conn:
+        table_sql = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'generation_jobs'"
+        ).fetchone()[0]
+        assert "'interrupted'" in table_sql
+        assert "'closing'" in table_sql
+        assert "host_id IN ('connor', 'aion')" in table_sql
+        rows = conn.execute(
+            "SELECT id, host_id FROM generation_jobs ORDER BY id"
+        ).fetchall()
+        assert rows == [("job-aion", "aion"), ("job-connor", "connor")]
+    with pytest.raises(sqlite3.IntegrityError):
+        with database.transaction(immediate=True) as conn:
+            conn.execute(
+                """
+                INSERT INTO generation_jobs
+                    (id, visitor_id, request_id, kind, host_id, status, created_at)
+                VALUES ('job-bad', 'visitor', 'request-bad', 'chat', 'nobody', 'queued', 'now')
+                """
+            )
