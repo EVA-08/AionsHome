@@ -80,21 +80,54 @@ public class WidgetControlContractTest {
     }
 
     @Test
-    public void memoAreaCentersEmptyOneOrTwoVisibleRows() throws Exception {
+    public void messageAreaShowsFrostedCardAndEmptyHint() throws Exception {
         Document layout = DocumentBuilderFactory.newInstance().newDocumentBuilder()
                 .parse(Paths.get("src/main/res/layout/widget_companion.xml").toFile());
-        Element area = elementById(layout, "@+id/widget_memo_area");
-        Element hint = elementById(layout, "@+id/widget_empty_hint");
-        Element first = elementById(layout, "@+id/widget_memo_first");
-        Element second = elementById(layout, "@+id/widget_memo_second");
+        Element area = elementById(layout, "@+id/widget_message_area");
+        Element hint = elementById(layout, "@+id/widget_message_empty");
+        Element card = elementById(layout, "@+id/widget_message_card");
+        Element speaker = elementById(layout, "@+id/widget_message_speaker");
+        Element content = elementById(layout, "@+id/widget_message_content");
 
         assertEquals("LinearLayout", area.getTagName());
         assertEquals("center", area.getAttribute("android:gravity"));
         assertEquals("vertical", area.getAttribute("android:orientation"));
-        assertEquals("#FFFFFF", hint.getAttribute("android:textColor"));
         assertEquals(area, hint.getParentNode());
-        assertEquals(area, first.getParentNode());
-        assertEquals(area, second.getParentNode());
+        assertEquals(area, card.getParentNode());
+        assertEquals(card, speaker.getParentNode());
+        assertEquals(card, content.getParentNode());
+        assertEquals("@drawable/widget_message_card_frosted", card.getAttribute("android:background"));
+
+        String renderer = read("src/main/java/com/aion/chat/widget/CompanionWidgetRenderer.java");
+        assertTrue(renderer.contains("WidgetMessagePresentation"));
+        assertTrue(renderer.contains("widget_bg_frosted"));
+        assertTrue(renderer.contains("widget_message_card"));
+        assertTrue(renderer.contains("messageActorName"));
+        assertTrue(renderer.contains("messageContent"));
+    }
+
+    @Test
+    public void syncClientReadsMessageWithActorNameFallback() throws Exception {
+        String sync = read("src/main/java/com/aion/chat/widget/WidgetStateSyncClient.java");
+        String store = read("src/main/java/com/aion/chat/widget/WidgetStateStore.java");
+
+        assertTrue(sync.contains("optJSONObject(\"message\")"));
+        assertTrue(sync.contains("actor_name"));
+        assertTrue(sync.contains("applyMessage"));
+        assertTrue(store.contains("messageActorName"));
+        assertTrue(store.contains("messageContent"));
+    }
+
+    @Test
+    public void legacyTimeThemeAndMemoPresentationClassesRemain() {
+        assertTrue(Files.isRegularFile(
+                Paths.get("src/main/java/com/aion/chat/widget/WidgetTimeTheme.java")));
+        assertTrue(Files.isRegularFile(
+                Paths.get("src/main/java/com/aion/chat/widget/WidgetMemoPresentation.java")));
+        assertTrue(Files.isRegularFile(
+                Paths.get("src/main/res/drawable/widget_bg_morning.xml")));
+        assertTrue(Files.isRegularFile(
+                Paths.get("src/main/res/drawable/widget_memo_card.xml")));
     }
 
     @Test
