@@ -87,7 +87,7 @@ def _default_command(
 
 class CodexChatProvider:
     provider_id = "codex_cli"
-    capabilities = ("chat", "vision")
+    capabilities = ("chat", "vision", "audio")
 
     def __init__(
         self,
@@ -102,6 +102,8 @@ class CodexChatProvider:
         prompt_builder: Callable[[Iterable[Mapping]], str] | None = None,
         developer_splitter: Callable[[Iterable[Mapping]], tuple[str, list]] | None = None,
         image_paths_collector: Callable[[Iterable[Mapping]], Sequence[str]] | None = None,
+        audio_paths_collector: Callable[[Iterable[Mapping]], Sequence[str]] | None = None,
+        audio_supported: Callable[[str], bool] | None = None,
         record_prompt: Callable[..., Awaitable[Any]] | None = None,
         reasoning_summary_provider: Callable[[], str] | None = None,
         semaphore_factory: Callable[[], Any] | None = None,
@@ -117,7 +119,10 @@ class CodexChatProvider:
         self._environment_builder = environment_builder
         self._prompt_builder = prompt_builder or (
             lambda messages: build_cli_prompt(
-                messages, resolve_attachment=None, include_image_refs=False
+                messages,
+                resolve_attachment=None,
+                include_image_refs=False,
+                include_audio_refs=False,
             )
         )
         self._developer_splitter = developer_splitter or (
@@ -127,6 +132,14 @@ class CodexChatProvider:
             lambda messages: collect_cli_media_paths(
                 messages, "image/", resolve_attachment=None
             )
+        )
+        self._audio_paths_collector = audio_paths_collector or (
+            lambda messages: collect_cli_media_paths(
+                messages, "audio/", resolve_attachment=None
+            )
+        )
+        self._audio_supported = audio_supported or (
+            lambda model: model.startswith("gpt-6.3")
         )
         self._record_prompt = record_prompt
         self._reasoning_summary_provider = reasoning_summary_provider
@@ -154,6 +167,13 @@ class CodexChatProvider:
         raw = raw_messages(request)
         developer, remaining = self._developer_splitter(raw)
         image_paths = tuple(self._image_paths_collector(raw))
+        metadata = request.metadata or {}
+        audio_supported = bool(metadata.get("cli_audio_supported"))
+        if not audio_supported and self._audio_supported is not None:
+            audio_supported = bool(self._audio_supported(request.model))
+        audio_paths = (
+            tuple(self._audio_paths_collector(raw)) if audio_supported else ()
+        )
         prompt = self._prompt_builder(remaining)
 
         script = None
@@ -189,6 +209,7 @@ class CodexChatProvider:
             "prompt": prompt,
             "developer": developer,
             "image_paths": image_paths,
+            "audio_paths": audio_paths,
             "instructions_file": instructions_file,
             "command": command,
             "env": env,
@@ -238,6 +259,7 @@ class CodexChatProvider:
                 env=prepared["env"],
                 cwd=prepared["workspace"],
                 image_paths=prepared["image_paths"],
+                audio_paths=prepared["audio_paths"],
                 developer_instructions=prepared["developer"],
                 reasoning_summary=prepared["reasoning_summary"],
                 cancel_event=request.cancel_event,
@@ -257,7 +279,10 @@ class CodexChatProvider:
                                 prompt,
                                 instructions_file=instructions_file,
                                 developer=prepared["developer"],
-                                images=prepared["image_paths"],
+                                images=(
+                                    *prepared["image_paths"],
+                                    *prepared["audio_paths"],
+                                ),
                             )
                         async for event in iter_validated_events(
                             self._transport, cli_request, provider=self.provider_id

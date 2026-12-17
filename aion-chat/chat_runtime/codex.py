@@ -21,6 +21,7 @@ from codex_app_server import stream_codex_app_server
 from config import (
     SETTINGS,
     antigravity_model_supports_audio,
+    codex_model_supports_audio,
     model_config,
     resolve_model_key,
 )
@@ -202,7 +203,7 @@ def _collect_cli_media_paths(messages: list, mime_prefix: str) -> tuple[str, ...
 
 
 # ── CLI Chat adapters (Codex / Antigravity ACP) ───
-def _cli_chat_request(messages, model, meta=None):
+def _cli_chat_request(messages, model, meta=None, *, audio_supported=False):
     """Bridge legacy business messages into the provider-neutral request."""
     chat_messages = tuple(
         ChatMessage(
@@ -214,6 +215,8 @@ def _cli_chat_request(messages, model, meta=None):
     metadata = {"cli_messages": messages}
     if isinstance(meta, dict):
         metadata.update(meta)
+    if audio_supported:
+        metadata["cli_audio_supported"] = True
     return ChatRequest(model=model, messages=chat_messages, metadata=metadata)
 
 
@@ -260,10 +263,12 @@ def _codex_adapter_options():
         ),
         "environment_builder": lambda: _build_codex_chat_environment(),
         "prompt_builder": lambda messages: _build_cli_prompt(
-            messages, include_image_refs=False,
+            messages, include_image_refs=False, include_audio_refs=False,
         ),
         "developer_splitter": lambda messages: _split_codex_chat_messages(messages),
         "image_paths_collector": lambda messages: _collect_cli_image_paths(messages),
+        "audio_paths_collector": lambda messages: _collect_cli_media_paths(messages, "audio/"),
+        "audio_supported": codex_model_supports_audio,
         "record_prompt": lambda *args, **kwargs: record_cli_prompt(*args, **kwargs),
         "reasoning_summary_provider": lambda: _codex_reasoning_summary(),
         "semaphore_factory": _codex_semaphore,

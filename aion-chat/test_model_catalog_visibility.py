@@ -152,6 +152,48 @@ def test_registry_does_not_readd_hidden_gemini_mirror():
     assert "官3.8h" not in keys
 
 
+def test_codex_astra_registers_audio_route_and_respects_visible_providers():
+    def catalog_with(visible_providers):
+        settings = {
+            "models_visible_providers": visible_providers,
+            "custom_model_routes": [],
+        }
+        stack = ExitStack()
+        stack.enter_context(patch.object(config, "SETTINGS", settings))
+        stack.enter_context(patch.object(config, "_antigravity_routes", return_value={}))
+        stack.enter_context(patch.object(config, "get_secret", return_value=""))
+        stack.enter_context(
+            patch.object(
+                config,
+                "config_snapshot",
+                return_value={"models": {"defaults": settings.get("models_defaults", {})}},
+            )
+        )
+        with stack:
+            return config.model_catalog_entries()
+
+    entry = {
+        "provider": "codex_cli",
+        "model": "gpt-6.3-astra",
+        "vision": True,
+        "audio": True,
+        "transport_mode": "safe_live",
+    }
+    assert config.BUILTIN_MODELS["Codex-6.3-Astra"] == entry
+
+    allowed = catalog_with(["codex_cli"])
+    assert allowed["Codex-6.3-Astra"] == entry
+
+    from providers import ModelCatalog
+
+    info = ModelCatalog(allowed, include_builtins=False).get("Codex-6.3-Astra")
+    assert info is not None
+    assert info.capabilities == ("chat", "vision", "audio")
+
+    grok_only = catalog_with(["custom_openai"])
+    assert "Codex-6.3-Astra" not in grok_only
+
+
 def test_book_connor_availability_uses_catalog_not_codex_js():
     import routes.book as book_api
     from services import connor as connor_service
