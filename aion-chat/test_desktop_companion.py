@@ -231,7 +231,7 @@ def test_companion_controller_handles_board_messages_and_callbacks():
         api_base="http://127.0.0.1:8080",
         platform="win32",
     )
-    assert controller.state_payload() == {"platform": "win32"}
+    assert controller.state_payload() == {"platform": "win32", "cloudmusic": False}
 
     controller.handle_server_message(
         {
@@ -252,7 +252,7 @@ def test_companion_controller_handles_board_messages_and_callbacks():
     # Unimplemented actions for later tickets are safely ignored.
     shows.clear()
     clears.clear()
-    for action in ("doodle", "mouse_tug", "netease_play", "netease_pause"):
+    for action in ("doodle", "mouse_tug"):
         controller.handle_server_message(
             {"type": "desktop_command", "data": {"action": action}}
         )
@@ -503,7 +503,7 @@ def test_tray_menu_exposes_board_base_actions_and_dispatches():
     labels = [label for _cmd, label in items if label]
     assert any("留言板" in label for label in labels)
     assert any("退出" in label for label in labels)
-    assert not any("网易云" in label for label in labels)
+    assert any("网易云" in label for label in labels)
     assert not any("抢鼠标" in label for label in labels)
     assert not any("涂鸦" in label for label in labels)
 
@@ -512,17 +512,20 @@ def test_tray_menu_exposes_board_base_actions_and_dispatches():
     clear_cmd = next(cmd for label, cmd in commands.items() if "擦除" in label)
     test_cmd = next(cmd for label, cmd in commands.items() if "测试" in label and "留言板" in label)
     rest_cmd = next(cmd for label, cmd in commands.items() if "休息" in label)
+    netease_cmd = next(cmd for label, cmd in commands.items() if "网易云" in label)
     quit_cmd = next(cmd for label, cmd in commands.items() if "退出" in label)
 
     tray.handle_command(open_cmd)
     tray.handle_command(clear_cmd)
     tray.handle_command(test_cmd)
     tray.handle_command(rest_cmd)
+    tray.handle_command(netease_cmd)
     tray.handle_command(quit_cmd)
     assert ("open",) in calls
     assert ("clear",) in calls
     assert ("test", "board") in calls
     assert ("test", "rest_board") in calls
+    assert ("test", "netease_play") in calls
     assert ("quit",) in calls
 
 

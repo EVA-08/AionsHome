@@ -20,6 +20,10 @@ class DesktopConfigPatch(BaseModel):
     dnd_processes: Optional[list[str]] = None
 
 
+class MusicYieldRequest(BaseModel):
+    source: str = Field(default="web", max_length=40)
+
+
 class BoardReplyRequest(BaseModel):
     text: str = Field(default="", max_length=240)
     strokes: list[dict[str, Any]] = Field(default_factory=list)
@@ -30,6 +34,7 @@ class DesktopTriggerRequest(BaseModel):
     actor: str = "aion"
     text: str = ""
     shape: str = ""
+    keyword: str = ""
     rest_mode: bool = False
     rest_message: str = ""
     duo_text: str = ""
@@ -50,6 +55,11 @@ async def update_desktop_presence_config(body: DesktopConfigPatch):
     return {"ok": True, "config": cfg}
 
 
+@router.post("/music/yield")
+async def yield_desktop_music(body: MusicYieldRequest):
+    return await desktop_presence_mgr.handle_web_music_playing(source=body.source)
+
+
 @router.post("/board-reply")
 async def post_board_reply(body: BoardReplyRequest):
     result = await desktop_presence_mgr.handle_board_reply(
@@ -67,6 +77,7 @@ async def trigger_desktop_action(body: DesktopTriggerRequest):
     payload: dict[str, Any] = {
         "text": body.text,
         "shape": body.shape,
+        "keyword": body.keyword,
         "rest_mode": body.rest_mode,
         "rest_message": body.rest_message,
     }

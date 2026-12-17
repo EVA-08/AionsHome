@@ -22,6 +22,7 @@ from game_invites import process_game_invites
 from chat_ambience import process_ambience_commands
 from desktop_presence import (
     build_desktop_presence_wakeup_block,
+    maybe_play_desktop_music,
     process_desktop_commands,
 )
 from compositions import process_compositions
@@ -36,7 +37,7 @@ from stream_safety import (
 )
 from tts import TTSStreamer
 from web_search import WebCommandStreamFilter
-from capabilities import build_band_note_ability_text
+from capabilities import build_band_note_ability_text, build_music_ability_text
 from proactive_companionship import (
     PROACTIVE_TYPE,
     claim_proactive_timer,
@@ -58,6 +59,19 @@ BACKGROUND_CLI_META = {"antigravity_print_timeout": "90s"}
 from music_commands import MUSIC_CMD_PATTERN
 
 
+def search_songs(*args, **kwargs):
+    """Lazy gateway to the optional music group (#102/#152)."""
+    from music import search_songs as _search_songs
+
+    return _search_songs(*args, **kwargs)
+
+
+def get_audio_url(*args, **kwargs):
+    from music import get_audio_url as _get_audio_url
+
+    return _get_audio_url(*args, **kwargs)
+
+
 def _music_available() -> bool:
     """Whether the optional music group can resolve NetEase requests (#102)."""
     try:
@@ -65,6 +79,55 @@ def _music_available() -> bool:
     except Exception:
         return False
     return is_music_available()
+
+
+async def extract_background_music(full_text: str) -> tuple[str, list[dict], list[dict]]:
+    music_matches = MUSIC_CMD_PATTERN.findall(full_text or "")
+    music_cards: list[dict] = []
+    if music_matches:
+        for keyword in music_matches:
+            keyword = keyword.strip()
+            if not keyword:
+                continue
+            try:
+                results = await asyncio.to_thread(search_songs, keyword, limit=5)
+                if results:
+                    song = results[0]
+                    song["audio_url"] = await asyncio.to_thread(get_audio_url, song["id"])
+                    song["candidates"] = results[1:4]
+                    music_cards.append(song)
+            except Exception:
+                pass
+        full_text = MUSIC_CMD_PATTERN.sub("", full_text).strip()
+    music_atts = [
+        {"type": "music", "name": s["name"], "artist": s["artist"], "id": s["id"]}
+        for s in music_cards
+    ] if music_cards else []
+    return full_text, music_cards, music_atts
+
+
+async def broadcast_background_music(
+    music_cards: list[dict],
+    *,
+    ai_msg_id: str,
+    sender: str,
+    is_chatroom: bool,
+) -> None:
+    if not music_cards:
+        return
+    desktop_handled = await maybe_play_desktop_music(
+        music_cards[0], actor=sender, source="music_cmd"
+    )
+    music_data: dict = {
+        "type": "music",
+        "msg_id": ai_msg_id,
+        "cards": music_cards,
+        "autoplay": not desktop_handled,
+        "desktop_handled": desktop_handled,
+    }
+    if is_chatroom:
+        music_data["source"] = "chatroom"
+    await manager.broadcast({"type": "music", "data": music_data})
 
 
 async def autonomy_prompt_text(actor: str) -> str:
@@ -715,8 +778,9 @@ class ScheduleManager:
                 prefix[-1]["content"] += f"\n系统当前的准确时间是 {now_str}"
 
             abilities = []
-            if _music_available():
-                abilities.append("[MUSIC:歌曲名 歌手名] — 点歌/推荐音乐。系统自动展示播放卡片并自动播放，不要在指令外重复歌曲信息。可同时用多个。")
+            music_ability = build_music_ability_text()
+            if music_ability:
+                abilities.append(music_ability)
             if is_proactive and is_capability_enabled('web_cards'):
                 abilities.append(WEB_CARD_PROMPT)
             abilities.append("[ALARM:YYYY-MM-DDTHH:MM|内容] — 设置闹铃，到时间系统会主动提醒用户。日期时间用ISO格式。")
@@ -876,24 +940,7 @@ class ScheduleManager:
             return
 
         # 检测 [MUSIC:xxx] 指令
-        music_matches = MUSIC_CMD_PATTERN.findall(full_text)
-        music_cards = []
-        if music_matches:
-            for keyword in music_matches:
-                keyword = keyword.strip()
-                try:
-                    # Call-site import: the music group may be missing (#102).
-                    from music import get_audio_url, search_songs
-
-                    results = search_songs(keyword, limit=5)
-                    if results:
-                        song = results[0]
-                        song["audio_url"] = get_audio_url(song["id"])
-                        song["candidates"] = results[1:4]
-                        music_cards.append(song)
-                except Exception:
-                    pass
-            full_text = MUSIC_CMD_PATTERN.sub("", full_text).strip()
+        full_text, music_cards, music_atts = await extract_background_music(full_text)
 
         # 处理回复中可能包含的日程指令
         if is_chatroom:
@@ -910,7 +957,7 @@ class ScheduleManager:
         if safety_notice:
             full_text = f"{full_text}\n\n[{safety_notice}]".strip()
 
-        music_atts = [{"type": "music", "name": s["name"], "artist": s["artist"], "id": s["id"]} for s in music_cards] if music_cards else []
+        music_atts = list(music_atts)
         if not has_error:
             music_atts.extend(web_attachments)
         if not full_text.strip() and not music_atts:
@@ -944,10 +991,10 @@ class ScheduleManager:
             except Exception:
                 pass
 
-        # 推送音乐卡片（带 autoplay 标记，前端自动播放）
-        if music_cards:
-            music_data = {'type': 'music', 'msg_id': ai_msg_id, 'cards': music_cards, 'autoplay': True}
-            await manager.broadcast({"type": "music", "data": music_data})
+        # 推送音乐卡片（带 autoplay / desktop_handled 标记）
+        await broadcast_background_music(
+            music_cards, ai_msg_id=ai_msg_id, sender=sender, is_chatroom=is_chatroom
+        )
 
     # ── 触发定时监控 ─────────────────────────────
     async def _fire_monitor(self, item: dict):
@@ -1119,8 +1166,9 @@ class ScheduleManager:
                 prefix[-1]["content"] += f"\n系统当前的准确时间是 {now_str}"
 
             abilities = []
-            if _music_available():
-                abilities.append("[MUSIC:歌曲名 歌手名] — 点歌/推荐音乐。系统自动展示播放卡片并自动播放，不要在指令外重复歌曲信息。可同时用多个。")
+            music_ability = build_music_ability_text()
+            if music_ability:
+                abilities.append(music_ability)
             if is_proactive and is_capability_enabled('web_cards'):
                 abilities.append(WEB_CARD_PROMPT)
             abilities.append("[ALARM:YYYY-MM-DDTHH:MM|内容] — 设置闹铃，到时间系统会主动提醒用户。日期时间用ISO格式。")
@@ -1251,24 +1299,7 @@ class ScheduleManager:
             return
 
         # 检测 [MUSIC:xxx] 指令
-        music_matches = MUSIC_CMD_PATTERN.findall(full_text)
-        music_cards = []
-        if music_matches:
-            for keyword in music_matches:
-                keyword = keyword.strip()
-                try:
-                    # Call-site import: the music group may be missing (#102).
-                    from music import get_audio_url, search_songs
-
-                    results = search_songs(keyword, limit=5)
-                    if results:
-                        song = results[0]
-                        song["audio_url"] = get_audio_url(song["id"])
-                        song["candidates"] = results[1:4]
-                        music_cards.append(song)
-                except Exception:
-                    pass
-            full_text = MUSIC_CMD_PATTERN.sub("", full_text).strip()
+        full_text, music_cards, music_atts = await extract_background_music(full_text)
 
         # 处理回复中可能包含的日程指令
         if is_chatroom:
@@ -1285,7 +1316,7 @@ class ScheduleManager:
         if safety_notice:
             full_text = f"{full_text}\n\n[{safety_notice}]".strip()
 
-        music_atts = [{"type": "music", "name": s["name"], "artist": s["artist"], "id": s["id"]} for s in music_cards] if music_cards else []
+        music_atts = list(music_atts)
         if not has_error:
             music_atts.extend(web_attachments)
         if not full_text.strip() and not music_atts:
@@ -1346,10 +1377,10 @@ class ScheduleManager:
             except Exception:
                 pass
 
-        # 推送音乐卡片（带 autoplay 标记）
-        if music_cards:
-            music_data = {'type': 'music', 'msg_id': ai_msg_id, 'cards': music_cards, 'autoplay': True}
-            await manager.broadcast({"type": "music", "data": music_data})
+        # 推送音乐卡片（带 autoplay / desktop_handled 标记）
+        await broadcast_background_music(
+            music_cards, ai_msg_id=ai_msg_id, sender=sender, is_chatroom=is_chatroom
+        )
 
 
 # ── 指令解析（在 AI 回复完成后调用） ──────────────

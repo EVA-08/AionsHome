@@ -169,7 +169,7 @@ def test_board_command_parser_supports_text_shape_and_rest_mode():
 
     assert parse_desktop_command("") is None
     assert parse_desktop_command("弹板") is None
-    assert parse_desktop_command("放歌|稻香 周杰伦") is None
+    assert parse_desktop_command("放歌|稻香 周杰伦") == {"action": "netease_play", "payload": {"keyword": "稻香 周杰伦"}}
     assert parse_desktop_command("涂鸦|heart") is None
     assert parse_desktop_command("抢鼠标|拔河|别熬夜") is None
     assert resolve_shape_name("狐狸") == "fox"
