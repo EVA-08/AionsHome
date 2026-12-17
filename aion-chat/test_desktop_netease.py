@@ -180,4 +180,4 @@ def test_tray_menu_exposes_netease_test_action():
     netease_cmd = next(cmd for label, cmd in commands.items() if "网易云" in label)
     tray.handle_command(netease_cmd)
     assert ("test", "netease_play") in calls
-    assert not any("抢鼠标" in label for label in commands)
+    assert any("抢鼠标" in label for label in commands)
