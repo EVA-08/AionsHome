@@ -42,6 +42,7 @@ from context_builder import (
     extract_image_command,
 )
 from database import get_db
+from desktop_presence import process_desktop_commands
 from game_invites import process_game_invites
 from generation_control import spawn_generation_task
 from hug_pillow_commands import process_hug_pillow_commands
@@ -256,6 +257,13 @@ async def _process_chatroom_commands(
         sender=who_identity, source_msg_id=msg_id, on_saved=_save_pat_event,
     )
     full_text = await process_ambience_commands(full_text, sender=who_identity)
+    full_text = await process_desktop_commands(
+        full_text,
+        sender=who_identity,
+        save_system_message=lambda text: _chatroom_sys_msg(
+            room_id, text, _q, after_msg_id=msg_id
+        ),
+    )
     full_text = await process_compositions(
         full_text, source_type="chatroom", source_id=room_id,
         sender=who_identity, source_msg_id=msg_id, on_saved=_save_pat_event,

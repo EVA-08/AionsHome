@@ -84,6 +84,14 @@ CAPABILITY_DEFS: list[CapabilityDef] = [
     CapabilityDef("song_gen", "生成歌曲", "media", "注入 [SONG]...[/SONG]，让模型可以写歌并触发歌曲生成。", default_enabled=False, setting_key="song_gen_enabled"),
     CapabilityDef("pet_action", "桌宠动作", "life", "注入 [PET:动作名]，让模型可以切换桌面宠物动作。", runtime_note="还需要桌宠已开启并在线。"),
     CapabilityDef(
+        "desktop_presence",
+        "桌面互动 · 破壁存在感",
+        "life",
+        "允许两位 AI 在电脑屏幕上弹出磨砂留言板大字与休息提醒（纯桌面互动，不关联小家涂鸦板）。关闭后停止注入提示词，并不再执行任何桌面互动指令。",
+        default_enabled=True,
+        runtime_note="需要桌面互动程序（启动桌面互动.bat）已启动并在线。",
+    ),
+    CapabilityDef(
         "widget_control_prompt",
         "自动提示桌面小组件能力",
         "life",
@@ -420,6 +428,14 @@ def _is_web_search_available() -> bool:
     )
 
 
+def _is_desktop_presence_available() -> bool:
+    try:
+        from ws import manager
+        return bool(manager.has_active_desktop())
+    except Exception:
+        return False
+
+
 def _is_music_available() -> bool:
     try:
         from music import is_music_available
@@ -447,6 +463,7 @@ def capability_available(key: str) -> tuple[bool, str]:
         "location_context": _is_location_enabled,
         "poi_search": _is_outside_location,
         "pet_action": _is_pet_available,
+        "desktop_presence": _is_desktop_presence_available,
         "luckin": _is_luckin_available,
         "web_search": _is_web_search_available,
         "music": _is_music_available,
@@ -456,6 +473,7 @@ def capability_available(key: str) -> tuple[bool, str]:
         "location_context": "位置追踪未开启",
         "poi_search": "位置未开启或当前不在户外",
         "pet_action": "桌宠未开启或不在线",
+        "desktop_presence": "桌面互动程序未启动或不在线",
         "luckin": "瑞幸 MCP 未开启或缺少 Token",
         "web_search": "Tavily 联网搜索未开启或缺少 API Key",
         "music": "网易云音乐集成未开启",
@@ -840,6 +858,14 @@ async def build_capability_prompt_items(
             "failed(失落), review(思考), waiting(等待), running(跑步)。"
             "根据对话情感自然使用，每条回复最多用一个。"
         )
+
+    if (
+        "desktop_presence" not in excluded_capabilities
+        and is_capability_enabled("desktop_presence")
+        and _is_desktop_presence_available()
+    ):
+        from desktop_presence import build_desktop_presence_prompt
+        abilities.append(build_desktop_presence_prompt(user_name))
 
     proactive_text = proactive_ability_text(who)
     if proactive_text:

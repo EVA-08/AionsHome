@@ -20,6 +20,10 @@ from capabilities import process_pat_commands, is_capability_enabled
 from chat_web_cards import PROMPT as WEB_CARD_PROMPT, prose_chunks, strip_drawings
 from game_invites import process_game_invites
 from chat_ambience import process_ambience_commands
+from desktop_presence import (
+    build_desktop_presence_wakeup_block,
+    process_desktop_commands,
+)
 from compositions import process_compositions
 from rps import process_rps_commands
 from chat_runtime import stream_ai, CLI_STATUS_PREFIX
@@ -722,6 +726,9 @@ class ScheduleManager:
             passive_band_ability = build_band_note_ability_text(user_name, passive=True)
             if passive_band_ability:
                 abilities.append(passive_band_ability)
+            desktop_ability = build_desktop_presence_wakeup_block(user_name)
+            if desktop_ability:
+                abilities.append(desktop_ability)
             proactive_text = proactive_ability_text(origin)
             if proactive_text:
                 abilities.append(proactive_text)
@@ -1123,6 +1130,9 @@ class ScheduleManager:
             passive_band_ability = build_band_note_ability_text(user_name, passive=True)
             if passive_band_ability:
                 abilities.append(passive_band_ability)
+            desktop_ability = build_desktop_presence_wakeup_block(user_name)
+            if desktop_ability:
+                abilities.append(desktop_ability)
             proactive_text = proactive_ability_text(origin)
             if proactive_text:
                 abilities.append(proactive_text)
@@ -1539,6 +1549,7 @@ async def _process_background_reply_commands(
     from context_builder import extract_image_command
     from generation_control import spawn_generation_task
     from services.chat_commands import (
+        desktop_presence_sys_msg as _desktop_presence_sys_msg,
         hug_pillow_sys_msg as _hug_pillow_sys_msg,
         process_home_commands as _process_home_commands,
     )
@@ -1571,6 +1582,17 @@ async def _process_background_reply_commands(
         sender=sender, source_msg_id=ai_msg_id,
     )
     cleaned = await process_ambience_commands(cleaned, sender=sender)
+    if target_type == "chatroom":
+        save_desktop_system_message = lambda text: _chatroom_sys_msg(
+            source_id or "", text, after_msg_id=ai_msg_id
+        )
+    else:
+        save_desktop_system_message = lambda text: _desktop_presence_sys_msg(
+            conv_id or "", text, after_msg_id=ai_msg_id
+        )
+    cleaned = await process_desktop_commands(
+        cleaned, sender=sender, save_system_message=save_desktop_system_message
+    )
     cleaned = await process_compositions(
         cleaned, source_type=target_type, source_id=source_id or "",
         sender=sender, source_msg_id=ai_msg_id,

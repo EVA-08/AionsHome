@@ -173,6 +173,8 @@ class WakeCoreMixin:
         from autonomy.state import inject_autonomy_ability
         await inject_autonomy_ability(messages, "connor")
         inject_app_supervision_context(messages)
+        from desktop_presence import inject_desktop_presence_ability
+        inject_desktop_presence_ability(messages, user_name)
 
         from chatroom import pick_random_model_from_pool
 
@@ -443,6 +445,8 @@ class WakeCoreMixin:
         await inject_autonomy_ability(messages, "aion")
         from app_supervision_ai import inject_app_supervision_context
         inject_app_supervision_context(messages)
+        from desktop_presence import inject_desktop_presence_ability
+        inject_desktop_presence_ability(messages, user_name)
 
         # 预生成 msg_id（TTS 分段文件命名需要）
         core_msg_id = f"msg_{int(time.time()*1000)}_cr"

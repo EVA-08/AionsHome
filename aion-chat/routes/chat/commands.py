@@ -19,6 +19,7 @@ from services.chat_commands import (  # noqa: F401 - re-exported facade
     PET_CMD_PATTERN,
     TOY_CMD_PATTERN,
     VIDEO_CALL_CMD,
+    desktop_presence_sys_msg,
     hug_pillow_sys_msg,
     is_pet_available,
     music_sys_msg,

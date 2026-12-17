@@ -1,0 +1,1303 @@
+"""Desktop presence base slice (#148): capability, protocol, manager, routes and WS."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+import capabilities
+import desktop_presence
+from desktop_presence import (
+    DesktopPresenceManager,
+    PRESET_SHAPES,
+    parse_desktop_command,
+    resolve_shape_name,
+)
+from ws import ConnectionManager, manager as ws_manager
+
+
+class _FakeWs:
+    def __init__(self, *, fail: bool = False):
+        self.sent: list[dict] = []
+        self.fail = fail
+
+    async def send_text(self, text: str):
+        if self.fail:
+            raise RuntimeError("socket closed")
+        self.sent.append(json.loads(text))
+
+
+@pytest.fixture
+def desktop_ws():
+    ws = _FakeWs()
+    ws_manager.active.append(ws)
+    ws_manager.set_desktop_state(ws, {"platform": "win32"})
+    yield ws
+    ws_manager.disconnect(ws)
+
+
+@pytest.fixture
+def route_client(tmp_path, monkeypatch):
+    import routes.desktop_presence as route_module
+
+    mgr = DesktopPresenceManager(state_path=tmp_path / "desktop_presence.json")
+    monkeypatch.setattr(route_module, "desktop_presence_mgr", mgr)
+    app = FastAPI()
+    app.include_router(route_module.router)
+    client = TestClient(app)
+    yield client, mgr
+    client.close()
+
+
+def _run(coro):
+    return asyncio.run(coro)
+
+
+# ── Capability / prompt ───────────────────────────────────────────────────────
+
+def test_desktop_presence_capability_is_default_enabled_and_board_prompt(
+    desktop_ws, isolated_data_dir
+):
+    item = capabilities.get_capability_def("desktop_presence")
+    assert item is not None
+    assert item.default_enabled is True
+    assert capabilities.is_capability_enabled("desktop_presence") is True
+
+    available, reason = capabilities.capability_available("desktop_presence")
+    assert available is True
+    assert reason == ""
+
+    state = capabilities.capability_state(item)
+    assert state["enabled"] is True
+    assert state["available"] is True
+    assert state["injected_now"] is True
+
+    items = _run(capabilities.build_capability_prompt_items("小鬣狗"))
+    matched = [entry for entry in items if "[桌面互动:" in entry]
+    assert len(matched) == 1
+    prompt = matched[0]
+    assert len(prompt.splitlines()) <= 5
+    assert "小鬣狗" in prompt
+    assert "适用时机" in prompt
+    assert "弹板" in prompt
+    assert "休息" in prompt
+    assert "涂鸦:" in prompt
+    # Unimplemented actions must not be advertised in this ticket.
+    assert "[桌面互动:放歌" not in prompt
+    assert "[桌面互动:涂鸦|" not in prompt
+    assert "[桌面互动:抢鼠标" not in prompt
+
+    excluded = _run(
+        capabilities.build_capability_prompt_items(
+            "小鬣狗", excluded_capabilities={"desktop_presence"}
+        )
+    )
+    assert not any("[桌面互动:" in entry for entry in excluded)
+
+
+def test_desktop_presence_capability_toggle_and_offline_availability(
+    desktop_ws, isolated_data_dir
+):
+    from routes.capabilities import update_capability
+
+    toggled = _run(
+        capabilities.build_capability_prompt_items("小鬣狗")
+    )
+    assert any("[桌面互动:" in entry for entry in toggled)
+
+    res = _run(
+        update_capability(
+            "desktop_presence",
+            SimpleNamespace(enabled=False),
+        )
+    )
+    assert res["ok"] is True
+    assert res["capability"]["enabled"] is False
+    assert res["capability"]["injected_now"] is False
+    assert any(
+        event.get("type") == "desktop_presence_toggled"
+        and event["data"]["enabled"] is False
+        for event in desktop_ws.sent
+    )
+
+    items_off = _run(capabilities.build_capability_prompt_items("小鬣狗"))
+    assert not any("[桌面互动:" in entry for entry in items_off)
+
+    # Enabled again, but offline -> unavailable and prompt hidden.
+    capabilities.set_capability_enabled("desktop_presence", True)
+    ws_manager.disconnect(desktop_ws)
+    available, reason = capabilities.capability_available("desktop_presence")
+    assert available is False
+    assert "不在线" in reason
+    items_offline = _run(capabilities.build_capability_prompt_items("小鬣狗"))
+    assert not any("[桌面互动:" in entry for entry in items_offline)
+
+
+# ── Command parsing / manager ─────────────────────────────────────────────────
+
+def test_board_command_parser_supports_text_shape_and_rest_mode():
+    parsed = parse_desktop_command("弹板|少喝冰的|涂鸦:狐狸")
+    assert parsed == {
+        "action": "board",
+        "payload": {
+            "text": "少喝冰的",
+            "shape": "fox",
+            "rest_mode": False,
+            "rest_message": "",
+        },
+    }
+    rest = parse_desktop_command("留言|去休息|休息:喝水活动两分钟")
+    assert rest["action"] == "board"
+    assert rest["payload"]["text"] == "去休息"
+    assert rest["payload"]["rest_mode"] is True
+    assert rest["payload"]["rest_message"] == "喝水活动两分钟"
+
+    only_shape = parse_desktop_command("board|shape:star")
+    assert only_shape["payload"]["shape"] == "star"
+    assert only_shape["payload"]["text"] == ""
+
+    only_rest = parse_desktop_command("弹板|休息:该起来活动了")
+    assert only_rest["payload"]["rest_mode"] is True
+    assert only_rest["payload"]["rest_message"] == "该起来活动了"
+    assert only_rest["payload"]["text"] == "该起来活动了"
+
+    assert parse_desktop_command("") is None
+    assert parse_desktop_command("弹板") is None
+    assert parse_desktop_command("放歌|稻香 周杰伦") is None
+    assert parse_desktop_command("涂鸦|heart") is None
+    assert parse_desktop_command("抢鼠标|拔河|别熬夜") is None
+    assert resolve_shape_name("狐狸") == "fox"
+    assert resolve_shape_name("不存在的形状") == ""
+
+
+def test_manager_board_action_dispatch_and_notice(
+    desktop_ws, tmp_path, isolated_data_dir, monkeypatch
+):
+    monkeypatch.setattr(
+        desktop_presence,
+        "_actor_display_name",
+        lambda actor: {"aion": "Aion", "connor": "Connor", "user": "User"}.get(
+            actor, actor
+        ),
+    )
+    mgr = DesktopPresenceManager(state_path=tmp_path / "desktop_presence.json")
+    notices: list[str] = []
+
+    async def save_notice(text: str):
+        notices.append(text)
+
+    cleaned = _run(
+        mgr.process_commands(
+            "给你留个言。[桌面互动：弹板|少喝冰的|涂鸦:狐狸][桌面互动:弹板|第二条]",
+            sender="aion",
+            save_system_message=save_notice,
+        )
+    )
+    assert cleaned == "给你留个言。"
+    commands = [m for m in desktop_ws.sent if m.get("type") == "desktop_command"]
+    assert len(commands) == 1
+    cmd = commands[0]["data"]
+    assert cmd["action"] == "board"
+    assert cmd["actor"] == "aion"
+    assert cmd["entries"][0]["text"] == "少喝冰的"
+    assert cmd["shape"] == "fox"
+    assert cmd["strokes"] == PRESET_SHAPES["fox"]
+    assert cmd["rest_mode"] is False
+    assert len(notices) == 1
+    assert "在电脑屏幕上甩了大字" in notices[0]
+    assert "少喝冰的" in notices[0]
+    assert "小狐狸" in notices[0]
+
+    desktop_ws.sent.clear()
+    notices.clear()
+    cleaned = _run(
+        mgr.process_commands(
+            "快去喝水。[桌面互动:弹板|去喝口水|休息:站起来活动两分钟]",
+            sender="connor",
+            save_system_message=save_notice,
+        )
+    )
+    assert cleaned == "快去喝水。"
+    cmd = next(m["data"] for m in desktop_ws.sent if m.get("type") == "desktop_command")
+    assert cmd["action"] == "board"
+    assert cmd["rest_mode"] is True
+    assert cmd["rest_message"] == "站起来活动两分钟"
+    assert "Connor" in notices[-1]
+    assert "弹了休息提醒" in notices[-1]
+    assert "去喝口水" in notices[-1]
+
+
+def test_manager_safely_skips_unimplemented_offline_disabled_and_wrong_sender(
+    desktop_ws, tmp_path, isolated_data_dir
+):
+    mgr = DesktopPresenceManager(state_path=tmp_path / "desktop_presence.json")
+    notices: list[str] = []
+
+    async def save_notice(text: str):
+        notices.append(text)
+
+    # Unknown / not-yet-implemented action: stripped, no dispatch, no notice.
+    cleaned = _run(
+        mgr.process_commands(
+            "好呀[桌面互动:涂鸦|heart]晚安", sender="aion", save_system_message=save_notice
+        )
+    )
+    assert cleaned == "好呀晚安"
+    assert desktop_ws.sent == []
+    assert notices == []
+
+    # Unknown action first is skipped; the first valid action still runs.
+    desktop_ws.sent.clear()
+    cleaned = _run(
+        mgr.process_commands(
+            "前文[桌面互动:抢鼠标|拔河|别熬夜][桌面互动:弹板|去喝水]",
+            sender="aion",
+            save_system_message=save_notice,
+        )
+    )
+    assert cleaned == "前文"
+    assert len([m for m in desktop_ws.sent if m.get("type") == "desktop_command"]) == 1
+    assert notices[-1].count("去喝水") == 1
+
+    # Wrong sender: stripped but never executed.
+    desktop_ws.sent.clear()
+    notices.clear()
+    cleaned = _run(
+        mgr.process_commands(
+            "你好[桌面互动:弹板|不该出现]", sender="user", save_system_message=save_notice
+        )
+    )
+    assert cleaned == "你好"
+    assert desktop_ws.sent == []
+    assert notices == []
+
+    # Capability disabled: stripped but never executed.
+    capabilities.set_capability_enabled("desktop_presence", False)
+    cleaned = _run(
+        mgr.process_commands(
+            "关掉[桌面互动:弹板|不该出现]", sender="aion", save_system_message=save_notice
+        )
+    )
+    assert cleaned == "关掉"
+    assert desktop_ws.sent == []
+    assert notices == []
+    capabilities.set_capability_enabled("desktop_presence", True)
+
+    # Offline: stripped but never executed.
+    ws_manager.disconnect(desktop_ws)
+    desktop_ws.sent.clear()
+    cleaned = _run(
+        mgr.process_commands(
+            "离线[桌面互动:弹板|不该出现]", sender="aion", save_system_message=save_notice
+        )
+    )
+    assert cleaned == "离线"
+    assert desktop_ws.sent == []
+    assert notices == []
+
+
+def test_manager_board_reply_records_event_and_forwards_strokes(
+    desktop_ws, tmp_path, isolated_data_dir, monkeypatch
+):
+    mgr = DesktopPresenceManager(state_path=tmp_path / "desktop_presence.json")
+    append = AsyncMock(return_value={"scope": "chatroom", "target_id": "r1", "msg_id": "m1"})
+    monkeypatch.setattr(desktop_presence, "_append_board_reply_to_chat", append)
+
+    res = _run(mgr.handle_board_reply(text="回来啦，看到你们画的小狐狸了", strokes=[{"points": [[0, 0], [1, 1]]}]))
+    assert res["ok"] is True
+    assert res["desktop_only"] is True
+    assert res["chat"]["scope"] == "chatroom"
+    append.assert_awaited_once()
+    assert append.await_args.kwargs["has_strokes"] is True
+    assert "回来啦" in mgr.recent_context_text()
+
+    append.reset_mock()
+    empty = _run(mgr.handle_board_reply(text="", strokes=[{"points": [[0, 0]]}]))
+    assert empty["ok"] is True
+    assert empty["desktop_only"] is True
+    append.assert_not_awaited()
+
+
+def test_board_reply_writes_latest_group_room_else_latest_private_conversation(
+    isolated_data_dir,
+):
+    import database
+
+    _run(database.init_db())
+
+    async def seed():
+        async with database.get_db() as db:
+            await db.execute(
+                "INSERT INTO conversations (id, title, model, created_at, updated_at) VALUES (?,?,?,?,?)",
+                ("conv-old", "旧私聊", "m", 1.0, 1.0),
+            )
+            await db.execute(
+                "INSERT INTO conversations (id, title, model, created_at, updated_at) VALUES (?,?,?,?,?)",
+                ("conv-new", "新私聊", "m", 2.0, 2.0),
+            )
+            await db.execute(
+                "INSERT INTO chatroom_rooms (id, title, type, created_at, updated_at) VALUES (?,?,?,?,?)",
+                ("group-1", "群聊", "group", 3.0, 3.0),
+            )
+            await db.commit()
+
+    _run(seed())
+    broadcast = AsyncMock()
+    with patch.object(ws_manager, "broadcast", broadcast):
+        result = _run(desktop_presence._append_board_reply_to_chat("桌面回信", has_strokes=False))
+    assert result["scope"] == "chatroom"
+    assert result["target_id"] == "group-1"
+    assert any(call.args[0].get("type") == "chatroom_msg_created" for call in broadcast.await_args_list)
+
+    async def rows():
+        async with database.get_db() as db:
+            cur = await db.execute("SELECT sender, content, attachments FROM chatroom_messages")
+            return await cur.fetchall()
+
+    chat_rows = _run(rows())
+    assert len(chat_rows) == 1
+    assert chat_rows[0][0] == "user"
+    assert chat_rows[0][1] == "桌面回信"
+    assert json.loads(chat_rows[0][2]) == [
+        {"type": "desktop_board_reply", "has_strokes": False}
+    ]
+
+    async def remove_group():
+        async with database.get_db() as db:
+            await db.execute("DELETE FROM chatroom_rooms")
+            await db.commit()
+
+    _run(remove_group())
+    broadcast.reset_mock()
+    with patch.object(ws_manager, "broadcast", broadcast):
+        result = _run(desktop_presence._append_board_reply_to_chat("私聊回信", has_strokes=True))
+    assert result["scope"] == "private"
+    assert result["target_id"] == "conv-new"
+    assert any(call.args[0].get("type") == "msg_created" for call in broadcast.await_args_list)
+
+    async def private_rows():
+        async with database.get_db() as db:
+            cur = await db.execute(
+                "SELECT conv_id, role, content, attachments FROM messages ORDER BY created_at"
+            )
+            return await cur.fetchall()
+
+    private_rows = _run(private_rows())
+    assert len(private_rows) == 1
+    assert private_rows[0][0] == "conv-new"
+    assert private_rows[0][1] == "user"
+    assert "私聊回信" in private_rows[0][2]
+    assert "涂鸦了一笔" in private_rows[0][2]
+    assert json.loads(private_rows[0][3])[0]["has_strokes"] is True
+
+
+def test_manager_heartbeat_recent_context_and_status_payload(
+    desktop_ws, tmp_path, isolated_data_dir
+):
+    now = {"value": 1000.0}
+    mgr = DesktopPresenceManager(
+        state_path=tmp_path / "desktop_presence.json", clock=lambda: now["value"]
+    )
+    mgr.handle_heartbeat(
+        {
+            "idle_seconds": 5,
+            "active_work_seconds": 80 * 60,
+            "foreground_process": "Code.exe",
+            "foreground_title": "work" * 80,
+            "is_fullscreen": False,
+            "cloudmusic_playing": False,
+        }
+    )
+    assert mgr.telemetry["idle_seconds"] == 5.0
+    assert mgr.telemetry["foreground_process"] == "Code.exe"
+    assert len(mgr.telemetry["foreground_title"]) == 140
+    assert mgr.telemetry["updated_at"] == 1000.0
+
+    mgr._record_event("board", actor="aion", summary="Aion 在屏幕上弹了大字")
+    ctx = mgr.recent_context_text()
+    assert "近期桌面互动" in ctx
+    assert "弹了大字" in ctx
+    assert "连续在电脑前活跃约 80 分钟" in ctx
+
+    # Freshness uses the injected clock (older than 30 minutes drops out).
+    now["value"] = 3000.0
+    assert "弹了大字" not in mgr.recent_context_text()
+
+    status = mgr.status_payload()
+    assert status["enabled"] is True
+    assert status["online"] is True
+    assert status["client"]["platform"] == "win32"
+    assert status["config"]["enabled_actions"]["board"] is True
+    assert status["telemetry"]["active_work_seconds"] == 4800.0
+    assert status["recent_events"][-1]["summary"].endswith("弹了大字")
+
+    ws_manager.disconnect(desktop_ws)
+    assert mgr.status_payload()["online"] is False
+    assert mgr.recent_context_text() == ""
+
+
+def test_manager_state_path_is_resolved_lazily_under_data_dir(
+    isolated_data_dir, tmp_path
+):
+    import config
+
+    mgr = DesktopPresenceManager()
+    mgr.save_config({"enabled_actions": {"board": False}})
+    saved_path = config.DATA_DIR / "desktop_presence.json"
+    assert saved_path.exists()
+    stored = json.loads(saved_path.read_text(encoding="utf-8"))
+    assert stored["enabled_actions"]["board"] is False
+    # Writing is atomic and corrupt state falls back to defaults.
+    saved_path.write_text("{broken", encoding="utf-8")
+    assert mgr.get_config()["enabled_actions"]["board"] is True
+
+
+def test_manager_has_no_automatic_background_triggers(tmp_path):
+    mgr = DesktopPresenceManager(state_path=tmp_path / "desktop_presence.json")
+    assert not hasattr(mgr, "start")
+    assert not hasattr(mgr, "_loop")
+    assert not hasattr(mgr, "tick_once")
+
+
+def test_handle_heartbeat_and_rest_event_are_ignored_when_offline_or_invalid(
+    tmp_path, isolated_data_dir, desktop_ws
+):
+    mgr = DesktopPresenceManager(state_path=tmp_path / "desktop_presence.json")
+    mgr.handle_heartbeat("not-a-dict")
+    assert mgr.telemetry["updated_at"] == 0.0
+
+    res = _run(mgr.handle_desktop_event({"kind": "rest_accepted"}))
+    assert res["ok"] is True
+    assert mgr.recent_events[-1]["kind"] == "rest_accepted"
+    assert "马上去歇会儿" in mgr.recent_events[-1]["summary"]
+
+    # Unimplemented event kinds are safely ignored without crashing or recording.
+    before = len(mgr.recent_events)
+    res = _run(mgr.handle_desktop_event({"kind": "mouse_escaped"}))
+    assert res["ok"] is True
+    assert len(mgr.recent_events) == before
+
+
+# ── ConnectionManager desktop registry ────────────────────────────────────────
+
+def test_connection_manager_desktop_registry_and_broadcast_cleanup():
+    cm = ConnectionManager()
+    first = _FakeWs()
+    second = _FakeWs()
+    dead = _FakeWs(fail=True)
+    for ws in (first, second, dead):
+        cm.active.append(ws)
+
+    cm.set_desktop_state(first, {"platform": "win32", "version": 1})
+    cm.set_desktop_state(second, {"platform": "win32", "version": 2})
+    cm.set_desktop_state(dead, {"platform": "win32", "version": 3})
+    assert cm.has_active_desktop() is True
+    info = cm.desktop_client_info()
+    assert info["version"] == 3
+
+    # A disconnected desktop is no longer active or selected.
+    cm.disconnect(dead)
+    assert dead not in cm.desktop_clients
+    assert cm.desktop_client_info()["version"] == 2
+
+    sent = _run(cm.send_to_desktop({"type": "desktop_command", "data": {"action": "board"}}))
+    assert sent == 2
+    assert first.sent[-1]["data"]["action"] == "board"
+    assert second.sent[-1]["data"]["action"] == "board"
+
+    # A send failure drops the stale client so later broadcasts do not stall.
+    cm.active.append(dead)
+    cm.set_desktop_state(dead, {"platform": "win32", "version": 4})
+    sent = _run(cm.send_to_desktop({"type": "desktop_command", "data": {"action": "board"}}))
+    assert sent == 2
+    assert dead not in cm.desktop_clients
+    assert dead not in cm.active
+
+    cm.disconnect(first)
+    cm.disconnect(second)
+    assert cm.has_active_desktop() is False
+    assert _run(cm.send_to_desktop({"type": "ping"})) == 0
+
+
+# ── HTTP routes ───────────────────────────────────────────────────────────────
+
+def test_routes_status_config_and_trigger_board(
+    route_client, desktop_ws, isolated_data_dir
+):
+    client, mgr = route_client
+    status = client.get("/api/desktop-presence/status")
+    assert status.status_code == 200
+    payload = status.json()
+    assert payload["online"] is True
+    assert payload["enabled"] is True
+    assert payload["client"]["platform"] == "win32"
+
+    updated = client.put(
+        "/api/desktop-presence/config",
+        json={"enabled_actions": {"board": False}, "dnd_processes": [" Zoom.exe "]},
+    )
+    assert updated.status_code == 200
+    cfg = updated.json()["config"]
+    assert cfg["enabled_actions"]["board"] is False
+    assert cfg["dnd_processes"] == ["zoom.exe"]
+    assert any(
+        event.get("type") == "desktop_presence_config_changed"
+        for event in desktop_ws.sent
+    )
+
+    desktop_ws.sent.clear()
+    # Manual trigger is forced even when the capability switch is off.
+    capabilities.set_capability_enabled("desktop_presence", False)
+    triggered = client.post(
+        "/api/desktop-presence/trigger",
+        json={
+            "action": "board",
+            "actor": "connor",
+            "text": "去喝水",
+            "duo_text": "我也来提醒一句",
+            "shape": "狐狸",
+            "rest_mode": True,
+            "rest_message": "休息两分钟",
+        },
+    )
+    assert triggered.status_code == 200
+    body = triggered.json()
+    assert body["ok"] is True
+    assert body["delivered"] == 1
+    cmd = next(
+        m["data"] for m in desktop_ws.sent if m.get("type") == "desktop_command"
+    )
+    assert cmd["action"] == "board"
+    assert cmd["shape"] == "fox"
+    assert cmd["rest_mode"] is True
+    assert cmd["rest_message"] == "休息两分钟"
+    assert [entry["actor"] for entry in cmd["entries"]] == ["aion", "connor"]
+    assert [entry["text"] for entry in cmd["entries"]] == ["去喝水", "我也来提醒一句"]
+    assert cmd["strokes"] == PRESET_SHAPES["fox"]
+
+
+def test_routes_trigger_skips_unimplemented_and_offline_actions(route_client):
+    client, mgr = route_client
+    # No desktop registered -> offline skip without an error 400.
+    offline = client.post("/api/desktop-presence/trigger", json={"action": "board", "text": "hi"})
+    assert offline.status_code == 200
+    assert offline.json()["ok"] is False
+    assert offline.json()["skipped"] == "desktop_offline"
+
+    ws = _FakeWs()
+    ws_manager.active.append(ws)
+    ws_manager.set_desktop_state(ws, {"platform": "win32"})
+    try:
+        skipped = client.post(
+            "/api/desktop-presence/trigger", json={"action": "doodle", "shape": "heart"}
+        )
+        assert skipped.status_code == 200
+        assert skipped.json()["ok"] is False
+        assert skipped.json()["skipped"] == "not_implemented"
+        assert ws.sent == []
+
+        unknown = client.post(
+            "/api/desktop-presence/trigger", json={"action": "explode"}
+        )
+        assert unknown.status_code == 400
+    finally:
+        ws_manager.disconnect(ws)
+
+
+def test_route_board_reply_forwards_and_empty_text_is_safe(
+    route_client, desktop_ws, isolated_data_dir, monkeypatch
+):
+    client, mgr = route_client
+    append = AsyncMock(return_value={"scope": "private", "target_id": "c1", "msg_id": "m1"})
+    monkeypatch.setattr(desktop_presence, "_append_board_reply_to_chat", append)
+
+    response = client.post(
+        "/api/desktop-presence/board-reply",
+        json={"text": "回来啦", "strokes": [{"points": [[0.1, 0.2], [0.3, 0.4]]}]},
+    )
+    assert response.status_code == 200
+    assert response.json()["ok"] is True
+    assert response.json()["desktop_only"] is True
+    append.assert_awaited_once()
+    assert append.await_args.args[0] == "回来啦"
+    assert append.await_args.kwargs["has_strokes"] is True
+    assert "回来啦" in mgr.recent_context_text()
+
+    append.reset_mock()
+    empty = client.post("/api/desktop-presence/board-reply", json={"text": "", "strokes": []})
+    assert empty.status_code == 200
+    assert empty.json()["ok"] is True
+    assert empty.json()["desktop_only"] is True
+    append.assert_not_awaited()
+
+
+# ── WebSocket endpoint wiring ─────────────────────────────────────────────────
+
+class _ScriptedWs:
+    def __init__(self, messages: list[dict]):
+        self.messages = [json.dumps(item, ensure_ascii=False) for item in messages]
+        self.sent: list[dict] = []
+        self.accepted = False
+
+    async def accept(self):
+        self.accepted = True
+
+    async def receive_text(self):
+        from fastapi import WebSocketDisconnect
+
+        if not self.messages:
+            raise WebSocketDisconnect()
+        return self.messages.pop(0)
+
+    async def send_text(self, text: str):
+        self.sent.append(json.loads(text))
+
+
+def test_main_websocket_wires_desktop_state_heartbeat_event_and_capability_broadcast(
+    isolated_data_dir, tmp_path, monkeypatch
+):
+    import main
+
+    mgr = DesktopPresenceManager(state_path=tmp_path / "desktop_presence.json")
+    monkeypatch.setattr(main, "desktop_presence_mgr", mgr)
+    broadcast = AsyncMock()
+    monkeypatch.setattr(main.manager, "broadcast", broadcast)
+
+    socket = _ScriptedWs(
+        [
+            {"type": "desktop_state", "enabled": True, "data": {"platform": "win32"}},
+            {
+                "type": "desktop_heartbeat",
+                "data": {
+                    "idle_seconds": 3,
+                    "active_work_seconds": 120,
+                    "foreground_process": "Code.exe",
+                    "foreground_title": "repo",
+                    "is_fullscreen": False,
+                },
+            },
+            {"type": "desktop_event", "data": {"kind": "rest_accepted"}},
+        ]
+    )
+    _run(main.websocket_endpoint(socket))
+
+    assert socket.accepted is True
+    assert mgr.telemetry["foreground_process"] == "Code.exe"
+    assert mgr.telemetry["idle_seconds"] == 3.0
+    assert any(event["kind"] == "rest_accepted" for event in mgr.recent_events)
+    assert socket not in main.manager.desktop_clients
+    assert socket not in main.manager.active
+
+    capability_events = [
+        call.args[0]
+        for call in broadcast.await_args_list
+        if call.args and call.args[0].get("type") == "capability_config_changed"
+    ]
+    assert len(capability_events) == 2
+    assert all(
+        event["data"] == {"key": "desktop_presence"} for event in capability_events
+    )
+
+
+# ── Command stripping across filters and context ─────────────────────────────
+
+def test_tts_stream_and_search_filters_strip_desktop_commands():
+    import tts
+    import safe_live_stream
+    import web_search
+    from context_builder import strip_tool_commands
+
+    assert tts._strip_tags("快去喝水！[桌面互动:抢鼠标|拔河|别熬夜了]") == "快去喝水！"
+    assert tts._strip_tags("给你听歌[桌面互动:弹板|去休息") == "给你听歌"
+
+    sf = safe_live_stream.KnownCommandStreamFilter()
+    out = (
+        sf.feed("好的呀")
+        + sf.feed("[桌面")
+        + sf.feed("互动:弹板|去休息]")
+        + sf.feed("早点睡")
+        + sf.finish()[0]
+    )
+    assert out == "好的呀早点睡"
+
+    wf = web_search.WebCommandStreamFilter()
+    wout = wf.feed("看屏幕") + wf.feed("[桌面互") + wf.feed("动:弹板|去休息]") + wf.flush()
+    assert wout == "看屏幕"
+
+    assert strip_tool_commands("你好[桌面互动:弹板|去喝水]呀") == "你好呀"
+    assert strip_tool_commands("[桌面互动：弹板|全角冒号]") == ""
+
+    from services.chat_context import _visible_ai_text
+
+    assert _visible_ai_text("正文[桌面互动:弹板|隐藏]结束") == "正文结束"
+
+
+def test_wakeup_injection_helpers_respect_toggle_offline_and_dedup(
+    desktop_ws, tmp_path, isolated_data_dir, monkeypatch
+):
+    mgr = DesktopPresenceManager(
+        state_path=tmp_path / "desktop_presence.json", clock=lambda: 1000.0
+    )
+    monkeypatch.setattr(desktop_presence, "desktop_presence_mgr", mgr)
+    mgr._record_event("board", actor="aion", summary="桌面弹了大字")
+    mgr.handle_heartbeat({"idle_seconds": 5, "active_work_seconds": 100})
+
+    messages = [
+        {"role": "user", "content": "人设"},
+        {"role": "user", "content": "[监控触发] 检查一下"},
+    ]
+    desktop_presence.inject_desktop_presence_ability(messages, "小鬣狗")
+    assert len(messages) == 4
+    assert messages[1]["role"] == "user"
+    assert "[系统能力 - 桌面互动]" in messages[1]["content"]
+    assert "[桌面互动:弹板" in messages[1]["content"]
+    assert "桌面弹了大字" in messages[1]["content"]
+    assert messages[2]["role"] == "assistant"
+
+    desktop_presence.inject_desktop_presence_ability(messages, "小鬣狗")
+    assert len(messages) == 4
+
+    block = desktop_presence.build_desktop_presence_wakeup_block("小鬣狗")
+    assert "桌面弹了大字" in block
+    assert "小鬣狗" in block
+
+    capabilities.set_capability_enabled("desktop_presence", False)
+    msgs_off = [{"role": "user", "content": "触发"}]
+    desktop_presence.inject_desktop_presence_ability(msgs_off, "小鬣狗")
+    assert len(msgs_off) == 1
+    assert desktop_presence.build_desktop_presence_wakeup_block("小鬣狗") == ""
+
+    capabilities.set_capability_enabled("desktop_presence", True)
+    ws_manager.disconnect(desktop_ws)
+    msgs_offline = [{"role": "user", "content": "触发"}]
+    desktop_presence.inject_desktop_presence_ability(msgs_offline, "小鬣狗")
+    assert len(msgs_offline) == 1
+    assert desktop_presence.build_desktop_presence_wakeup_block("小鬣狗") == ""
+
+
+def test_context_builder_injects_recent_desktop_context_only_when_enabled_online(
+    desktop_ws, tmp_path, isolated_data_dir, monkeypatch
+):
+    import context_builder
+
+    mgr = DesktopPresenceManager(
+        state_path=tmp_path / "desktop_presence.json", clock=lambda: 1000.0
+    )
+    monkeypatch.setattr(desktop_presence, "desktop_presence_mgr", mgr)
+    mgr._record_event("board", actor="aion", summary="测试桌面惊喜")
+
+    with patch("context_builder.get_active_schedules", new=AsyncMock(return_value=[])), \
+         patch("context_builder.build_routine_prompt", new=AsyncMock(return_value="")):
+        block = _run(context_builder.build_ability_block("小鬣狗"))
+    assert "测试桌面惊喜" in block
+    assert "[桌面互动:弹板" in block
+
+    capabilities.set_capability_enabled("desktop_presence", False)
+    with patch("context_builder.get_active_schedules", new=AsyncMock(return_value=[])), \
+         patch("context_builder.build_routine_prompt", new=AsyncMock(return_value="")):
+        block_off = _run(context_builder.build_ability_block("小鬣狗"))
+    assert "测试桌面惊喜" not in block_off
+    assert "[桌面互动:弹板" not in block_off
+
+
+# ── Private reply paths / system notice helper ───────────────────────────────
+
+@pytest.fixture
+def desktop_session(isolated_data_dir, tmp_path, monkeypatch):
+    mgr = DesktopPresenceManager(state_path=tmp_path / "desktop_presence.json")
+    monkeypatch.setattr(desktop_presence, "desktop_presence_mgr", mgr)
+    ws = _FakeWs()
+    ws_manager.active.append(ws)
+    ws_manager.set_desktop_state(ws, {"platform": "win32"})
+    yield mgr, ws
+    ws_manager.disconnect(ws)
+
+
+def _sse_events(raw: str) -> list[dict]:
+    events = []
+    for block in raw.split("\n\n"):
+        block = block.strip()
+        if not block or block.startswith(":"):
+            continue
+        for line in block.splitlines():
+            if not line.startswith("data:"):
+                continue
+            payload = line[len("data:"):].strip()
+            if payload:
+                events.append(json.loads(payload))
+    return events
+
+
+def _fetchall(query: str, params: tuple = ()):
+    import database
+
+    async def run():
+        async with database.get_db() as db:
+            cursor = await db.execute(query, params)
+            return await cursor.fetchall()
+
+    return _run(run())
+
+
+def _desktop_system_notice(conv_id: str, ai_msg_id: str) -> tuple[str, list[dict]]:
+    rows = _fetchall(
+        "SELECT role, content, attachments FROM messages WHERE conv_id=?",
+        (conv_id,),
+    )
+    notices = []
+    for role, content, attachments in rows:
+        if role != "system":
+            continue
+        parsed = json.loads(attachments or "[]")
+        if {"type": "system_notice_order", "after_msg_id": ai_msg_id} in parsed:
+            notices.append((content, parsed))
+    assert len(notices) == 1, rows
+    content, parsed = notices[0]
+    assert {"type": "system_model_context"} in parsed
+    return content, parsed
+
+
+def test_desktop_presence_sys_msg_persists_ordered_model_context(
+    isolated_data_dir,
+):
+    import database
+    from services.chat_commands import desktop_presence_sys_msg
+
+    _run(database.init_db())
+    broadcast = AsyncMock()
+    with patch.object(ws_manager, "broadcast", broadcast):
+        _run(desktop_presence_sys_msg("conv-1", "🖥️ 提示", after_msg_id="msg-ai"))
+    rows = _fetchall(
+        "SELECT role, content, attachments FROM messages WHERE conv_id=?",
+        ("conv-1",),
+    )
+    assert len(rows) == 1
+    assert rows[0][0] == "system"
+    assert rows[0][1] == "🖥️ 提示"
+    assert json.loads(rows[0][2]) == [
+        {"type": "system_model_context"},
+        {"type": "system_notice_order", "after_msg_id": "msg-ai"},
+    ]
+    event = broadcast.await_args.args[0]
+    assert event["type"] == "msg_created"
+    assert event["data"]["role"] == "system"
+
+
+def test_private_send_executes_board_command_and_strips_visible_stream(
+    smoke_app, smoke_fake_providers, desktop_session
+):
+    mgr, ws = desktop_session
+    fakes = smoke_fake_providers
+    fakes.reply_chunks = ("先去喝水。", "[桌面互动:弹板|快去喝水|涂鸦:fox]")
+    created = smoke_app.post("/api/conversations", json={"title": "desktop-send"})
+    assert created.status_code == 200
+    conv_id = created.json()["id"]
+
+    response = smoke_app.post(
+        f"/api/conversations/{conv_id}/send",
+        json={"content": "在吗", "fast_mode": True},
+    )
+    assert response.status_code == 200
+    events = _sse_events(response.text)
+    chunks = "".join(event["content"] for event in events if event.get("type") == "chunk")
+    assert chunks == "先去喝水。"
+    assert "[桌面互动" not in chunks
+
+    start = next(event for event in events if event.get("type") == "start")
+    ai_msg_id = start["id"]
+    rows = _fetchall(
+        "SELECT id, role, content FROM messages WHERE conv_id=?",
+        (conv_id,),
+    )
+    assistant = next(row for row in rows if row[0] == ai_msg_id)
+    assert assistant[1] == "assistant"
+    assert assistant[2] == "先去喝水。"
+    notice, _ = _desktop_system_notice(conv_id, ai_msg_id)
+    assert "在电脑屏幕上甩了大字" in notice
+    assert "快去喝水" in notice
+    assert "小狐狸" in notice
+
+    cmd = next(m["data"] for m in ws.sent if m.get("type") == "desktop_command")
+    assert cmd["action"] == "board"
+    assert cmd["entries"][0]["text"] == "快去喝水"
+    assert cmd["shape"] == "fox"
+    assert cmd["strokes"] == PRESET_SHAPES["fox"]
+
+
+def test_private_regenerate_edit_and_read_stamp_paths_process_desktop_commands(
+    smoke_app, smoke_fake_providers, desktop_session
+):
+    _mgr, ws = desktop_session
+    fakes = smoke_fake_providers
+    conv_id = smoke_app.post("/api/conversations", json={"title": "desktop-paths"}).json()["id"]
+
+    # Baseline send (no command) to get a user turn for edit-resend and an
+    # assistant turn for regenerate.
+    fakes.reply_chunks = ("旧回复。",)
+    assert smoke_app.post(
+        f"/api/conversations/{conv_id}/send",
+        json={"content": "第一句", "fast_mode": True},
+    ).status_code == 200
+    rows = _fetchall(
+        "SELECT id, role FROM messages WHERE conv_id=? ORDER BY rowid", (conv_id,)
+    )
+    user_msg_id = next(row[0] for row in rows if row[1] == "user")
+
+    # Regenerate
+    ws.sent.clear()
+    fakes.reply_chunks = ("重新生成。", "[桌面互动:弹板|重新提醒]")
+    response = smoke_app.post(
+        f"/api/conversations/{conv_id}/regenerate",
+        params={"context_limit": 10, "fast_mode": True},
+    )
+    assert response.status_code == 200
+    events = _sse_events(response.text)
+    regen_id = next(event["id"] for event in events if event.get("type") == "start")
+    assert "".join(
+        event["content"] for event in events if event.get("type") == "chunk"
+    ) == "重新生成。"
+    notice, _ = _desktop_system_notice(conv_id, regen_id)
+    assert "重新提醒" in notice
+    assert any(
+        m.get("type") == "desktop_command" and m["data"]["entries"][0]["text"] == "重新提醒"
+        for m in ws.sent
+    )
+
+    # Edit-resend
+    ws.sent.clear()
+    fakes.reply_chunks = ("编辑好了。", "[桌面互动:弹板|编辑提醒]")
+    with patch("memory.get_embedding", AsyncMock(return_value=None)):
+        response = smoke_app.post(
+            f"/api/messages/{user_msg_id}/edit-resend",
+            json={"content": "编辑后的第一句"},
+        )
+    assert response.status_code == 200
+    events = _sse_events(response.text)
+    edit_id = next(event["id"] for event in events if event.get("type") == "start")
+    assert "".join(
+        event["content"] for event in events if event.get("type") == "chunk"
+    ) == "编辑好了。"
+    notice, _ = _desktop_system_notice(conv_id, edit_id)
+    assert "编辑提醒" in notice
+    assert any(
+        m.get("type") == "desktop_command" and m["data"]["entries"][0]["text"] == "编辑提醒"
+        for m in ws.sent
+    )
+
+    # Read-stamp
+    ws.sent.clear()
+    import time
+
+    stamp_id = "msg-stamp-target"
+    _run_db_insert_assistant(conv_id, stamp_id, "晚安", time.time())
+    fakes.reply_chunks = ("看到了。", "[桌面互动:弹板|已阅提醒]")
+    response = smoke_app.post(
+        f"/api/messages/{stamp_id}/user-read-stamp", json={}
+    )
+    assert response.status_code == 200
+    events = _sse_events(response.text)
+    stamp_ai_id = next(event["id"] for event in events if event.get("type") == "start")
+    assert "".join(
+        event["content"] for event in events if event.get("type") == "chunk"
+    ) == "看到了。"
+    notice, _ = _desktop_system_notice(conv_id, stamp_ai_id)
+    assert "已阅提醒" in notice
+    assert any(
+        m.get("type") == "desktop_command" and m["data"]["entries"][0]["text"] == "已阅提醒"
+        for m in ws.sent
+    )
+
+
+def _run_db_insert_assistant(conv_id: str, msg_id: str, content: str, created_at: float):
+    import database
+
+    async def run():
+        async with database.get_db() as db:
+            await db.execute(
+                "INSERT INTO messages (id, conv_id, role, content, created_at, attachments) "
+                "VALUES (?,?,?,?,?,?)",
+                (msg_id, conv_id, "assistant", content, created_at, "[]"),
+            )
+            await db.commit()
+
+    _run(run())
+
+
+# ── Chatroom / background / autonomy paths ───────────────────────────────────
+
+def test_chatroom_commands_execute_board_and_emit_chatroom_system_notice(
+    desktop_session, isolated_data_dir, monkeypatch
+):
+    mgr, ws = desktop_session
+    from services import chatroom_turn_commands as chatroom
+
+    async def passthrough(text, *args, **kwargs):
+        return text
+
+    notices: list[tuple] = []
+
+    async def save_sys(room_id, text, _q, after_msg_id=None):
+        notices.append((room_id, text, after_msg_id))
+
+    async def no_lounge(text, *args, **kwargs):
+        return text, []
+
+    async def no_wechat(text, *args, **kwargs):
+        return text, []
+
+    monkeypatch.setattr(chatroom, "_chatroom_sys_msg", save_sys)
+    monkeypatch.setattr(chatroom, "handle_lounge_visit_commands", no_lounge)
+    monkeypatch.setattr(chatroom, "process_wechat_outbound_commands", no_wechat)
+    monkeypatch.setattr(chatroom, "process_ambience_commands", passthrough)
+
+    queue = asyncio.Queue()
+    cleaned, triggered = _run(
+        chatroom._process_chatroom_commands(
+            "轮到你了。[桌面互动:弹板|群里提醒|涂鸦:heart]",
+            "room-1",
+            "aion",
+            "cm-ai-1",
+            queue,
+            user_text="你好",
+        )
+    )
+    assert cleaned == "轮到你了。"
+    cmd = next(m["data"] for m in ws.sent if m.get("type") == "desktop_command")
+    assert cmd["action"] == "board"
+    assert cmd["actor"] == "aion"
+    assert cmd["entries"][0]["text"] == "群里提醒"
+    assert cmd["shape"] == "heart"
+    assert notices == [
+        (
+            "room-1",
+            "🖥️ Aion在电脑屏幕上甩了大字：「群里提醒」（附带爱心涂鸦）",
+            "cm-ai-1",
+        )
+    ] or (
+        notices
+        and notices[0][0] == "room-1"
+        and "群里提醒" in notices[0][1]
+        and notices[0][2] == "cm-ai-1"
+    )
+
+    # Offline: the tag is stripped without dispatch or system notice.
+    ws.sent.clear()
+    notices.clear()
+    ws_manager.disconnect(ws)
+    cleaned, _ = _run(
+        chatroom._process_chatroom_commands(
+            "离线[桌面互动:弹板|不该出现]",
+            "room-1",
+            "aion",
+            "cm-ai-2",
+            queue,
+            user_text="你好",
+        )
+    )
+    assert cleaned == "离线"
+    assert ws.sent == []
+    assert notices == []
+
+
+def test_background_reply_commands_execute_board_for_chatroom_and_private(
+    desktop_session, isolated_data_dir, monkeypatch
+):
+    mgr, ws = desktop_session
+    import schedule
+    import services.chat_commands as chat_commands
+
+    async def passthrough(text, *args, **kwargs):
+        return text
+
+    async def no_supervision(text, **kwargs):
+        return text, None
+
+    monkeypatch.setattr("svakom_ai.process_commands", passthrough)
+    monkeypatch.setattr("services.chat_commands.process_home_commands", passthrough)
+    monkeypatch.setattr(schedule, "_process_background_wechat_commands", passthrough)
+    monkeypatch.setattr(schedule, "process_pat_commands", passthrough)
+    monkeypatch.setattr(schedule, "process_rps_commands", passthrough)
+    monkeypatch.setattr(schedule, "process_game_invites", passthrough)
+    monkeypatch.setattr(schedule, "process_ambience_commands", passthrough)
+    monkeypatch.setattr(schedule, "process_compositions", passthrough)
+    monkeypatch.setattr(schedule, "process_band_vibration", passthrough)
+    monkeypatch.setattr(schedule, "process_hug_pillow_commands", passthrough)
+    monkeypatch.setattr(schedule, "process_schedule_commands", passthrough)
+    monkeypatch.setattr("app_supervision_ai.queue_app_supervision_reply_command", no_supervision)
+    monkeypatch.setattr("app_supervision_ai.broadcast_app_supervision_command", AsyncMock())
+    monkeypatch.setattr("widget_control.process_widget_control_commands", passthrough)
+
+    chatroom_notices = []
+
+    async def save_chatroom_sys(room_id, text, after_msg_id=None):
+        chatroom_notices.append((room_id, text, after_msg_id))
+
+    monkeypatch.setattr(schedule, "_chatroom_sys_msg", save_chatroom_sys)
+    cleaned = _run(
+        schedule._process_background_reply_commands(
+            "后台提醒。[桌面互动:弹板|后台弹板]",
+            target={"type": "chatroom", "room_id": "room-1"},
+            conv_id=None,
+            sender="connor",
+            ai_msg_id="msg-bg-1",
+        )
+    )
+    assert cleaned == "后台提醒。"
+    assert chatroom_notices
+    assert chatroom_notices[0][0] == "room-1"
+    assert "后台弹板" in chatroom_notices[0][1]
+    assert chatroom_notices[0][2] == "msg-bg-1"
+    assert any(
+        m.get("type") == "desktop_command"
+        and m["data"]["entries"][0]["text"] == "后台弹板"
+        for m in ws.sent
+    )
+
+    ws.sent.clear()
+    private_notices = []
+
+    async def save_private_sys(conv_id, text, after_msg_id=None):
+        private_notices.append((conv_id, text, after_msg_id))
+
+    monkeypatch.setattr(chat_commands, "desktop_presence_sys_msg", save_private_sys)
+    cleaned = _run(
+        schedule._process_background_reply_commands(
+            "私聊提醒。[桌面互动:弹板|位置提醒]",
+            target={"type": "private"},
+            conv_id="conv-1",
+            sender="aion",
+            ai_msg_id="msg-bg-2",
+        )
+    )
+    assert cleaned == "私聊提醒。"
+    assert private_notices
+    assert private_notices[0][0] == "conv-1"
+    assert "位置提醒" in private_notices[0][1]
+    assert private_notices[0][2] == "msg-bg-2"
+    assert any(
+        m.get("type") == "desktop_command"
+        and m["data"]["entries"][0]["text"] == "位置提醒"
+        for m in ws.sent
+    )
+
+
+def test_autonomy_messages_execute_and_strip_desktop_commands(
+    desktop_session, isolated_data_dir, monkeypatch
+):
+    import autonomy
+    import schedule
+
+    mgr, ws = desktop_session
+    saved_calls = []
+
+    async def fake_save(room_id, sender, content, **kwargs):
+        saved_calls.append((room_id, sender, content, kwargs))
+        return {"id": "cm_auto_1", "room_id": room_id, "sender": sender, "content": content}
+
+    sys_calls = []
+
+    async def fake_sys(room_id, content, after_msg_id=None):
+        sys_calls.append((room_id, content, after_msg_id))
+
+    monkeypatch.setattr(
+        "services.chatroom_ai_turns._save_msg",
+        AsyncMock(side_effect=fake_save),
+    )
+    monkeypatch.setattr(schedule, "_chatroom_sys_msg", fake_sys)
+    saved = _run(
+        autonomy._save_autonomy_chatroom_message(
+            "r1", "aion", "休息一下 [桌面互动:弹板|快去喝水]"
+        )
+    )
+    assert saved["content"] == "休息一下"
+    assert saved_calls[-1][2] == "休息一下"
+    assert sys_calls and "快去喝水" in sys_calls[-1][1]
+    assert sys_calls[-1][2] == saved_calls[-1][3]["msg_id"]
+    assert any(
+        m.get("type") == "desktop_command"
+        and m["data"]["entries"][0]["text"] == "快去喝水"
+        for m in ws.sent
+    )
+
+    # Disabled capability: strip without executing or emitting a notice.
+    ws.sent.clear()
+    sys_calls.clear()
+    capabilities.set_capability_enabled("desktop_presence", False)
+    saved = _run(
+        autonomy._save_autonomy_chatroom_message(
+            "r1", "aion", "喝水 [桌面互动:弹板|快去喝水]"
+        )
+    )
+    assert saved["content"] == "喝水"
+    assert ws.sent == []
+    assert sys_calls == []
+
+
+
+def test_autonomy_private_message_executes_board_and_records_ordered_notice(
+    desktop_session, isolated_data_dir, monkeypatch
+):
+    import autonomy
+    import database
+
+    _mgr, ws = desktop_session
+    _run(database.init_db())
+
+    async def fake_latest(*args, **kwargs):
+        return ("conv-auto", "m")
+
+    monkeypatch.setattr(autonomy, "_latest_conversation", fake_latest)
+    monkeypatch.setattr("routes.files.export_conversation", AsyncMock())
+    broadcast = AsyncMock()
+    monkeypatch.setattr(ws_manager, "broadcast", broadcast)
+
+    saved = _run(
+        autonomy._save_aion_private_message(
+            "休息一下 [桌面互动:弹板|自主提醒]",
+            auto_tts=False,
+            model_key="m",
+        )
+    )
+    assert saved["content"] == "休息一下"
+    rows = _fetchall(
+        "SELECT id, role, content, attachments FROM messages WHERE conv_id=?",
+        ("conv-auto",),
+    )
+    assistant = next(row for row in rows if row[0] == saved["id"])
+    assert assistant[1] == "assistant"
+    assert assistant[2] == "休息一下"
+    notice, attachments = _desktop_system_notice("conv-auto", saved["id"])
+    assert "自主提醒" in notice
+    assert {"type": "system_model_context"} in attachments
+    assert any(
+        m.get("type") == "desktop_command"
+        and m["data"]["entries"][0]["text"] == "自主提醒"
+        for m in ws.sent
+    )
+
+def test_background_prompt_wiring_mentions_desktop_ability():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent
+    schedule_source = (root / "schedule.py").read_text(encoding="utf-8")
+    camera_source = "\n".join(
+        (root / "camera" / name).read_text(encoding="utf-8")
+        for name in ("wake.py", "wake_core.py")
+    )
+    location_source = (root / "location.py").read_text(encoding="utf-8")
+    planner_source = (root / "autonomy" / "planner.py").read_text(encoding="utf-8")
+    actions_source = (root / "autonomy" / "actions.py").read_text(encoding="utf-8")
+
+    assert schedule_source.count("build_desktop_presence_wakeup_block(user_name)") >= 2
+    assert "process_desktop_commands" in schedule_source
+    assert camera_source.count("inject_desktop_presence_ability") >= 3
+    assert "inject_desktop_presence_ability" in location_source
+    assert "build_desktop_presence_wakeup_block" in planner_source
+    assert "process_desktop_commands" in actions_source
+    assert "DESKTOP_PRESENCE_CMD_PATTERN" in actions_source

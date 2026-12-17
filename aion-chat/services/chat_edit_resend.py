@@ -26,6 +26,7 @@ from chat_ambience import process_ambience_commands
 from chat_web_cards import chat_stream as kitchen_stream
 from chat_web_cards import finish_reply as finish_kitchen_reply
 from compositions import process_compositions
+from desktop_presence import process_desktop_commands
 from config import default_model_key, load_worldbook, resolve_model_transport_mode
 from context_builder import (
     _build_recall_query,
@@ -71,6 +72,7 @@ from services.chat_attachments import (
     with_link_previews as _with_link_previews,
 )
 from services.chat_commands import (
+    desktop_presence_sys_msg,
     process_home_commands,
     process_lounge_visit_commands,
     process_pillow_commands,
@@ -393,6 +395,13 @@ async def edit_resend_message(msg_id: str, body):
                 sender="aion", source_msg_id=ai_msg_id,
             )
             full_text = await process_ambience_commands(full_text, sender="aion")
+            full_text = await process_desktop_commands(
+                full_text,
+                sender="aion",
+                save_system_message=lambda text: desktop_presence_sys_msg(
+                    conv_id, text, after_msg_id=ai_msg_id
+                ),
+            )
             full_text = await process_compositions(
                 full_text, source_type="private", source_id=conv_id,
                 sender="aion", source_msg_id=ai_msg_id,
