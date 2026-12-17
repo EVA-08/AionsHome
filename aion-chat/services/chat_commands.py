@@ -25,6 +25,7 @@ from desktop_presence import maybe_play_desktop_music
 from generation_control import spawn_generation_task
 from mcp_client import mcp_manager
 from music_station import record_music_request
+from repositories import chat_context_repository
 from toy_profiles import allow_legacy as allow_legacy_toy, state as toy_selection_state
 from ws import manager
 
@@ -54,7 +55,7 @@ music = _MusicGateway()
 # ``music_commands`` owns the public pattern; chat command parsing keeps the
 # same expression so stripping behavior is unchanged and this layer stays free
 # of optional route imports.
-from music_commands import MUSIC_CMD_PATTERN
+from music_commands import MUSIC_CMD_PATTERN, music_event_data
 TOY_CMD_PATTERN = re.compile(r'\[TOY:(\d|STOP)\]')
 PET_CMD_PATTERN = re.compile(r'\[PET:([a-z_\-]+)\]', re.IGNORECASE)
 HOME_CMD_PATTERN = re.compile(r'\[HOME:([^\]]+)\]', re.IGNORECASE)
@@ -440,9 +441,14 @@ async def desktop_presence_sys_msg(conv_id: str, text: str, after_msg_id: str = 
         order_atts.append({"type": "system_notice_order", "after_msg_id": after_msg_id})
     att_json = json.dumps(order_atts, ensure_ascii=False)
     async with get_db() as db:
-        await db.execute(
-            "INSERT INTO messages (id, conv_id, role, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
-            (msg_id, conv_id, "system", text, now, att_json),
+        await chat_context_repository.insert_message(
+            db,
+            msg_id=msg_id,
+            conv_id=conv_id,
+            role="system",
+            content=text,
+            created_at=now,
+            attachments_json=att_json,
         )
         await db.commit()
     msg = {
@@ -629,12 +635,11 @@ async def publish_music_cards(queue, conv_id: str, ai_msg_id: str, cards: list) 
         if cards
         else False
     )
-    music_data = {
-        'type': 'music',
-        'msg_id': ai_msg_id,
-        'cards': cards,
-        'desktop_handled': desktop_handled,
-    }
+    music_data = music_event_data(
+        msg_id=ai_msg_id,
+        cards=cards,
+        desktop_handled=desktop_handled,
+    )
     await queue.put(music_data)
     await manager.broadcast({"type": "music", "data": music_data})
     await music_sys_msg(conv_id, cards)

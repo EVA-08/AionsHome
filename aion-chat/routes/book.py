@@ -867,9 +867,9 @@ async def _is_connor_available() -> bool:
     try:
         if not _read_connor_persona():
             return False
-        from services.connor import _resolve_connor_model
+        from services.connor import resolve_connor_model
 
-        key = _resolve_connor_model()
+        key = resolve_connor_model()
         return bool(key) and key in model_catalog_entries()
     except Exception:
         return False

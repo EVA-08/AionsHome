@@ -22,6 +22,14 @@ async def list_conversations(db):
     return await cursor.fetchall()
 
 
+async def latest_conversation_id(db) -> str | None:
+    cursor = await db.execute(
+        "SELECT id FROM conversations ORDER BY updated_at DESC LIMIT 1"
+    )
+    row = await cursor.fetchone()
+    return str(row[0]) if row else None
+
+
 async def insert_conversation(db, *, conv_id: str, title: str, model: str, now: float) -> None:
     await db.execute(
         "INSERT INTO conversations (id, title, model, created_at, updated_at) VALUES (?,?,?,?,?)",

@@ -42,6 +42,15 @@ def _resolve_connor_model(model_key: str | None = None) -> str:
     return requested or configured
 
 
+def resolve_connor_model(model_key: str | None = None) -> str:
+    """Public Connor model resolver.
+
+    Delegates at call time so callers and tests that patch the historical
+    private name continue to work.
+    """
+    return _resolve_connor_model(model_key)
+
+
 def _resolve_aion_chat_model(
     model_key: str | None = None,
     *,

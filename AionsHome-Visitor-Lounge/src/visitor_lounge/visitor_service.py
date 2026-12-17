@@ -13,6 +13,7 @@ from visitor_lounge.container import Container
 from visitor_lounge.home_context_bridge import HomeContextBridge
 from visitor_lounge.hosts import (
     configured_hosts,
+    host_payload,
     host_profile,
     normalize_host_id,
 )
@@ -349,12 +350,7 @@ class VisitorService:
                 "host_id": job.host_id,
             }
         hosts = [
-            {
-                "id": host.id,
-                "name": host.display_name,
-                "avatar": host.avatar,
-                "available": True,
-            }
+            host_payload(host)
             for host in configured_hosts(self.container.settings)
         ]
         active_host_id = "connor"

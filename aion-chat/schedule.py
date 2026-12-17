@@ -56,7 +56,7 @@ from wechat_bridge import (
 log = logging.getLogger("schedule")
 BACKGROUND_CLI_META = {"antigravity_print_timeout": "90s"}
 
-from music_commands import MUSIC_CMD_PATTERN
+from music_commands import MUSIC_CMD_PATTERN, music_event_data
 
 
 def search_songs(*args, **kwargs):
@@ -118,15 +118,12 @@ async def broadcast_background_music(
     desktop_handled = await maybe_play_desktop_music(
         music_cards[0], actor=sender, source="music_cmd"
     )
-    music_data: dict = {
-        "type": "music",
-        "msg_id": ai_msg_id,
-        "cards": music_cards,
-        "autoplay": not desktop_handled,
-        "desktop_handled": desktop_handled,
-    }
-    if is_chatroom:
-        music_data["source"] = "chatroom"
+    music_data = music_event_data(
+        msg_id=ai_msg_id,
+        cards=music_cards,
+        desktop_handled=desktop_handled,
+        source="chatroom" if is_chatroom else "",
+    )
     await manager.broadcast({"type": "music", "data": music_data})
 
 

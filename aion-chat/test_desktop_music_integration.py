@@ -56,10 +56,12 @@ def test_publish_music_cards_marks_desktop_handled(monkeypatch):
     _run(chat_commands.publish_music_cards(queue, "conv-1", "ai-1", cards))
     data = _run(queue.get())
     assert data["desktop_handled"] is True
+    assert data["autoplay"] is False
     assert data["cards"] == cards
     event = broadcast.await_args.args[0]
     assert event["type"] == "music"
     assert event["data"]["desktop_handled"] is True
+    assert event["data"]["autoplay"] is False
     maybe.assert_awaited_once_with(cards[0], actor="aion", source="music_cmd")
 
 
@@ -76,7 +78,10 @@ def test_publish_music_cards_offline_keeps_autoplay_path(monkeypatch):
     _run(chat_commands.publish_music_cards(queue, "conv-1", "ai-1", cards))
     data = _run(queue.get())
     assert data["desktop_handled"] is False
-    assert broadcast.await_args.args[0]["data"]["desktop_handled"] is False
+    assert data["autoplay"] is True
+    broadcast_data = broadcast.await_args.args[0]["data"]
+    assert broadcast_data["desktop_handled"] is False
+    assert broadcast_data["autoplay"] is True
 
 
 def test_chatroom_music_block_sets_desktop_handled_and_autoplay(

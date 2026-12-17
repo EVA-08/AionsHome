@@ -30,6 +30,14 @@ async def get_room(db, room_id: str):
     return await cursor.fetchone()
 
 
+async def latest_group_room_id(db) -> str | None:
+    cursor = await db.execute(
+        "SELECT id FROM chatroom_rooms WHERE type='group' ORDER BY updated_at DESC LIMIT 1"
+    )
+    row = await cursor.fetchone()
+    return str(row[0]) if row else None
+
+
 async def insert_room(db, *, room_id: str, title: str, room_type: str, now: float) -> None:
     await db.execute(
         "INSERT INTO chatroom_rooms (id, title, type, aion_persona, connor_persona, created_at, updated_at) "

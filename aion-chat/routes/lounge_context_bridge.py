@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hmac
 import json
-from typing import AsyncIterator, Callable, Literal
+from typing import Callable, Literal
 
 from fastapi import APIRouter, Header, HTTPException
 from fastapi.responses import StreamingResponse
@@ -12,19 +12,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from lounge_context_bridge import build_host_context, get_bridge_token
 from lounge_visit_reporting import publish_inbound_report
+from services.lounge_host_reply import default_aion_reply_streamer
 
 
 _ALLOWED_ACTORS = frozenset({"connor", "aion"})
-_ERROR_CHUNK_PREFIXES = (
-    "[错误]",
-    "[CodexCLI错误",
-    "[AntigravityCLI错误",
-    "[Gemini错误",
-    "[GrokCLI错误",
-    "[硅基流动错误",
-    "[中转站错误",
-    "[自定义中转站错误",
-)
 
 
 class ContextMessage(BaseModel):
@@ -57,60 +48,12 @@ class ReceptionReportBody(BaseModel):
     messages: list[ContextMessage] = Field(default_factory=list, max_length=16)
 
 
-async def _default_aion_reply_streamer(
-    prompt: str, developer_instructions: str
-) -> AsyncIterator[dict]:
-    from autonomy import _resolve_autonomy_aion_model
-    from chat_runtime import CLI_STATUS_PREFIX, StreamActivity, stream_ai
-
-    model_key, _ = await _resolve_autonomy_aion_model(require_vision=False)
-    messages: list[dict] = []
-    if developer_instructions:
-        messages.append({"role": "system", "content": developer_instructions})
-    messages.append({"role": "user", "content": prompt})
-    meta: dict = {}
-    emitted_text = False
-    async for chunk in stream_ai(
-        messages,
-        model_key,
-        meta,
-        include_device_context=False,
-        include_thoughts=False,
-    ):
-        if isinstance(chunk, StreamActivity):
-            continue
-        if not isinstance(chunk, str):
-            continue
-        if chunk.startswith(CLI_STATUS_PREFIX):
-            continue
-        if not emitted_text and chunk.startswith(_ERROR_CHUNK_PREFIXES):
-            yield {"kind": "error", "detail": chunk[:240]}
-            return
-        if chunk:
-            emitted_text = True
-            yield {"kind": "text", "text": chunk}
-    if meta.get("provider_error") and not emitted_text:
-        yield {"kind": "error", "detail": str(meta["provider_error"])[:240]}
-        return
-    input_tokens = int(meta.get("prompt_tokens") or 0)
-    output_tokens = int(meta.get("completion_tokens") or 0)
-    if input_tokens > 0 or output_tokens > 0:
-        yield {
-            "kind": "usage",
-            "usage": {
-                "input_tokens": input_tokens,
-                "output_tokens": output_tokens,
-            },
-        }
-    yield {"kind": "done"}
-
-
 def create_router(
     *,
     token_provider: Callable[[], str] = get_bridge_token,
     context_builder: Callable = build_host_context,
     inbound_publisher: Callable = publish_inbound_report,
-    reply_streamer: Callable = _default_aion_reply_streamer,
+    reply_streamer: Callable = default_aion_reply_streamer,
 ) -> APIRouter:
     router = APIRouter(tags=["lounge-context-bridge"])
 

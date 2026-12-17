@@ -51,6 +51,7 @@ from lounge_visit_commands import (
     handle_lounge_visit_commands,
     is_chat_visit_friend_allowed,
 )
+from music_commands import music_event_data
 from music_station import record_music_request
 from repositories import chatroom_repository as repository
 from rps import process_rps_commands
@@ -313,13 +314,12 @@ async def _process_chatroom_commands(
         desktop_handled = await maybe_play_desktop_music(
             music_cards[0], actor=who_identity, source="music_cmd"
         )
-        music_data = {
-            "type": "music",
-            "msg_id": msg_id,
-            "cards": music_cards,
-            "autoplay": not desktop_handled,
-            "desktop_handled": desktop_handled,
-        }
+        music_data = music_event_data(
+            msg_id=msg_id,
+            cards=music_cards,
+            desktop_handled=desktop_handled,
+            source="chatroom",
+        )
         triggered["music_cards"] = music_cards
         await _q.put(music_data)
         await ws_manager.broadcast({"type": "music", "data": {**music_data, "source": "chatroom"}})
