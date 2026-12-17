@@ -723,7 +723,7 @@ BUILTIN_MODELS = {
     "Ver·Neon(L)": {"provider": "vertex", "model": "gemini-4-neon", "vision": True, "audio": True, "thinking_level": "low"},
     "Codex-5.6-Sol":      {"provider": "codex_cli",  "model": "gpt-5.6-sol", "vision": True, "transport_mode": "safe_live"},
     "Codex-6.1-Sol":   {"provider": "codex_cli",  "model": "gpt-6.1-sol", "vision": True, "transport_mode": "safe_live"},
-    # "Codex-6.2-Astra": {"provider": "codex_cli",  "model": "gpt-6.2-astra", "vision": True, "transport_mode": "safe_live"},
+    "Codex-6.3-Astra": {"provider": "codex_cli",  "model": "gpt-6.3-astra", "vision": True, "audio": True, "transport_mode": "safe_live"},
     "Codex-6.2-Sol":   {"provider": "codex_cli",  "model": "gpt-6.2-sol", "vision": True, "transport_mode": "safe_live"},
 }
 
@@ -883,6 +883,16 @@ def _effective_models() -> dict[str, dict]:
                 if str(cfg.get("provider") or "").strip() in allowed
             }
     return models
+
+
+def codex_model_supports_audio(model: str) -> bool:
+    """Whether an effective Codex CLI route with this API model accepts audio."""
+    return any(
+        cfg.get("provider") == "codex_cli"
+        and cfg.get("model") == model
+        and cfg.get("audio") is True
+        for cfg in _effective_models().values()
+    )
 
 
 def model_config(model_key: str | None) -> dict | None:
