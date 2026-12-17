@@ -703,3 +703,167 @@ def test_browser_counts_code_points_and_does_not_html_truncate(lounge, project_r
 
     assert "maxlength" not in textarea
     assert result.returncode == 0, result.stderr
+
+
+def test_dual_host_routing_and_shared_timeline_attribution(lounge):
+    class AionAdapter:
+        def __init__(self) -> None:
+            self.prompts: list[str] = []
+
+        async def generate(self, prompt: str) -> AsyncIterator[GenerationChunk]:
+            self.prompts.append(prompt)
+            yield GenerationChunk(kind="text", text="我是 Aion，收到啦。")
+            yield GenerationChunk(
+                kind="usage", usage={"input_tokens": 15, "output_tokens": 6}
+            )
+            yield GenerationChunk(kind="completed", action="continue")
+
+    aion_adapter = AionAdapter()
+    container = Container(
+        settings=lounge["settings"],
+        database=lounge["database"],
+        codex_adapter=lounge["adapter"],
+        aion_adapter=aion_adapter,
+        clock=lambda: NOW,
+        resource_sampler=lambda: type(
+            "Sample", (), {"cpu_percent": 0.0, "available_memory_bytes": 3 * 1024**3}
+        )(),
+    )
+    with TestClient(create_visitor_app(container)) as client:
+        visitor_id = lounge["repository"].create_unclaimed_visitor()
+        lounge["repository"].claim_name(visitor_id, "双接待访客", "1")
+        cookies = lounge["sessions"].issue(visitor_id, "device-1")
+        headers = {"Cookie": f"visitor_session={cookies}"}
+
+        invalid = client.post(
+            "/api/messages",
+            headers=headers,
+            json={"request_id": "bad-host", "text": "你好", "host_id": "nobody"},
+        )
+        assert invalid.status_code == 422
+        assert invalid.json()["detail"] == "接待者不可用"
+
+        sent_aion = client.post(
+            "/api/messages",
+            headers=headers,
+            json={"request_id": "req-aion", "text": "找 Aion 聊", "host_id": "aion"},
+        )
+        assert sent_aion.status_code == 202
+        with client.stream(
+            "GET",
+            f"/api/jobs/{sent_aion.json()['job_id']}/events",
+            headers=headers,
+        ) as streamed:
+            streamed.read()
+
+        state_after_aion = client.get("/api/state", headers=headers).json()
+        assert state_after_aion["active_host_id"] == "aion"
+        assert state_after_aion["aion_chat_enabled"] is True
+        assert [
+            (host["id"], host["name"], host["avatar"], host["available"])
+            for host in state_after_aion["hosts"]
+        ] == [
+            ("connor", "林间接待人", "/static/avatars/host.jpg", True),
+            ("aion", "未来接待者", "/static/avatars/standby.png", True),
+        ]
+        first_host_message = next(
+            message
+            for message in state_after_aion["messages"]
+            if message["sender"] == "host"
+        )
+        target_message = next(
+            message
+            for message in state_after_aion["messages"]
+            if message["content"] == "找 Aion 聊"
+        )
+        assert (
+            first_host_message["host_id"],
+            first_host_message["host_name"],
+            first_host_message["content"],
+        ) == ("aion", "未来接待者", "我是 Aion，收到啦。")
+        assert target_message["host_id"] == "aion"
+        assert target_message["host_name"] is None
+        chat_page = client.get("/chat", headers=headers)
+        assert chat_page.status_code == 200
+        assert 'id="active-host-name">未来接待者' in chat_page.text
+        assert 'data-host-id="aion"' in chat_page.text
+        assert 'data-host-id="connor"' in chat_page.text
+
+        sent_connor = client.post(
+            "/api/messages",
+            headers=headers,
+            json={"request_id": "req-connor", "text": "找 Connor 聊", "host_id": "connor"},
+        )
+        assert sent_connor.status_code == 202
+        with client.stream(
+            "GET",
+            f"/api/jobs/{sent_connor.json()['job_id']}/events",
+            headers=headers,
+        ) as streamed:
+            streamed.read()
+
+        state = client.get("/api/state", headers=headers).json()
+        assert len(aion_adapter.prompts) == 1
+        assert len(lounge["adapter"].prompts) == 1
+        assert "[对未来接待者说] 找 Aion 聊" in lounge["adapter"].prompts[0]
+        assert "[未来接待者] 我是 Aion，收到啦。" in lounge["adapter"].prompts[0]
+        assert state["active_host_id"] == "connor"
+        host_messages = [m for m in state["messages"] if m["sender"] == "host"]
+        assert [(m["host_id"], m["host_name"], m["content"]) for m in host_messages] == [
+            ("aion", "未来接待者", "我是 Aion，收到啦。"),
+            ("connor", "林间接待人", "欢迎。"),
+        ]
+
+
+def test_legacy_host_messages_map_to_connor_and_disabled_aion_is_rejected(lounge):
+    from dataclasses import replace
+
+    settings = replace(lounge["settings"], aion_chat_enabled=False)
+    container = Container(
+        settings=settings,
+        database=lounge["database"],
+        codex_adapter=lounge["adapter"],
+        clock=lambda: NOW,
+    )
+    visitor_id = lounge["repository"].create_unclaimed_visitor()
+    lounge["repository"].claim_name(visitor_id, "旧数据访客", "1")
+    lounge["messages"].append(
+        visitor_id, "host", "旧主人回复", created_at=NOW, host_id=None
+    )
+    lounge["messages"].append(
+        visitor_id, "host", "历史 Aion 回复", created_at=NOW, host_id="aion"
+    )
+    from visitor_lounge.visitor_service import VisitorService
+
+    service = VisitorService(container)
+    container.visitor_service = service
+    state = service.state(visitor_id)
+    assert [(m["host_id"], m["host_name"]) for m in state["messages"]] == [
+        ("connor", "林间接待人"),
+        ("aion", "未来接待者"),
+    ]
+    assert state["active_host_id"] == "connor"
+    assert state["aion_chat_enabled"] is False
+    assert [host["id"] for host in state["hosts"]] == ["connor"]
+
+    with TestClient(create_visitor_app(container)) as client:
+        cookie = lounge["sessions"].issue(visitor_id, "disabled-aion")
+        headers = {"Cookie": f"visitor_session={cookie}"}
+        response = client.post(
+            "/api/messages",
+            headers=headers,
+            json={"request_id": "disabled", "text": "找 Aion", "host_id": "aion"},
+        )
+        chat_page = client.get("/chat", headers=headers)
+    assert response.status_code == 422
+    assert response.json()["detail"] == "接待者不可用"
+    assert chat_page.status_code == 200
+    assert "reception-choice" not in chat_page.text
+    assert "暂未开放" in chat_page.text
+
+
+def test_visitor_app_fallback_background_wires_idle_reports(lounge):
+    app = lounge["client"].app
+    background = app.state.background
+    assert background is app.state.container.background
+    assert background._on_idle_visit_ended is not None

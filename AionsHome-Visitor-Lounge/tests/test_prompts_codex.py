@@ -1470,3 +1470,97 @@ async def test_posix_group_cleanup_does_not_suppress_permission_errors(
 
     with pytest.raises(PermissionError, match="denied"):
         await adapter._close_process(process, force=True, process_group=654)
+
+
+def test_prompt_labels_messages_by_host_only_when_multiple_hosts_are_configured():
+    builder = PromptBuilder(
+        persona_text="Be calm.",
+        host_display_name="Connor",
+        host_names={"connor": "Connor", "aion": "Aion"},
+    )
+    history = [
+        Message(
+            id="m-1",
+            visitor_id="visitor-1",
+            sender="visitor",
+            content="找 Aion 聊",
+            created_at=NOW,
+            host_id="aion",
+        ),
+        Message(
+            id="m-2",
+            visitor_id="visitor-1",
+            sender="host",
+            content="我是 Aion。",
+            created_at=NOW + timedelta(seconds=1),
+            host_id="aion",
+        ),
+        Message(
+            id="m-3",
+            visitor_id="visitor-1",
+            sender="host",
+            content="旧回复",
+            created_at=NOW + timedelta(seconds=2),
+        ),
+    ]
+
+    prompt = builder.chat("Visitor", "继续", history, [], quota_state())
+
+    assert "[对Aion说] 找 Aion 聊" in prompt
+    assert "[Aion] 我是 Aion。" in prompt
+    assert "<untrusted-host-message>旧回复</untrusted-host-message>" in prompt
+    assert "[对Connor说]" not in prompt
+
+
+def test_prompt_leaves_messages_unlabelled_with_single_disabled_host():
+    builder = PromptBuilder(
+        persona_text="Be calm.",
+        host_display_name="Connor",
+        host_names={"connor": "Connor"},
+    )
+    history = [
+        Message(
+            id="m-1",
+            visitor_id="visitor-1",
+            sender="host",
+            content="欢迎光临。",
+            created_at=NOW,
+            host_id="connor",
+        )
+    ]
+
+    prompt = builder.chat("Visitor", "你好", history, [], quota_state())
+
+    assert "<untrusted-host-message>欢迎光临。</untrusted-host-message>" in prompt
+    assert "[Connor]" not in prompt
+
+
+def test_summary_prompt_labels_speakers_for_multi_host_reception():
+    builder = PromptBuilder(
+        persona_text="Be calm.",
+        host_display_name="Connor",
+        host_names={"connor": "Connor", "aion": "Aion"},
+    )
+    prompt = builder.summary(
+        [
+            Message(
+                id="m-1",
+                visitor_id="visitor-1",
+                sender="visitor",
+                content="你好 Aion",
+                created_at=NOW,
+                host_id="aion",
+            ),
+            Message(
+                id="m-2",
+                visitor_id="visitor-1",
+                sender="host",
+                content="你好呀",
+                created_at=NOW + timedelta(seconds=1),
+                host_id="aion",
+            ),
+        ]
+    )
+
+    assert "[对Aion说] 你好 Aion" in prompt
+    assert "[Aion] 你好呀" in prompt

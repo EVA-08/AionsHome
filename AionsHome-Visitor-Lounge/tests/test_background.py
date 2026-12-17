@@ -1120,3 +1120,302 @@ async def test_periodic_run_logs_one_tick_failure_and_continues_scanning(
     assert "visitor lounge background tick failed" in caplog.text
     assert "RuntimeError" in caplog.text
     assert "private visitor text" not in caplog.text
+
+
+@pytest.mark.anyio
+async def test_idle_visit_suspension_triggers_report_only_for_real_host_replies(
+    database, prompt_builder, repositories, visitors
+) -> None:
+    _visitor_repo, messages = repositories
+    visitor_a, visitor_b = visitors
+    started = NOW - timedelta(minutes=10)
+    reported: list[dict[str, object]] = []
+
+    async def on_idle(item: dict[str, object]) -> None:
+        reported.append(item)
+
+    coordinator = BackgroundCoordinator(
+        database=database,
+        prompt_builder=prompt_builder,
+        clock=lambda: NOW,
+        on_idle_visit_ended=on_idle,
+    )
+    coordinator.repository.record_login(visitor_a, started, returning_greeting="欢迎回来。")
+    coordinator.repository.record_login(visitor_b, started, returning_greeting="欢迎回来。")
+    messages.append(visitor_a, "visitor", "找 Aion", created_at=started + timedelta(seconds=10), host_id="aion")
+    messages.append(visitor_a, "host", "Aion 在这", created_at=started + timedelta(seconds=20), host_id="aion")
+    messages.append(visitor_a, "visitor", "找 Connor", created_at=started + timedelta(seconds=30), host_id="connor")
+    messages.append(visitor_a, "host", "Connor 也来了", created_at=started + timedelta(seconds=40), host_id="connor")
+    coordinator.repository.record_activity(visitor_a, started + timedelta(seconds=40))
+    coordinator.repository.record_activity(visitor_b, started)
+
+    tick = coordinator.tick(NOW)
+    await asyncio.sleep(0)
+
+    assert tick.suspended == 2
+    assert len(reported) == 1
+    assert reported[0]["visitor_id"] == visitor_a
+    assert reported[0]["visitor_name"] == "朋友"
+    assert reported[0]["participating_hosts"] == ["aion", "connor"]
+    assert reported[0]["turn_counts"] == {"aion": 1, "connor": 1}
+    assert reported[0]["messages"] == [
+        {"direction": "inbound", "content": "找 Aion"},
+        {"direction": "outbound", "content": "Aion 在这"},
+        {"direction": "inbound", "content": "找 Connor"},
+        {"direction": "outbound", "content": "Connor 也来了"},
+    ]
+
+    second_tick = coordinator.tick(NOW + timedelta(minutes=1))
+    await asyncio.sleep(0)
+    assert second_tick.suspended == 0
+    assert len(reported) == 1
+
+
+@pytest.mark.anyio
+async def test_idle_report_counts_legacy_generated_reply_and_ignores_plain_welcome(
+    database, prompt_builder, repositories, visitors
+) -> None:
+    _visitor_repo, messages = repositories
+    visitor_a, visitor_b = visitors
+    started = NOW - timedelta(minutes=10)
+    reported: list[dict[str, object]] = []
+
+    async def on_idle(item: dict[str, object]) -> None:
+        reported.append(item)
+
+    coordinator = BackgroundCoordinator(
+        database=database,
+        prompt_builder=prompt_builder,
+        clock=lambda: NOW,
+        on_idle_visit_ended=on_idle,
+    )
+    coordinator.repository.record_login(visitor_a, started)
+    legacy = messages.append(
+        visitor_a, "host", "旧版生成回复", created_at=started + timedelta(seconds=5), host_id=None
+    )
+    reservation = QuotaService(database).reserve(
+        visitor_a, "legacy-request", started + timedelta(seconds=4)
+    )
+    with database.transaction(immediate=True) as conn:
+        conn.execute(
+            "UPDATE generation_jobs SET response_message_id = ? WHERE id = ?",
+            (legacy.id, reservation.job_id),
+        )
+    messages.append(
+        visitor_a, "visitor", "找 Aion", created_at=started + timedelta(seconds=10), host_id="aion"
+    )
+    messages.append(
+        visitor_a, "host", "Aion 回复", created_at=started + timedelta(seconds=15), host_id="aion"
+    )
+    coordinator.repository.record_activity(visitor_a, started + timedelta(seconds=15))
+
+    coordinator.repository.record_login(visitor_b, started)
+    messages.append(
+        visitor_b, "host", "普通欢迎", created_at=started + timedelta(seconds=1), host_id=None
+    )
+    coordinator.repository.record_activity(visitor_b, started + timedelta(seconds=1))
+
+    tick = coordinator.tick(NOW)
+    await asyncio.sleep(0)
+
+    assert tick.suspended == 2
+    assert len(reported) == 1
+    item = reported[0]
+    assert item["visitor_id"] == visitor_a
+    assert item["participating_hosts"] == ["connor", "aion"]
+    assert item["turn_counts"] == {"connor": 1, "aion": 1}
+    assert item["messages"] == [
+        {"direction": "outbound", "content": "旧版生成回复"},
+        {"direction": "inbound", "content": "找 Aion"},
+        {"direction": "outbound", "content": "Aion 回复"},
+    ]
+
+
+@pytest.mark.anyio
+async def test_idle_report_failure_is_logged_without_private_text(
+    database, prompt_builder, repositories, visitors, caplog
+) -> None:
+    _visitor_repo, messages = repositories
+    visitor_a, _ = visitors
+    started = NOW - timedelta(minutes=10)
+
+    async def on_idle(_item: dict[str, object]) -> None:
+        raise RuntimeError("private visitor text must not be logged")
+
+    coordinator = BackgroundCoordinator(
+        database=database,
+        prompt_builder=prompt_builder,
+        clock=lambda: NOW,
+        on_idle_visit_ended=on_idle,
+    )
+    coordinator.repository.record_login(visitor_a, started)
+    messages.append(
+        visitor_a, "host", "秘密内容", created_at=started + timedelta(seconds=5), host_id="connor"
+    )
+    coordinator.repository.record_activity(visitor_a, started + timedelta(seconds=5))
+
+    with caplog.at_level(logging.WARNING, logger="visitor_lounge.background"):
+        tick = coordinator.tick(NOW)
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+
+    assert tick.suspended == 1
+    assert "idle visit report failed" in caplog.text
+    assert "RuntimeError" in caplog.text
+    assert "private visitor text" not in caplog.text
+    assert "秘密内容" not in caplog.text
+
+
+@pytest.mark.anyio
+async def test_drain_and_stop_cover_idle_report_tasks(
+    database, prompt_builder, repositories, visitors
+) -> None:
+    _visitor_repo, messages = repositories
+    visitor_a, visitor_b = visitors
+    started = NOW - timedelta(minutes=10)
+    started_event = asyncio.Event()
+    release = asyncio.Event()
+    finished: list[object] = []
+
+    async def on_idle(item: dict[str, object]) -> None:
+        if item["visitor_id"] == visitor_a:
+            started_event.set()
+            await bounded(release.wait())
+            finished.append(item["visit_id"])
+
+    coordinator = BackgroundCoordinator(
+        database=database,
+        prompt_builder=prompt_builder,
+        clock=lambda: NOW,
+        on_idle_visit_ended=on_idle,
+    )
+    for visitor_id in (visitor_a, visitor_b):
+        coordinator.repository.record_login(visitor_id, started)
+        messages.append(
+            visitor_id, "host", "回复", created_at=started + timedelta(seconds=5), host_id="connor"
+        )
+        coordinator.repository.record_activity(visitor_id, started + timedelta(seconds=5))
+
+    tick = coordinator.tick(NOW)
+    assert tick.suspended == 2
+    await bounded(started_event.wait())
+    drain = asyncio.create_task(coordinator.drain())
+    await asyncio.sleep(0)
+    assert not drain.done()
+    release.set()
+    await bounded(drain)
+    assert len(finished) == 1
+    await coordinator.stop()
+
+
+@pytest.mark.anyio
+async def test_stop_cancels_idle_report_task(
+    database, prompt_builder, repositories, visitors
+) -> None:
+    _visitor_repo, messages = repositories
+    visitor_a, _ = visitors
+    started = NOW - timedelta(minutes=10)
+    started_event = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def on_idle(_item: dict[str, object]) -> None:
+        started_event.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    coordinator = BackgroundCoordinator(
+        database=database,
+        prompt_builder=prompt_builder,
+        clock=lambda: NOW,
+        on_idle_visit_ended=on_idle,
+    )
+    coordinator.repository.record_login(visitor_a, started)
+    messages.append(
+        visitor_a, "host", "回复", created_at=started + timedelta(seconds=5), host_id="connor"
+    )
+    coordinator.repository.record_activity(visitor_a, started + timedelta(seconds=5))
+
+    assert coordinator.tick(NOW).suspended == 1
+    await bounded(started_event.wait())
+    await coordinator.stop()
+
+    assert cancelled.is_set()
+    assert not coordinator._generator_tasks
+
+
+@pytest.mark.anyio
+async def test_built_container_publishes_idle_reports_per_host(tmp_path, monkeypatch):
+    from cryptography.fernet import Fernet
+    from visitor_lounge.container import Container
+    from visitor_lounge.settings import Settings
+
+    root = tmp_path / "AionsHome-Visitor-Lounge"
+    (root / "config").mkdir(parents=True)
+    (root / "config" / "persona.md").write_text("温和接待访客。", encoding="utf-8")
+    settings = Settings(
+        root=root,
+        database_path=tmp_path / "visitor-lounge.sqlite3",
+        visitor_host="127.0.0.1",
+        visitor_port=8001,
+        admin_host="127.0.0.1",
+        admin_port=8002,
+        max_generations=1,
+        max_generations_hard_limit=2,
+        max_waiting=3,
+        queue_timeout_seconds=120,
+        generation_timeout_seconds=30,
+        key_pepper=b"pepper",
+        master_key=Fernet.generate_key(),
+        session_secret=b"secret",
+        codex_workdir=root / ".runtime" / "codex-workdir",
+        host_display_name="接待人",
+    )
+    published: list[tuple[str, int, str, object]] = []
+
+    class FakeBridge:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        async def publish_reception_report(
+            self,
+            visitor_name,
+            messages,
+            *,
+            turn_count,
+            status="completed",
+            reason=None,
+            actor_id="connor",
+        ):
+            published.append((actor_id, turn_count, status, reason))
+            return True
+
+    monkeypatch.setattr("visitor_lounge.visitor_service.HomeContextBridge", FakeBridge)
+    container = Container.build_visitor(
+        settings, codex_adapter_factory=lambda _cfg, *, model: object()
+    )
+    container.database.initialize()
+    visitor_repository = VisitorRepository(container.database)
+    visitor_id = visitor_repository.create_unclaimed_visitor()
+    messages = MessageRepository(container.database)
+    started = NOW - timedelta(minutes=10)
+    container.background.repository.record_login(visitor_id, started)
+    messages.append(
+        visitor_id, "host", "Aion 回复", created_at=started + timedelta(seconds=5), host_id="aion"
+    )
+    messages.append(
+        visitor_id, "host", "Connor 回复", created_at=started + timedelta(seconds=10), host_id="connor"
+    )
+    container.background.repository.record_activity(visitor_id, started + timedelta(seconds=10))
+
+    tick = container.background.tick(NOW)
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+
+    assert tick.suspended == 1
+    assert sorted(published) == [
+        ("aion", 1, "completed", None),
+        ("connor", 1, "completed", None),
+    ]

@@ -1042,3 +1042,39 @@ def test_dashboard_reports_lightweight_lounge_runtime_metrics(admin_lounge):
     assert metrics["today_failed"] == 1
     assert metrics["reported_input_tokens"] == 1400
     assert metrics["reported_output_tokens"] == 350
+
+
+def test_admin_detail_and_export_attribute_messages_to_aion(admin_lounge):
+    visitor_id = admin_lounge["visitor_id"]
+    messages = MessageRepository(admin_lounge["database"])
+    messages.append(
+        visitor_id, "visitor", "给 Aion 的话", created_at=NOW + timedelta(seconds=5),
+        host_id="aion",
+    )
+    messages.append(
+        visitor_id, "host", "Aion 的回答", created_at=NOW + timedelta(seconds=6),
+        host_id="aion",
+    )
+    messages.append(
+        visitor_id, "visitor", "失败消息", created_at=NOW + timedelta(seconds=7),
+        host_id="aion", delivery_status="failed",
+    )
+
+    response = admin_lounge["client"].get(f"/admin/visitors/{visitor_id}")
+
+    assert response.status_code == 200
+    assert "Aion 的回答" in response.text
+    assert "未来接待者" in response.text
+    assert "未进入 未来接待者 的后续上下文与滚动记忆" in response.text
+
+    exported = admin_lounge["app"].state.admin_service.export(visitor_id, None)
+    aion_rows = [
+        (row["sender"], row["host_id"], row["content"])
+        for row in exported["messages"]
+        if row.get("host_id") == "aion"
+    ]
+    assert aion_rows == [
+        ("visitor", "aion", "给 Aion 的话"),
+        ("host", "aion", "Aion 的回答"),
+        ("visitor", "aion", "失败消息"),
+    ]
