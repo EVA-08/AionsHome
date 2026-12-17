@@ -18,7 +18,11 @@ from visitor_lounge.background import BackgroundCoordinator
 from visitor_lounge.board import BoardRepository
 from visitor_lounge.board_api import visitor_board_router
 from visitor_lounge.container import Container, publish_idle_visit_report
-from visitor_lounge.hosts import InvalidHost, configured_hosts
+from visitor_lounge.hosts import (
+    InvalidHost,
+    configured_hosts,
+    host_payload,
+)
 from visitor_lounge.mcp_app import create_mcp_server
 from visitor_lounge.oauth_routes import register_oauth_routes
 from visitor_lounge.prompts import PromptBudgetExceeded, VisitorInputTooLong
@@ -125,13 +129,7 @@ def _visitor_ui_context(settings: Settings) -> dict[str, object]:
         "chat_enabled": settings.chat_enabled,
         "aion_chat_enabled": settings.aion_chat_enabled,
         "hosts": [
-            {
-                "id": host.id,
-                "name": host.display_name,
-                "avatar": host.avatar,
-                "available": True,
-            }
-            for host in configured_hosts(settings)
+            host_payload(host) for host in configured_hosts(settings)
         ],
     }
 

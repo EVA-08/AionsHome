@@ -13,6 +13,7 @@ from visitor_lounge.hosts import (
     InvalidHost,
     configured_hosts,
     host_profile,
+    host_reference_payload,
     normalize_host_id,
 )
 from visitor_lounge.models import GenerationJobRecord, Message, QuotaState, VisitorRecord
@@ -144,7 +145,7 @@ class McpLoungeService:
             "host_name": self.container.settings.host_display_name,
             "default_host": "connor",
             "available_hosts": [
-                {"id": host.id, "name": host.display_name}
+                host_reference_payload(host)
                 for host in configured_hosts(self.container.settings)
             ],
             "lounge_state": self._lounge_state(visitor, reception.lounge_enabled),
@@ -269,7 +270,7 @@ class McpLoungeService:
                 return {
                     "status": "invalid_host",
                     "available_hosts": [
-                        {"id": item.id, "name": item.display_name}
+                        host_reference_payload(item)
                         for item in configured_hosts(container.settings)
                     ],
                     "message": "所选接待者不存在或暂未开放。",

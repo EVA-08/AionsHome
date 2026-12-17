@@ -10,6 +10,7 @@ import time
 from typing import Any, Optional
 
 from database import get_db
+from model_errors import MODEL_ERROR_PREFIXES
 from model_json import extract_json_object
 from ws import manager
 
@@ -94,23 +95,12 @@ def parse_diary_payload(raw: str) -> Optional[dict[str, Any]]:
     return None
 
 
-_MODEL_ERROR_PREFIXES = (
-    "[GrokCLI错误",
-    "[硅基流动错误",
-    "[中转站错误",
-    "[Gemini错误",
-    "[AntigravityCLI错误",
-    "[CodexCLI错误",
-    "[错误]",
-)
-
-
 def diary_response_error(raw: str) -> str:
     """识别被模型适配层作为普通文本返回的线路错误。"""
     text = str(raw or "").strip()
     if not text:
         return "模型返回为空"
-    if text.startswith(_MODEL_ERROR_PREFIXES):
+    if text.startswith(MODEL_ERROR_PREFIXES):
         return text[:300]
     lowered = text.lower()
     if "authentication required" in lowered or "authentication timed out" in lowered:

@@ -80,14 +80,46 @@ def test_music_ability_text_hints_desktop_when_online(desktop_ws, isolated_data_
     capabilities.set_capability_enabled("desktop_presence", False)
     assert "电脑网易云" not in capabilities.build_music_ability_text()
 
-    # Desktop offline -> plain prompt as well.
+    # Desktop online still advertises desktop playback even when optional music
+    # dependencies are missing, because desktop playback can fall back to keyword.
+    capabilities.set_capability_enabled("desktop_presence", True)
+    monkeypatch.setattr(capabilities, "_is_music_available", lambda: False)
+    text = capabilities.build_music_ability_text()
+    assert "电脑网易云" in text
+    assert "[MUSIC:" in text
+    items = _run(capabilities.build_capability_prompt_items("小鬣狗"))
+    music_item = next(item for item in items if item.startswith("[MUSIC:"))
+    assert "电脑网易云" in music_item
+
+    # Desktop capability disabled or offline without music dependencies ->
+    # no music prompt at all.
+    capabilities.set_capability_enabled("desktop_presence", False)
+    assert capabilities.build_music_ability_text() == ""
     capabilities.set_capability_enabled("desktop_presence", True)
     ws_manager.disconnect(desktop_ws)
-    assert "电脑网易云" not in capabilities.build_music_ability_text()
-
-    # Optional music dependency unavailable -> no music prompt at all.
-    monkeypatch.setattr(capabilities, "_is_music_available", lambda: False)
     assert capabilities.build_music_ability_text() == ""
+
+    # Desktop offline with music available -> plain web prompt.
+    monkeypatch.setattr(capabilities, "_is_music_available", lambda: True)
+    text = capabilities.build_music_ability_text()
+    assert "[MUSIC:" in text
+    assert "电脑网易云" not in text
+
+    # Music capability disabled suppresses the prompt even while desktop is online.
+    ws_manager.active.append(desktop_ws)
+    ws_manager.set_desktop_state(desktop_ws, {"platform": "win32"})
+    capabilities.set_capability_enabled("music", False)
+    assert capabilities.build_music_ability_text() == ""
+    capabilities.set_capability_enabled("music", True)
+    assert "电脑网易云" in capabilities.build_music_ability_text()
+
+    excluded_items = _run(
+        capabilities.build_capability_prompt_items(
+            "小鬣狗", excluded_capabilities={"music"}
+        )
+    )
+    assert not any(item.startswith("[MUSIC:") for item in excluded_items)
+    ws_manager.disconnect(desktop_ws)
 
 
 def test_maybe_play_music_card_uses_preset_song_and_broadcasts_takeover(

@@ -1,9 +1,8 @@
-"""Desktop presence engine (#148 base + #150 screen doodle + #151 mouse tug).
+"""Desktop presence engine (#148 base + #150 screen doodle + #151 mouse tug + #152 NetEase).
 
-The module owns capability-aware board (弹板) and screen doodle (涂鸦)
-commands, desktop client telemetry/config, recent events and board replies
-written back to chat. Later desktop tickets extend the same protocol with
-mouse tug and NetEase actions.
+The module owns capability-aware board (弹板), screen doodle (涂鸦), mouse
+tug and NetEase playback commands, desktop client telemetry/config, recent
+events and board replies written back to chat.
 """
 
 from __future__ import annotations
@@ -23,6 +22,7 @@ from uuid import uuid4
 
 from config import DATA_DIR
 from database import get_db
+from repositories import chat_repository, chatroom_repository
 from ws import manager
 
 
@@ -147,7 +147,6 @@ _ACTION_ALIASES = {
     "鼠标": "mouse_tug", "mouse": "mouse_tug", "mouse_tug": "mouse_tug",
 }
 _KNOWN_ACTIONS = {"board", "doodle", "netease_play", "mouse_tug"}
-_IMPLEMENTED_ACTIONS = {"board", "doodle", "netease_play", "mouse_tug"}
 _ACTION_TOGGLE_KEYS = {
     "board": "board",
     "doodle": "doodle",
@@ -226,9 +225,8 @@ def clamp_doodle_duration(value: Any) -> float:
 def parse_desktop_command(raw_arg: str) -> dict[str, Any] | None:
     """Parse the arguments inside ``[桌面互动:...]``.
 
-    Board, screen doodle and mouse tug are implemented; later-ticket actions
-    (NetEase playback) return ``None`` so callers strip them without side
-    effects.
+    Supports board, screen doodle, mouse tug and NetEase playback. Unknown
+    actions return ``None`` so callers strip them without side effects.
     """
     raw = str(raw_arg or "").strip()
     if not raw:
@@ -332,21 +330,21 @@ async def _append_board_reply_to_chat(text: str, *, has_strokes: bool) -> dict[s
     attachments_json = json.dumps(attachments, ensure_ascii=False)
 
     async with get_db() as db:
-        cur = await db.execute(
-            "SELECT id, type FROM chatroom_rooms WHERE type='group' "
-            "ORDER BY updated_at DESC LIMIT 1"
-        )
-        room = await cur.fetchone()
-        if room:
-            room_id = room[0]
-            await db.execute(
-                "INSERT INTO chatroom_messages (id, room_id, sender, content, created_at, attachments) "
-                "VALUES (?,?,?,?,?,?)",
-                (msg_id, room_id, "user", summary, now, attachments_json),
+        room_id = await chatroom_repository.latest_group_room_id(db)
+        if room_id:
+            await chatroom_repository.insert_message(
+                db,
+                msg_id=msg_id,
+                room_id=room_id,
+                sender="user",
+                content=summary,
+                attachments_json=attachments_json,
+                reasoning_content="",
+                model_key="",
+                now=now,
+                include_model_key=False,
             )
-            await db.execute(
-                "UPDATE chatroom_rooms SET updated_at=? WHERE id=?", (now, room_id)
-            )
+            await chatroom_repository.touch_room(db, room_id, now)
             await db.commit()
             message = {
                 "id": msg_id,
@@ -359,20 +357,17 @@ async def _append_board_reply_to_chat(text: str, *, has_strokes: bool) -> dict[s
             await manager.broadcast({"type": "chatroom_msg_created", "data": message})
             return {"scope": "chatroom", "target_id": room_id, "msg_id": msg_id}
 
-        cur = await db.execute(
-            "SELECT id FROM conversations ORDER BY updated_at DESC LIMIT 1"
-        )
-        conv = await cur.fetchone()
-        if conv:
-            conv_id = conv[0]
-            await db.execute(
-                "INSERT INTO messages (id, conv_id, role, content, created_at, attachments) "
-                "VALUES (?,?,?,?,?,?)",
-                (msg_id, conv_id, "user", summary, now, attachments_json),
+        conv_id = await chat_repository.latest_conversation_id(db)
+        if conv_id:
+            await chat_repository.insert_user_message(
+                db,
+                msg_id=msg_id,
+                conv_id=conv_id,
+                content=summary,
+                created_at=now,
+                attachments_json=attachments_json,
             )
-            await db.execute(
-                "UPDATE conversations SET updated_at=? WHERE id=?", (now, conv_id)
-            )
+            await chat_repository.touch_conversation(db, conv_id, now)
             await db.commit()
             message = {
                 "id": msg_id,
@@ -657,8 +652,6 @@ class DesktopPresenceManager:
             return {"ok": False, "skipped": "quiet_mode"}
         if action not in _KNOWN_ACTIONS:
             return {"ok": False, "error": f"unknown action: {action}"}
-        if action not in _IMPLEMENTED_ACTIONS:
-            return {"ok": False, "skipped": "not_implemented"}
         toggle_key = _ACTION_TOGGLE_KEYS.get(action, action)
         if not force and not cfg["enabled_actions"].get(toggle_key, True):
             return {"ok": False, "skipped": "action_disabled"}

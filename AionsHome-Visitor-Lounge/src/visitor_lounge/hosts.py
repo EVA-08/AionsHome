@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal
 
+from visitor_lounge.models import HostId
 from visitor_lounge.settings import Settings
 
-
-HostId = Literal["connor", "aion"]
 
 CONNORS_AVATAR = "/static/avatars/host.jpg"
 AIONS_AVATAR = "/static/avatars/standby.png"
@@ -25,36 +23,40 @@ class HostProfile:
     avatar: str
 
 
+def _profile(host_id: HostId, display_name: str) -> HostProfile:
+    avatar = AIONS_AVATAR if host_id == "aion" else CONNORS_AVATAR
+    return HostProfile(id=host_id, display_name=display_name, avatar=avatar)
+
+
+def host_payload(host: HostProfile) -> dict[str, object]:
+    """Host choice payload used by the visitor UI and API."""
+    return {
+        "id": host.id,
+        "name": host.display_name,
+        "avatar": host.avatar,
+        "available": True,
+    }
+
+
+def host_reference_payload(host: HostProfile) -> dict[str, object]:
+    """Compact id/name host reference used by MCP responses."""
+    return {"id": host.id, "name": host.display_name}
+
+
 def configured_hosts(settings: Settings) -> tuple[HostProfile, ...]:
     """Return available live-chat hosts in display order."""
-    connor = HostProfile(
-        id="connor",
-        display_name=settings.host_display_name,
-        avatar=CONNORS_AVATAR,
-    )
+    connor = _profile("connor", settings.host_display_name)
     if not settings.aion_chat_enabled:
         return (connor,)
-    aion = HostProfile(
-        id="aion",
-        display_name=settings.standby_display_name,
-        avatar=AIONS_AVATAR,
-    )
+    aion = _profile("aion", settings.standby_display_name)
     return (connor, aion)
 
 
 def host_profile(host_id: str | None, settings: Settings) -> HostProfile:
     """Resolve a persisted host ID into its display profile."""
     if host_id == "aion":
-        return HostProfile(
-            id="aion",
-            display_name=settings.standby_display_name,
-            avatar=AIONS_AVATAR,
-        )
-    return HostProfile(
-        id="connor",
-        display_name=settings.host_display_name,
-        avatar=CONNORS_AVATAR,
-    )
+        return _profile("aion", settings.standby_display_name)
+    return _profile("connor", settings.host_display_name)
 
 
 def normalize_host_id(

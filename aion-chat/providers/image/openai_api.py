@@ -78,6 +78,10 @@ def _uses_images_endpoint(base_url: str, model: str) -> bool:
     )
 
 
+def _is_xai_endpoint(url: str) -> bool:
+    return urlsplit(url).hostname == "api.x.ai"
+
+
 def will_stream_official(
     *, base_url: str, model: str, output_format: str | None = None
 ) -> bool:
@@ -182,7 +186,7 @@ class OpenAIImageProvider(BaseImageProvider):
                 url += "/v1"
             if files:
                 url += "/images/edits"
-                if urlsplit(url).hostname == "api.x.ai":
+                if _is_xai_endpoint(url):
                     # xAI's /images/edits expects JSON image objects, not the
                     # OpenAI multipart ``image[]`` shape.
                     images = [
@@ -217,10 +221,7 @@ class OpenAIImageProvider(BaseImageProvider):
             else:
                 url += "/images/generations"
                 kwargs = {"json": {"model": model, "prompt": request.prompt, "n": 1}}
-            if (
-                request.effective_format == "gif"
-                and urlsplit(url).hostname != "api.x.ai"
-            ):
+            if request.effective_format == "gif" and not _is_xai_endpoint(url):
                 animation = {
                     "output_format": "gif",
                     "frame_count": 9,

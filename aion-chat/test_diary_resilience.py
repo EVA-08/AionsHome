@@ -41,6 +41,10 @@ class DiaryResilienceTests(unittest.TestCase):
 
     def test_diary_response_error_detects_provider_error_text(self):
         self.assertIn("限流", diary_response_error("[硅基流动错误 429] 请求限流"))
+        self.assertIn(
+            "自定义中转站错误",
+            diary_response_error("[自定义中转站错误] 缺少 API 地址或模型名称"),
+        )
         self.assertEqual(diary_response_error(""), "模型返回为空")
 
     def test_raw_response_log_is_written_and_old_files_are_removed(self):

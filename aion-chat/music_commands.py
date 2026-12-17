@@ -9,3 +9,23 @@ without importing the optional music routes (and therefore ``pyncm``).
 import re
 
 MUSIC_CMD_PATTERN = re.compile(r"\[MUSIC:(.+?)\]")
+
+
+def music_event_data(
+    *,
+    msg_id: str,
+    cards: list[dict],
+    desktop_handled: bool,
+    source: str = "",
+) -> dict:
+    """Build the shared music-card event payload with autoplay fallback."""
+    data = {
+        "type": "music",
+        "msg_id": msg_id,
+        "cards": cards,
+        "autoplay": not desktop_handled,
+        "desktop_handled": desktop_handled,
+    }
+    if source:
+        data["source"] = source
+    return data

@@ -566,6 +566,11 @@ class ChatProviderStreamEventTests(unittest.TestCase):
                 '{"error":{"message":"upstream rejected request"},"trace_id":"abc123"}'
             )
         )
+        self.assertTrue(
+            chat_routes._is_ai_error_text(
+                "[自定义中转站错误] 缺少 API 地址或模型名称"
+            )
+        )
 
 
 if __name__ == "__main__":
