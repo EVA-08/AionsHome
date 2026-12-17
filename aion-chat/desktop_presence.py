@@ -8,6 +8,7 @@ mouse tug and NetEase actions.
 
 from __future__ import annotations
 
+import asyncio
 from collections import deque
 from collections.abc import Awaitable, Callable
 import json
@@ -140,17 +141,31 @@ SHAPE_LABELS = {
 _ACTION_ALIASES = {
     "弹板": "board", "便签": "board", "留言": "board", "桌面板": "board", "board": "board",
     "涂鸦": "doodle", "屏幕涂鸦": "doodle", "画画": "doodle", "doodle": "doodle",
+    "放歌": "netease_play", "听歌": "netease_play", "网易云": "netease_play",
+    "music": "netease_play", "netease": "netease_play",
     "抢鼠标": "mouse_tug", "拉拽": "mouse_tug", "拔河": "mouse_tug",
     "鼠标": "mouse_tug", "mouse": "mouse_tug", "mouse_tug": "mouse_tug",
 }
 _KNOWN_ACTIONS = {"board", "doodle", "netease_play", "mouse_tug"}
-_IMPLEMENTED_ACTIONS = {"board", "doodle", "mouse_tug"}
+_IMPLEMENTED_ACTIONS = {"board", "doodle", "netease_play", "mouse_tug"}
 _ACTION_TOGGLE_KEYS = {
     "board": "board",
     "doodle": "doodle",
     "netease_play": "netease",
     "mouse_tug": "mouse_tug",
 }
+
+
+def search_songs(*args: Any, **kwargs: Any) -> Any:
+    """Lazy gateway to the optional music group (#152).
+
+    ``music``/``pyncm`` must never be imported at module load; keeping this
+    wrapper patchable preserves tests while missing dependencies fail at call
+    time and fall back to desktop keyword playback.
+    """
+    from music import search_songs as _search_songs
+
+    return _search_songs(*args, **kwargs)
 
 
 def build_desktop_presence_prompt(user_name: str = "用户") -> str:
@@ -256,6 +271,12 @@ def parse_desktop_command(raw_arg: str) -> dict[str, Any] | None:
                 "rest_message": rest_message[:140],
             },
         }
+
+    if action == "netease_play":
+        keyword = " ".join(rest).strip()
+        if not keyword:
+            return None
+        return {"action": "netease_play", "payload": {"keyword": keyword[:120]}}
 
     if action == "doodle":
         shape = ""
@@ -387,6 +408,9 @@ class DesktopPresenceManager:
             "updated_at": 0.0,
         }
         self.recent_events: deque[dict[str, Any]] = deque(maxlen=max(1, recent_limit))
+        self.desktop_music_active = False
+        self.last_desktop_song: dict[str, Any] | None = None
+        self.last_desktop_music_ts = 0.0
 
     @property
     def state_path(self) -> Path:
@@ -566,6 +590,16 @@ class DesktopPresenceManager:
                 self._record_event(kind, actor=actor, summary=summary)
         return {"ok": True}
 
+    async def handle_web_music_playing(self, source: str = "web") -> dict[str, Any]:
+        self.desktop_music_active = False
+        sent = await manager.send_to_desktop(
+            {
+                "type": "desktop_command",
+                "data": {"action": "netease_pause", "source": source},
+            }
+        )
+        return {"ok": True, "delivered": sent}
+
     async def handle_board_reply(
         self,
         *,
@@ -705,6 +739,93 @@ class DesktopPresenceManager:
                 "notice": notice if delivered > 0 else "",
             }
 
+        if action == "netease_play":
+            preset_song = payload.get("song") if isinstance(payload.get("song"), dict) else None
+            if preset_song and (
+                preset_song.get("id") is not None
+                or str(preset_song.get("name") or "").strip()
+            ):
+                song_info = {
+                    "id": preset_song.get("id"),
+                    "name": str(
+                        preset_song.get("name") or payload.get("keyword") or ""
+                    ).strip(),
+                    "artist": str(preset_song.get("artist") or "").strip(),
+                }
+                keyword = (
+                    f"{song_info['name']} {song_info['artist']}".strip()
+                    or str(song_info.get("id") or "")
+                )
+            else:
+                keyword = str(payload.get("keyword") or "").strip()
+                if not keyword:
+                    return {"ok": False, "error": "missing song keyword"}
+                song_info = {"id": None, "name": keyword, "artist": ""}
+                try:
+                    results = await asyncio.to_thread(search_songs, keyword, 3)
+                    if results:
+                        top = results[0]
+                        song_info = {
+                            "id": top.get("id"),
+                            "name": top.get("name") or keyword,
+                            "artist": top.get("artist") or "",
+                        }
+                except Exception as exc:
+                    log.warning("NetEase song search failed for %r: %s", keyword, exc)
+
+            cmd = {
+                "action": "netease_play",
+                "actor": actor,
+                "actor_name": actor_name,
+                "song_id": song_info.get("id"),
+                "title": song_info.get("name"),
+                "artist": song_info.get("artist"),
+                "keyword": keyword,
+            }
+            if force:
+                cmd["force"] = True
+            delivered = await manager.send_to_desktop(
+                {"type": "desktop_command", "data": cmd}
+            )
+            label = f"《{song_info['name']}》" + (
+                f"- {song_info['artist']}" if song_info.get("artist") else ""
+            )
+            if delivered <= 0:
+                return {
+                    "ok": False,
+                    "delivered": 0,
+                    "action": "netease_play",
+                    "song": song_info,
+                    "notice": "",
+                }
+            now = self._clock()
+            await manager.broadcast(
+                {
+                    "type": "desktop_music_takeover",
+                    "data": {
+                        "actor": actor,
+                        "actor_name": actor_name,
+                        "song": song_info,
+                        "ts": now,
+                    },
+                }
+            )
+            self.desktop_music_active = True
+            self.last_desktop_music_ts = now
+            self.last_desktop_song = song_info
+            self._record_event(
+                "netease_play",
+                actor=actor,
+                summary=f"{actor_name}用桌面网易云放了 {label}",
+            )
+            return {
+                "ok": True,
+                "delivered": delivered,
+                "action": "netease_play",
+                "song": song_info,
+                "notice": f"🎵 {actor_name}用电脑网易云放了 {label}",
+            }
+
         if action == "doodle":
             shape = resolve_shape_name(str(payload.get("shape") or "")) or "heart"
             text = str(payload.get("text") or "").strip()[:120]
@@ -812,6 +933,26 @@ class DesktopPresenceManager:
 
         return {"ok": False, "error": "unsupported action"}
 
+    async def maybe_play_music_card(
+        self,
+        song: dict[str, Any] | None,
+        *,
+        actor: str = "aion",
+        source: str = "music_cmd",
+    ) -> bool:
+        if not isinstance(song, dict) or not (
+            song.get("id") is not None or str(song.get("name") or "").strip()
+        ):
+            return False
+        res = await self.execute_action(
+            "netease_play",
+            actor=actor,
+            payload={"song": song},
+            source=source,
+            force=False,
+        )
+        return bool(res.get("ok"))
+
     async def process_commands(
         self,
         text: str,
@@ -876,6 +1017,8 @@ class DesktopPresenceManager:
             "telemetry": dict(self.telemetry),
             "dnd_active": self.is_dnd_active(cfg),
             "quiet_active": float(cfg.get("quiet_until") or 0.0) > self._clock(),
+            "desktop_music_active": self.desktop_music_active,
+            "last_desktop_song": self.last_desktop_song,
             "recent_events": list(self.recent_events)[-10:],
         }
 
@@ -891,6 +1034,17 @@ async def process_desktop_commands(
 ) -> str:
     return await desktop_presence_mgr.process_commands(
         text, sender=sender, save_system_message=save_system_message
+    )
+
+
+async def maybe_play_desktop_music(
+    song: dict[str, Any] | None,
+    *,
+    actor: str = "aion",
+    source: str = "music_cmd",
+) -> bool:
+    return await desktop_presence_mgr.maybe_play_music_card(
+        song, actor=actor, source=source
     )
 
 

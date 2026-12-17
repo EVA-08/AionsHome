@@ -42,7 +42,7 @@ from context_builder import (
     extract_image_command,
 )
 from database import get_db
-from desktop_presence import process_desktop_commands
+from desktop_presence import maybe_play_desktop_music, process_desktop_commands
 from game_invites import process_game_invites
 from generation_control import spawn_generation_task
 from hug_pillow_commands import process_hug_pillow_commands
@@ -310,7 +310,16 @@ async def _process_chatroom_commands(
     if music_cards:
         parts = [f"《{s['name']}》- {s['artist']}" for s in music_cards]
         await _chatroom_sys_msg(room_id, f"🎵 {who_label}点了一首{' / '.join(parts)}", _q, after_msg_id=msg_id)
-        music_data = {"type": "music", "msg_id": msg_id, "cards": music_cards, "autoplay": True}
+        desktop_handled = await maybe_play_desktop_music(
+            music_cards[0], actor=who_identity, source="music_cmd"
+        )
+        music_data = {
+            "type": "music",
+            "msg_id": msg_id,
+            "cards": music_cards,
+            "autoplay": not desktop_handled,
+            "desktop_handled": desktop_handled,
+        }
         triggered["music_cards"] = music_cards
         await _q.put(music_data)
         await ws_manager.broadcast({"type": "music", "data": {**music_data, "source": "chatroom"}})

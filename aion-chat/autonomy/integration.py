@@ -926,6 +926,12 @@ async def _run_wish_pool(actor: str) -> dict:
         elif not completed:
             visible_response = f"{visible_response}\n\n这次没有找到合适的歌曲，愿望先留在池里。".strip()
         message = await actions._save_private_message(actor, visible_response, attachments, force_private=force_private)
+        if songs:
+            from desktop_presence import maybe_play_desktop_music
+            try:
+                await maybe_play_desktop_music(songs[0], actor=actor, source="music_cmd")
+            except Exception:
+                pass
         event = await append_idle_event(
             actor, "wish_pool_result",
             f"{actor_name}{'完成了' if completed else '尝试了但没有完成'}{user_name}的愿望",

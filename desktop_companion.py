@@ -11,18 +11,22 @@ here.
 from __future__ import annotations
 
 import asyncio
+import base64
 import ctypes
 import json
 import math
 import os
 import queue
 import random
+import re
+import subprocess
 import sys
 import tempfile
 import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 try:
@@ -45,6 +49,11 @@ try:
     import psutil
 except ImportError:  # pragma: no cover
     psutil = None
+
+try:
+    import winreg
+except ImportError:  # pragma: no cover - non-Windows fallback
+    winreg = None
 
 try:
     import tkinter as tk
@@ -156,6 +165,355 @@ DOODLE_MIN_DURATION_SEC = 4.0
 DOODLE_MAX_DURATION_SEC = 20.0
 
 _DESKTOP_SHELL_CLASSES = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}
+
+
+# ── NetEase CloudMusic helpers (SMTC + URI + keyword fallback) ───────────────
+
+def parse_command_executable(command_template: str) -> str | None:
+    raw = str(command_template or "").strip()
+    if not raw:
+        return None
+    if raw.startswith('"'):
+        end = raw.find('"', 1)
+        if end > 1:
+            return raw[1:end]
+    exe_match = re.search(r'([A-Za-z]:\\[^"\r\n]*?\.exe)', raw, re.IGNORECASE)
+    if exe_match:
+        return exe_match.group(1)
+    first = raw.split()[0].strip('"')
+    return first if first.lower().endswith(".exe") else None
+
+
+def discover_cloudmusic_exe() -> str | None:
+    if winreg is not None:
+        for reg_path in (r"orpheus\shell\open\command", r"cloudmusic\shell\open\command"):
+            try:
+                with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, reg_path) as key:
+                    val, _ = winreg.QueryValueEx(key, "")
+                exe = parse_command_executable(str(val))
+                if exe and os.path.isfile(exe):
+                    return exe
+            except OSError:
+                continue
+    for candidate in (
+        r"G:\音乐\CloudMusic\cloudmusic.exe",
+        r"C:\Program Files (x86)\Netease\CloudMusic\cloudmusic.exe",
+        r"C:\Program Files\Netease\CloudMusic\cloudmusic.exe",
+    ):
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def build_orpheus_play_uri(song_id: int | str) -> str:
+    raw_id = str(song_id).strip()
+    sid: int | str = int(raw_id) if raw_id.isdigit() else raw_id
+    payload = json.dumps(
+        {"type": "song", "id": sid, "cmd": "play", "channel": "webset"},
+        separators=(",", ":"),
+    )
+    encoded = base64.b64encode(payload.encode("utf-8")).decode("ascii")
+    return f"orpheus://{encoded}"
+
+
+def find_cloudmusic_hwnd() -> tuple[int, str]:
+    if sys.platform != "win32" or win32gui is None:
+        return (0, "")
+    matches: list[tuple[int, str]] = []
+
+    def _cb(hwnd, _):
+        try:
+            cls = win32gui.GetClassName(hwnd)
+            if cls == "OrpheusBrowserHost":
+                matches.append((int(hwnd), (win32gui.GetWindowText(hwnd) or "").strip()))
+        except Exception:
+            pass
+
+    try:
+        win32gui.EnumWindows(_cb, None)
+    except Exception:
+        return (0, "")
+    if matches:
+        return matches[0]
+    return (0, "")
+
+
+def send_appcommand(hwnd: int, cmd_id: int) -> bool:
+    if sys.platform != "win32" or win32gui is None or not hwnd:
+        return False
+    try:
+        win32gui.PostMessage(int(hwnd), 0x0319, int(hwnd), int(cmd_id) << 16)
+        return True
+    except Exception:
+        return False
+
+
+_SMTC_PS_SCRIPT = r"""
+$Action = if ($env:AION_SMTC_ACTION) { $env:AION_SMTC_ACTION } else { "status" }
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+[Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager,Windows.Media.Control,ContentType=WindowsRuntime] | Out-Null
+$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+})[0]
+Function Await-WinRT($op, $type) {
+    $m = $asTaskGeneric.MakeGenericMethod($type)
+    $t = $m.Invoke($null, @($op))
+    $t.Wait(-1) | Out-Null
+    return $t.Result
+}
+$mgr = Await-WinRT ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
+$sessions = $mgr.GetSessions()
+$target = $null
+foreach ($s in $sessions) {
+    $id = ([string]$s.SourceAppUserModelId).ToLowerInvariant()
+    if ($id -match 'cloudmusic|netease|orpheus') {
+        $target = $s
+        break
+    }
+}
+if (-not $target) { Write-Output "NONE"; exit 0 }
+$status = [string]$target.GetPlaybackInfo().PlaybackStatus
+if ($Action -eq "status") { Write-Output $status; exit 0 }
+if ($Action -eq "pause") {
+    if ($status -eq "Playing") {
+        Await-WinRT ($target.TryPauseAsync()) ([bool]) | Out-Null
+        Write-Output "PAUSED"
+    } else {
+        Write-Output "NOT_PLAYING:$status"
+    }
+    exit 0
+}
+if ($Action -eq "play") {
+    if ($status -ne "Playing") {
+        Await-WinRT ($target.TryPlayAsync()) ([bool]) | Out-Null
+        Write-Output "PLAYING"
+    } else {
+        Write-Output "ALREADY_PLAYING"
+    }
+    exit 0
+}
+Write-Output $status
+"""
+
+
+class NeteaseDesktopController:
+    """Drive the desktop NetEase CloudMusic client without a UI dependency."""
+
+    def __init__(
+        self,
+        *,
+        exe_path: str | None = None,
+        discover: Callable[[], str | None] | None = None,
+        run_smtc: Callable[[str], str] | None = None,
+        find_hwnd: Callable[[], tuple[int, str]] | None = None,
+        send_command: Callable[[int, int], bool] | None = None,
+        launch_uri: Callable[[str], None] | None = None,
+        launch_exe: Callable[[list[str]], None] | None = None,
+        startfile: Callable[[str], None] | None = None,
+        search_song_id: Callable[[str], int | str | None] | None = None,
+        sleep: Callable[[float], None] | None = None,
+        clock: Callable[[], float] | None = None,
+        monotonic: Callable[[], float] | None = None,
+    ):
+        self.exe_path = exe_path if exe_path is not None else (
+            discover() if discover is not None else discover_cloudmusic_exe()
+        )
+        self._lock = threading.Lock()
+        self._last_started_ts = 0.0
+        self.last_keyword = ""
+        self._run_smtc_override = run_smtc
+        self._find_hwnd_override = find_hwnd
+        self._send_command_override = send_command
+        self._launch_uri_override = launch_uri
+        self._launch_exe_override = launch_exe
+        self._startfile_override = startfile
+        self._search_song_id_override = search_song_id
+        self._sleep_override = sleep
+        self._clock = clock or time.time
+        self._monotonic = monotonic or time.monotonic
+
+    @staticmethod
+    def _run_smtc(action: str) -> str:
+        if sys.platform != "win32":
+            return "UNSUPPORTED"
+        try:
+            proc = subprocess.run(
+                [
+                    "powershell.exe",
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-Command",
+                    _SMTC_PS_SCRIPT,
+                ],
+                env={**os.environ, "AION_SMTC_ACTION": action},
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=6,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            return (proc.stdout or "").strip().splitlines()[-1] if proc.stdout else "NONE"
+        except Exception:
+            return "ERROR"
+
+    def _smtc(self, action: str) -> str:
+        fn = self._run_smtc_override or self._run_smtc
+        return fn(action)
+
+    def _hwnd(self) -> tuple[int, str]:
+        fn = self._find_hwnd_override or find_cloudmusic_hwnd
+        return fn()
+
+    def _send_command(self, hwnd: int, cmd_id: int) -> bool:
+        fn = self._send_command_override or send_appcommand
+        return bool(fn(hwnd, cmd_id))
+
+    def _sleep(self, seconds: float) -> None:
+        if self._sleep_override is not None:
+            self._sleep_override(seconds)
+        else:
+            time.sleep(seconds)
+
+    def _startfile(self, target: str) -> None:
+        if self._startfile_override is not None:
+            self._startfile_override(target)
+        else:
+            os.startfile(target)  # type: ignore[attr-defined]
+
+    def _launch_exe(self, args: list[str], *, detached: bool = False) -> None:
+        if self._launch_exe_override is not None:
+            self._launch_exe_override(args)
+        else:
+            subprocess.Popen(
+                args,
+                creationflags=getattr(
+                    subprocess, "DETACHED_PROCESS", 0
+                ) if detached else 0,
+            )
+
+    def _search_song_id(self, keyword: str) -> int | str | None:
+        if self._search_song_id_override is not None:
+            return self._search_song_id_override(keyword)
+        try:
+            url = (
+                "https://music.163.com/api/search/get/web?s="
+                + quote(keyword.strip())
+                + "&type=1&limit=1"
+            )
+            req = Request(
+                url,
+                headers={
+                    "User-Agent": "Mozilla/5.0",
+                    "Referer": "https://music.163.com/",
+                },
+            )
+            with urlopen(req, timeout=4) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            songs = ((data or {}).get("result") or {}).get("songs") or []
+            if songs:
+                return songs[0].get("id")
+        except Exception:
+            return None
+        return None
+
+    def is_playing(self) -> bool:
+        return self._smtc("status").upper() == "PLAYING"
+
+    def pause_if_playing(self) -> str:
+        with self._lock:
+            res = self._smtc("pause")
+            if res != "NONE":
+                return res
+            hwnd, _ = self._hwnd()
+            if hwnd and self._send_command(hwnd, 47):  # APPCOMMAND_MEDIA_PAUSE
+                return "APPCOMMAND_PAUSED"
+            return "NONE"
+
+    def _launch_uri(self, uri: str) -> None:
+        if self._launch_uri_override is not None:
+            self._launch_uri_override(uri)
+            return
+        try:
+            self._startfile(uri)
+            return
+        except Exception:
+            pass
+        if self.exe_path and os.path.isfile(self.exe_path):
+            self._launch_exe([self.exe_path, f"--webcmd={uri}"], detached=True)
+
+    def _ensure_client_ready(self) -> tuple[int, str]:
+        hwnd, title = self._hwnd()
+        if hwnd:
+            return hwnd, title
+        try:
+            if self.exe_path and os.path.isfile(self.exe_path):
+                self._launch_exe([self.exe_path], detached=True)
+            else:
+                self._startfile("orpheus://")
+        except Exception:
+            pass
+        deadline = self._monotonic() + 10.0
+        attempts = 0
+        while self._monotonic() < deadline and attempts < 25:
+            attempts += 1
+            self._sleep(0.4)
+            hwnd, title = self._hwnd()
+            if hwnd:
+                self._sleep(1.5)
+                return hwnd, title
+        return (0, "")
+
+    def play_song(
+        self,
+        *,
+        song_id: int | str | None,
+        keyword: str = "",
+        title: str = "",
+    ) -> str:
+        with self._lock:
+            self.last_keyword = str(keyword or "").strip()
+            resolved_id = song_id
+            if not resolved_id and self.last_keyword:
+                try:
+                    resolved_id = self._search_song_id(self.last_keyword)
+                except Exception:
+                    resolved_id = None
+            hwnd, prev_title = self._ensure_client_ready()
+            if not resolved_id:
+                if self.last_keyword:
+                    self._launch_uri(
+                        "https://music.163.com/#/search/m/?s="
+                        + quote(self.last_keyword)
+                    )
+                    self._last_started_ts = self._clock()
+                    return "KEYWORD_FALLBACK"
+                if self._smtc("play") == "NONE" and hwnd:
+                    self._send_command(hwnd, 46)  # APPCOMMAND_MEDIA_PLAY
+                self._last_started_ts = self._clock()
+                return "STARTED"
+
+            self._launch_uri(build_orpheus_play_uri(resolved_id))
+            self._sleep(2.2)
+            state = self._smtc("status").upper()
+            _, cur_title = self._hwnd()
+            title_matched = bool(
+                (title and title.lower() in cur_title.lower())
+                or (cur_title and cur_title != prev_title)
+            )
+            if state != "PLAYING" and not title_matched:
+                try:
+                    self._startfile(f"orpheus://song/{resolved_id}/?autoplay=1")
+                except Exception:
+                    pass
+                self._sleep(1.6)
+                smtc_res = self._smtc("play").upper()
+                if smtc_res == "NONE" and hwnd:
+                    self._send_command(hwnd, 46)
+                state = smtc_res
+            self._last_started_ts = self._clock()
+            return state if state != "NONE" else ("PLAYING" if title_matched else "DISPATCHED")
 
 
 # ── Pure helpers ─────────────────────────────────────────────────────────────
@@ -2172,6 +2530,7 @@ class DesktopTrayIcon:
             (0, None),
             (1003, "测试：糊屏留言板"),
             (1004, "测试：提醒休息"),
+            (1005, "测试：网易云放歌"),
             (1011, "测试：屏幕涂鸦"),
             (1006, "测试：抢鼠标拔河"),
             (0, None),
@@ -2192,6 +2551,8 @@ class DesktopTrayIcon:
             self.on_test_action("board")
         elif cmd == 1004:
             self.on_test_action("rest_board")
+        elif cmd == 1005:
+            self.on_test_action("netease_play")
         elif cmd == 1011:
             self.on_test_action("doodle")
         elif cmd == 1006:
@@ -2313,6 +2674,9 @@ class CompanionController:
         http_post: Callable[[str, dict[str, Any]], None],
         api_base: str = API_BASE,
         platform: str | None = None,
+        on_netease_play: Callable[[dict[str, Any]], None] | None = None,
+        on_netease_pause: Callable[[], None] | None = None,
+        cloudmusic_available: Callable[[], bool] | None = None,
         on_show_doodle: Callable[[dict[str, Any]], None] | None = None,
         mouse_tug: Any = None,
         clock: Callable[[], float] | None = None,
@@ -2330,9 +2694,15 @@ class CompanionController:
         self._on_quiet_state = on_quiet_state
         self.quiet_until = 0.0
         self.dnd_processes: list[str] = []
+        self._on_netease_play = on_netease_play or (lambda _data: None)
+        self._on_netease_pause = on_netease_pause or (lambda: None)
+        self._cloudmusic_available = cloudmusic_available or (lambda: False)
 
     def state_payload(self) -> dict[str, Any]:
-        return {"platform": self.platform}
+        return {
+            "platform": self.platform,
+            "cloudmusic": bool(self._cloudmusic_available()),
+        }
 
     def quiet_active(self) -> bool:
         return float(self.quiet_until or 0.0) > float(self._clock())
@@ -2397,18 +2767,20 @@ class CompanionController:
         if action == "stop_active":
             self.stop_active()
             return
-        if action in ("board", "doodle", "mouse_tug"):
+        if action in ("board", "doodle", "mouse_tug", "netease_play"):
             if self.quiet_active() and not data.get("force"):
                 return
         if action == "board":
             self._on_show_board(dict(data))
+        elif action == "netease_play":
+            self._on_netease_play(dict(data))
+        elif action == "netease_pause":
+            self._on_netease_pause()
         elif action == "doodle":
             self._on_show_doodle(dict(data))
         elif action == "mouse_tug":
             if self.mouse_tug is not None and hasattr(self.mouse_tug, "start"):
                 self.mouse_tug.start(dict(data))
-        # NetEase actions belong to #152.
-
     def submit_board_reply(self, text: str) -> None:
         clean = str(text or "").strip()
         if not clean:
@@ -2429,6 +2801,8 @@ class CompanionController:
                 "duo_text": "顺手把你桌面占个地盘，不许装没看见~",
                 "shape": "fox",
             })
+        elif action == "netease_play":
+            payload.update({"action": "netease_play", "keyword": "稻香 周杰伦"})
         elif action == "rest_board":
             payload.update({
                 "text": "连续肝太久了，站起来去喝水！",
@@ -2611,6 +2985,7 @@ class DesktopCompanionApp:
         self._ws_outbox: queue.Queue = queue.Queue()
         self._stop = threading.Event()
         self.sensor = DesktopSensor()
+        self.netease = NeteaseDesktopController()
         self.graffiti_history = GraffitiHistoryStore()
         self.graffiti = DirectScreenGraffiti(
             self.root,
@@ -2647,6 +3022,18 @@ class DesktopCompanionApp:
             on_quiet_state=lambda active: setattr(
                 self.tray, "quiet_active", bool(active)
             ),
+            on_netease_play=lambda data: threading.Thread(
+                target=lambda d=data: self.netease.play_song(
+                    song_id=d.get("song_id"),
+                    keyword=str(d.get("keyword") or ""),
+                    title=str(d.get("title") or ""),
+                ),
+                daemon=True,
+            ).start(),
+            on_netease_pause=lambda: threading.Thread(
+                target=self.netease.pause_if_playing, daemon=True
+            ).start(),
+            cloudmusic_available=lambda: bool(self.netease.exe_path),
         )
         self.tray = DesktopTrayIcon(
             on_open_board=lambda: self.controller.trigger_test_action("rest_board"),

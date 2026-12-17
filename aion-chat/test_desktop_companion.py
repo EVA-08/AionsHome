@@ -234,7 +234,7 @@ def test_companion_controller_handles_board_and_doodle_messages_and_callbacks():
         api_base="http://127.0.0.1:8080",
         platform="win32",
     )
-    assert controller.state_payload() == {"platform": "win32"}
+    assert controller.state_payload() == {"platform": "win32", "cloudmusic": False}
 
     controller.handle_server_message(
         {
@@ -275,8 +275,7 @@ def test_companion_controller_handles_board_and_doodle_messages_and_callbacks():
     shows.clear()
     doodles.clear()
     clears.clear()
-    for action in ("mouse_tug", "netease_play", "netease_pause"):
-        controller.handle_server_message(
+    for action in ("mouse_tug",):        controller.handle_server_message(
             {"type": "desktop_command", "data": {"action": action}}
         )
     assert shows == []
@@ -535,12 +534,12 @@ def test_tray_menu_exposes_board_doodle_mouse_history_and_quiet_actions():
     labels = [label for _cmd, label in items if label]
     assert any("留言板" in label for label in labels)
     assert any("退出" in label for label in labels)
+    assert any("网易云" in label for label in labels)
     assert any("涂鸦" in label for label in labels)
     assert any("重放" in label for label in labels)
     assert any("记录" in label and "3" in label for label in labels)
     assert any("抢鼠标" in label for label in labels)
     assert any("暂停 1 小时" in label for label in labels)
-    assert not any("网易云" in label for label in labels)
 
     tray.quiet_active = True
     quiet_label = next(label for _cmd, label in tray.menu_items() if label and "恢复互动" in label)
@@ -552,6 +551,7 @@ def test_tray_menu_exposes_board_doodle_mouse_history_and_quiet_actions():
     clear_cmd = next(cmd for label, cmd in commands.items() if "擦除" in label)
     test_cmd = next(cmd for label, cmd in commands.items() if "测试" in label and "留言板" in label)
     rest_cmd = next(cmd for label, cmd in commands.items() if "休息" in label)
+    netease_cmd = next(cmd for label, cmd in commands.items() if "网易云" in label)
     doodle_cmd = next(cmd for label, cmd in commands.items() if "测试" in label and "涂鸦" in label)
     mouse_cmd = next(cmd for label, cmd in commands.items() if "测试" in label and "抢鼠标" in label)
     quiet_cmd = next(cmd for label, cmd in commands.items() if "暂停" in label)
@@ -563,6 +563,7 @@ def test_tray_menu_exposes_board_doodle_mouse_history_and_quiet_actions():
     tray.handle_command(clear_cmd)
     tray.handle_command(test_cmd)
     tray.handle_command(rest_cmd)
+    tray.handle_command(netease_cmd)
     tray.handle_command(doodle_cmd)
     tray.handle_command(mouse_cmd)
     tray.handle_command(quiet_cmd)
@@ -573,6 +574,7 @@ def test_tray_menu_exposes_board_doodle_mouse_history_and_quiet_actions():
     assert ("clear",) in calls
     assert ("test", "board") in calls
     assert ("test", "rest_board") in calls
+    assert ("test", "netease_play") in calls
     assert ("test", "doodle") in calls
     assert ("test", "mouse_tug") in calls
     assert quiet_calls == [True]

@@ -600,6 +600,20 @@ def lounge_visit_ability_text(actor_id: str, store) -> str:
     )
 
 
+def build_music_ability_text() -> str:
+    if not is_capability_enabled("music") or not _is_music_available():
+        return ""
+    if is_capability_enabled("desktop_presence") and _is_desktop_presence_available():
+        return (
+            "[MUSIC:歌曲名 歌手名] — 点歌/推荐音乐。系统自动展示播放卡片，并同步在电脑网易云播放；"
+            "不要在指令外重复歌曲信息。可同时用多个。"
+        )
+    return (
+        "[MUSIC:歌曲名 歌手名] — 点歌/推荐音乐。系统自动展示播放卡片，"
+        "不要在指令外重复歌曲信息。可同时用多个。"
+    )
+
+
 async def build_capability_prompt_items(
     user_name: str,
     *,
@@ -627,11 +641,9 @@ async def build_capability_prompt_items(
     if capture_ankni(excluded="ankni" in excluded_capabilities):
         abilities.append(ANKNI_PROMPT)
 
-    if is_capability_enabled("music") and _is_music_available():
-        abilities.append(
-            "[MUSIC:歌曲名 歌手名] — 点歌/推荐音乐。系统自动展示播放卡片，"
-            "不要在指令外重复歌曲信息。可同时用多个。"
-        )
+    music_ability = build_music_ability_text()
+    if music_ability:
+        abilities.append(music_ability)
 
     if "compose_music" not in excluded_capabilities and is_capability_enabled("compose_music"):
         from compositions import COMPOSE_PROMPT

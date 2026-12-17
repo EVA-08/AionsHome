@@ -62,6 +62,10 @@ class TestMissingMusicGroup:
         station_api = client.get("/api/music-station/tracks")
         station_page = client.get("/music-station")
         box_page = client.get("/music-box")
+        desktop_status = client.get("/api/desktop-presence/status")
+        desktop_yield = client.post(
+            "/api/desktop-presence/music/yield", json={"source": "chat"}
+        )
 
         # Later traffic must not repeat the startup line.
         client.get("/api/settings")
@@ -77,6 +81,9 @@ class TestMissingMusicGroup:
             "station_api_status": station_api.status_code,
             "station_page_status": station_page.status_code,
             "box_page_status": box_page.status_code,
+            "desktop_status": desktop_status.status_code,
+            "desktop_yield_status": desktop_yield.status_code,
+            "desktop_online": desktop_status.json().get("online"),
             "music": payload["dependencies"]["music"],
             "netease": payload["integrations"]["netease"],
             "pyncm_loaded": "pyncm" in sys.modules,
@@ -92,6 +99,10 @@ class TestMissingMusicGroup:
 
         # The core app imported and a core endpoint answered.
         assert report["settings_status"] == 200
+        # Desktop presence routes stay registered without the optional music group.
+        assert report["desktop_status"] == 200
+        assert report["desktop_yield_status"] == 200
+        assert report["desktop_online"] is False
 
         # Missing group => every NetEase / 点歌台 route is not registered.
         for key in (

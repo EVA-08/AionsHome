@@ -72,6 +72,8 @@ class WakeCoreMixin:
             _new_background_meta,
             _process_background_reply_commands,
             _tts_voice_for_target,
+            broadcast_background_music,
+            extract_background_music,
             schedule_mgr,
         )
 
@@ -231,6 +233,7 @@ class WakeCoreMixin:
         safety_notice = stream_result.notice
         if not full_text.strip() and not safety_notice:
             return
+        full_text, music_cards, music_atts = await extract_background_music(full_text)
         full_text = await _process_background_reply_commands(
             full_text,
             target=target,
@@ -240,8 +243,9 @@ class WakeCoreMixin:
         )
         if safety_notice:
             full_text = f"{full_text}\n\n[{safety_notice}]".strip()
-        if not full_text.strip():
+        if not full_text.strip() and not music_atts:
             return ""
+        att_json = json.dumps(music_atts, ensure_ascii=False) if music_atts else "[]"
         reasoning_content = (usage_meta.get("reasoning_content") or "").strip()
         snapshot_attachment = save_monitor_camera_snapshot(camera_jpeg, "sentinel")
         system_atts = [snapshot_attachment] if snapshot_attachment else []
@@ -251,11 +255,14 @@ class WakeCoreMixin:
             f"{connor_name}偷偷查看了监控",
             full_text,
             core_msg_id,
-            "[]",
-            [],
+            att_json,
+            music_atts,
             reasoning_content,
             system_atts=system_atts,
             model_key=model_key,
+        )
+        await broadcast_background_music(
+            music_cards, ai_msg_id=core_msg_id, sender="connor", is_chatroom=True
         )
         await _broadcast_trigger_debug(
             msg_id=core_msg_id,
@@ -336,6 +343,8 @@ class WakeCoreMixin:
             _new_background_meta,
             _process_background_reply_commands,
             _tts_voice_for_target,
+            broadcast_background_music,
+            extract_background_music,
             schedule_mgr,
         )
         target = target_override or schedule_mgr._resolve_target({"origin": "aion"})
@@ -492,6 +501,7 @@ class WakeCoreMixin:
         if not full_text.strip() and not safety_notice:
             return
 
+        full_text, music_cards, music_atts = await extract_background_music(full_text)
         full_text = await _process_background_reply_commands(
             full_text,
             target=target,
@@ -501,8 +511,9 @@ class WakeCoreMixin:
         )
         if safety_notice:
             full_text = f"{full_text}\n\n[{safety_notice}]".strip()
-        if not full_text.strip():
+        if not full_text.strip() and not music_atts:
             return ""
+        att_json = json.dumps(music_atts, ensure_ascii=False) if music_atts else "[]"
         reasoning_content = (usage_meta.get("reasoning_content") or "").strip()
         sys_content = f"{ai_name}偷偷查看了监控"
         snapshot_attachment = save_monitor_camera_snapshot(
@@ -521,8 +532,8 @@ class WakeCoreMixin:
                 sys_content,
                 full_text,
                 core_msg_id,
-                "[]",
-                [],
+                att_json,
+                music_atts,
                 reasoning_content,
                 system_atts=system_atts,
                 model_key=model_key,
@@ -564,7 +575,7 @@ class WakeCoreMixin:
                     conv_id=conv_id,
                     content=full_text,
                     created_at=now2,
-                    attachments_json="[]",
+                    attachments_json=att_json,
                     reasoning_content=reasoning_content,
                     model_key=model_key,
                 )
@@ -572,13 +583,16 @@ class WakeCoreMixin:
                 await db.commit()
 
             core_msg = {"id": core_msg_id, "conv_id": conv_id, "role": "assistant",
-                        "content": full_text, "created_at": now2, "attachments": [],
+                        "content": full_text, "created_at": now2, "attachments": music_atts,
                         "reasoning_content": reasoning_content, "model_key": model_key or ""}
             await manager.broadcast({"type": "msg_created", "data": core_msg})
 
             # 延迟导入避免循环
             from routes.files import export_conversation
             await export_conversation(conv_id)
+        await broadcast_background_music(
+            music_cards, ai_msg_id=core_msg_id, sender="aion", is_chatroom=is_chatroom
+        )
         await _broadcast_trigger_debug(
             msg_id=core_msg_id,
             model_key=model_key,

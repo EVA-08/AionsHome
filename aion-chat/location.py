@@ -877,6 +877,8 @@ async def _call_core_location(
         _consume_background_stream,
         _new_background_meta,
         _process_background_reply_commands,
+        broadcast_background_music,
+        extract_background_music,
         schedule_mgr,
     )
     from web_search import WebCommandStreamFilter
@@ -969,6 +971,7 @@ async def _call_core_location(
     if not full_text.strip() and not safety_notice:
         return
 
+    full_text, music_cards, music_atts = await extract_background_music(full_text)
     full_text = await _process_background_reply_commands(
         full_text,
         target=target,
@@ -978,13 +981,14 @@ async def _call_core_location(
     )
     if safety_notice:
         full_text = f"{full_text}\n\n[{safety_notice}]".strip()
-    if not full_text.strip():
+    if not full_text.strip() and not music_atts:
         return
+    att_json = json.dumps(music_atts, ensure_ascii=False) if music_atts else "[]"
     reasoning_content = (usage_meta.get("reasoning_content") or "").strip()
     sys_content = f"检测到{user_name}的位置发生变化，拉响警报！"
     if is_chatroom:
         await schedule_mgr._save_to_chatroom(
-            target["room_id"], "aion", sys_content, full_text, core_msg_id, "[]", [], reasoning_content, model_key=model_key
+            target["room_id"], "aion", sys_content, full_text, core_msg_id, att_json, music_atts, reasoning_content, model_key=model_key
         )
         now2 = time.time()
     else:
@@ -1016,7 +1020,7 @@ async def _call_core_location(
                 conv_id=conv_id,
                 content=full_text,
                 created_at=now2,
-                attachments_json="[]",
+                attachments_json=att_json,
                 reasoning_content=reasoning_content,
                 model_key=model_key,
             )
@@ -1025,13 +1029,17 @@ async def _call_core_location(
 
         core_msg = {
             "id": core_msg_id, "conv_id": conv_id, "role": "assistant",
-            "content": full_text, "created_at": now2, "attachments": [],
+            "content": full_text, "created_at": now2, "attachments": music_atts,
             "reasoning_content": reasoning_content, "model_key": model_key or "",
         }
         await manager.broadcast({"type": "msg_created", "data": core_msg})
 
         from routes.files import export_conversation
         await export_conversation(conv_id)
+
+    await broadcast_background_music(
+        music_cards, ai_msg_id=core_msg_id, sender="aion", is_chatroom=is_chatroom
+    )
 
     if loc_tts:
         try:

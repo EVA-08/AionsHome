@@ -24,6 +24,10 @@ class QuietRequest(BaseModel):
     minutes: int = Field(default=60, ge=0, le=720)
 
 
+class MusicYieldRequest(BaseModel):
+    source: str = Field(default="web", max_length=40)
+
+
 class BoardReplyRequest(BaseModel):
     text: str = Field(default="", max_length=240)
     strokes: list[dict[str, Any]] = Field(default_factory=list)
@@ -34,6 +38,7 @@ class DesktopTriggerRequest(BaseModel):
     actor: str = "aion"
     text: str = ""
     shape: str = ""
+    keyword: str = ""
     duration_sec: Optional[float] = None
     mode: str = "tug_of_war"
     rest_mode: bool = False
@@ -62,6 +67,11 @@ async def set_desktop_quiet(body: QuietRequest):
     return {"ok": True, "config": cfg}
 
 
+@router.post("/music/yield")
+async def yield_desktop_music(body: MusicYieldRequest):
+    return await desktop_presence_mgr.handle_web_music_playing(source=body.source)
+
+
 @router.post("/board-reply")
 async def post_board_reply(body: BoardReplyRequest):
     result = await desktop_presence_mgr.handle_board_reply(
@@ -79,6 +89,7 @@ async def trigger_desktop_action(body: DesktopTriggerRequest):
     payload: dict[str, Any] = {
         "text": body.text,
         "shape": body.shape,
+        "keyword": body.keyword,
         "duration_sec": body.duration_sec,
         "mode": body.mode,
         "rest_mode": body.rest_mode,
