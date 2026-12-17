@@ -435,7 +435,7 @@ function syncSubPageLayout(overlay, path) {
       // A fresh frame cannot expose the previous document during a slow request.
       const replacement = frame.cloneNode(false);
       replacement.removeAttribute('src');
-      const downloads = target.origin === location.origin && ['/chat', '/chatroom', '/album', '/theater'].includes(target.pathname);
+      const downloads = target.origin === location.origin && ['/chat', '/chatroom', '/album', '/theater', '/billiards'].includes(target.pathname);
       replacement.setAttribute('sandbox', downloads ? sandbox + ' allow-downloads' : sandbox);
       delete replacement.dataset.navigationReady;
       delete replacement.dataset.navigationFailed;
