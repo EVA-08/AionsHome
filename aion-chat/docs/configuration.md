@@ -21,7 +21,7 @@
   "core": {
     "temperature": 0.8,
     "image_gen_enabled": false,
-    "home_layout": {"version": 2, "positions": {}}
+    "home_layout": {"version": 3, "positions": {}, "folders": {}}
   },
   "integrations": {
     "tavily": {"enabled": true},

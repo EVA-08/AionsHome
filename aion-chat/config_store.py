@@ -30,7 +30,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Literal, Mapping
 
 from pydantic import (
     BaseModel,
@@ -39,6 +39,7 @@ from pydantic import (
     SecretStr,
     ValidationError,
     field_validator,
+    model_validator,
 )
 
 logger = logging.getLogger("config_store")
@@ -91,9 +92,61 @@ class _StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class HomeFolderConfig(_StrictModel):
+    id: str
+    name: str
+    size: Literal["small", "large"]
+    spanW: int
+    spanH: int
+    apps: list[str] = Field(max_length=64)
+
+    @field_validator("id", "name")
+    @classmethod
+    def _check_non_empty(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("字段不能为空")
+        return value
+
+    @field_validator("id")
+    @classmethod
+    def _check_id_length(cls, value: str) -> str:
+        if len(value) > 64:
+            raise ValueError("文件夹 id 不能超过 64 个字符")
+        return value
+
+    @model_validator(mode="after")
+    def _check_span(self) -> "HomeFolderConfig":
+        if self.size == "small":
+            if self.spanW != 1 or self.spanH != 1:
+                raise ValueError("小文件夹跨度必须为 1x1")
+        elif not (2 <= self.spanW <= 4) or not (2 <= self.spanH <= 3):
+            raise ValueError("大文件夹跨度必须在 2-4 列、2-3 行之间")
+        return self
+
+
 class HomeLayoutConfig(_StrictModel):
-    version: int = 2
+    version: int = 3
     positions: dict[str, int] = Field(default_factory=dict)
+    folders: dict[str, HomeFolderConfig] = Field(default_factory=dict)
+
+    @field_validator("version")
+    @classmethod
+    def _check_version(cls, value: int) -> int:
+        if value not in (2, 3):
+            raise ValueError(f"不支持的首页布局版本: {value}")
+        return value
+
+    @field_validator("folders")
+    @classmethod
+    def _check_folders(
+        cls, value: dict[str, HomeFolderConfig]
+    ) -> dict[str, HomeFolderConfig]:
+        for key, folder in value.items():
+            if not isinstance(key, str) or not key.strip() or len(key) > 64:
+                raise ValueError(f"无效的文件夹 id: {key!r}")
+            if folder.id != key:
+                raise ValueError(f"文件夹 id 不一致: {key!r} != {folder.id!r}")
+        return value
 
 
 class IdleAutonomyConfig(_StrictModel):
