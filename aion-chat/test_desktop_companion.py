@@ -217,14 +217,16 @@ def test_desktop_sensor_accumulates_active_work_and_reports_return():
 
 # ── Server message controller ────────────────────────────────────────────────
 
-def test_companion_controller_handles_board_messages_and_callbacks():
+def test_companion_controller_handles_board_and_doodle_messages_and_callbacks():
     shows: list[dict] = []
+    doodles: list[dict] = []
     clears: list[bool] = []
     sent: list[dict] = []
     posted: list[tuple[str, dict]] = []
 
     controller = desktop_companion.CompanionController(
         on_show_board=lambda data: shows.append(data),
+        on_show_doodle=lambda data: doodles.append(data),
         on_clear_board=lambda: clears.append(True),
         send_ws=lambda msg: sent.append(msg),
         http_post=lambda url, payload: posted.append((url, payload)),
@@ -246,17 +248,37 @@ def test_companion_controller_handles_board_messages_and_callbacks():
     assert len(shows) == 1
     assert shows[0]["entries"][0]["text"] == "去喝水"
 
+    controller.handle_server_message(
+        {
+            "type": "desktop_command",
+            "data": {
+                "action": "doodle",
+                "actor": "aion",
+                "shape": "clock",
+                "text": "去休息",
+                "duration_sec": 8.5,
+            },
+        }
+    )
+    assert len(doodles) == 1
+    assert doodles[0]["shape"] == "clock"
+    assert doodles[0]["text"] == "去休息"
+    assert doodles[0]["duration_sec"] == 8.5
+    assert shows == [shows[0]]
+
     controller.handle_server_message({"type": "desktop_command", "data": {"action": "stop_active"}})
     assert clears == [True]
 
-    # Unimplemented actions for later tickets are safely ignored.
+    # Actions owned by later tickets (#151/#152) are safely ignored.
     shows.clear()
+    doodles.clear()
     clears.clear()
-    for action in ("doodle", "mouse_tug", "netease_play", "netease_pause"):
+    for action in ("mouse_tug", "netease_play", "netease_pause"):
         controller.handle_server_message(
             {"type": "desktop_command", "data": {"action": action}}
         )
     assert shows == []
+    assert doodles == []
     assert clears == []
 
     controller.handle_server_message(
@@ -292,9 +314,12 @@ def test_companion_controller_handles_board_messages_and_callbacks():
     assert payload["rest_message"]
     assert "text" in payload
 
-    before = len(posted)
     controller.trigger_test_action("doodle")
-    assert len(posted) == before
+    url, payload = posted[-1]
+    assert url.endswith("/api/desktop-presence/trigger")
+    assert payload["action"] == "doodle"
+    assert payload["shape"] == "heart"
+    assert payload["text"]
 
 
 # ── WebSocket connect, reconnect, outbox and heartbeat ───────────────────────
@@ -491,39 +516,297 @@ def test_single_instance_mutex_uses_injected_kernel_helpers():
     )
 
 
-def test_tray_menu_exposes_board_base_actions_and_dispatches():
+def test_tray_menu_exposes_board_doodle_and_history_actions_and_dispatches():
     calls: list[tuple] = []
     tray = desktop_companion.DesktopTrayIcon(
         on_open_board=lambda: calls.append(("open",)),
         on_clear_board=lambda: calls.append(("clear",)),
         on_test_action=lambda action: calls.append(("test", action)),
         on_quit=lambda: calls.append(("quit",)),
+        on_replay_latest=lambda: calls.append(("replay",)),
+        on_open_history=lambda: calls.append(("history",)),
+        get_history_count=lambda: 3,
     )
     items = tray.menu_items()
     labels = [label for _cmd, label in items if label]
     assert any("留言板" in label for label in labels)
     assert any("退出" in label for label in labels)
+    assert any("涂鸦" in label for label in labels)
+    assert any("重放" in label for label in labels)
+    assert any("记录" in label and "3" in label for label in labels)
     assert not any("网易云" in label for label in labels)
     assert not any("抢鼠标" in label for label in labels)
-    assert not any("涂鸦" in label for label in labels)
 
     commands = {label: cmd for cmd, label in items if label}
     open_cmd = next(cmd for label, cmd in commands.items() if "打开" in label)
     clear_cmd = next(cmd for label, cmd in commands.items() if "擦除" in label)
     test_cmd = next(cmd for label, cmd in commands.items() if "测试" in label and "留言板" in label)
     rest_cmd = next(cmd for label, cmd in commands.items() if "休息" in label)
+    doodle_cmd = next(cmd for label, cmd in commands.items() if "测试" in label and "涂鸦" in label)
+    replay_cmd = next(cmd for label, cmd in commands.items() if "重放" in label)
+    history_cmd = next(cmd for label, cmd in commands.items() if "记录" in label)
     quit_cmd = next(cmd for label, cmd in commands.items() if "退出" in label)
 
     tray.handle_command(open_cmd)
     tray.handle_command(clear_cmd)
     tray.handle_command(test_cmd)
     tray.handle_command(rest_cmd)
+    tray.handle_command(doodle_cmd)
+    tray.handle_command(replay_cmd)
+    tray.handle_command(history_cmd)
     tray.handle_command(quit_cmd)
     assert ("open",) in calls
     assert ("clear",) in calls
     assert ("test", "board") in calls
     assert ("test", "rest_board") in calls
+    assert ("test", "doodle") in calls
+    assert ("replay",) in calls
+    assert ("history",) in calls
     assert ("quit",) in calls
+
+
+# ── Doodle auto-clear / history / overlay controller (#150) ──────────────────
+
+def test_graffiti_auto_clear_tracker_uses_injected_clock_and_idle_hold():
+    clock = {"now": 100.0}
+    tracker = desktop_companion.GraffitiAutoClearTracker(clock=lambda: clock["now"])
+
+    tracker.arm(12.0, idle_seconds=0.0, hold_if_away=True)
+    assert tracker.is_armed() is True
+    assert tracker.waiting_for_return is False
+    assert tracker.countdown_started_at == 100.0
+    assert tracker.should_clear(idle_seconds=1.0) is False
+    clock["now"] = 111.9
+    assert tracker.should_clear(idle_seconds=1.0) is False
+    clock["now"] = 112.0
+    assert tracker.should_clear(idle_seconds=1.0) is True
+
+    # Idle-away holds the countdown until the user comes back.
+    clock["now"] = 200.0
+    tracker.arm(20.0, idle_seconds=120.0, hold_if_away=True)
+    assert tracker.waiting_for_return is True
+    assert tracker.should_clear(idle_seconds=150.0, now=500.0) is False
+    # User returns: a fresh 20s countdown starts, so it does not vanish instantly.
+    assert tracker.should_clear(idle_seconds=1.0, now=505.0) is False
+    assert tracker.waiting_for_return is False
+    assert tracker.should_clear(idle_seconds=2.0, now=524.0) is False
+    clock["now"] = 525.0
+    assert tracker.should_clear(idle_seconds=2.0) is True
+
+    # Extend via reset; disarm stops any pending clear.
+    tracker.reset(30.0, now=600.0)
+    assert tracker.should_clear(idle_seconds=0.5, now=625.0) is False
+    assert tracker.should_clear(idle_seconds=0.5, now=630.0) is True
+    tracker.disarm()
+    assert tracker.is_armed() is False
+    assert tracker.should_clear(idle_seconds=0.5, now=900.0) is False
+
+
+def test_graffiti_history_store_persists_bounded_and_summarizes(tmp_path):
+    hist_path = tmp_path / "desktop_graffiti_history.json"
+    store = desktop_companion.GraffitiHistoryStore(hist_path, max_items=5)
+    for idx in range(7):
+        store.add(
+            "board",
+            {
+                "actor": "aion" if idx % 2 == 0 else "connor",
+                "actor_name": "Aion",
+                "text": f"留言{idx}",
+                "shape": "heart",
+            },
+        )
+    assert store.count() == 5
+    assert "留言6" in store.latest()["summary"]
+    assert "留言2" in store.get_by_index(4)["summary"]
+    assert store.get_by_index(5) is None
+
+    reloaded = desktop_companion.GraffitiHistoryStore(hist_path, max_items=5)
+    assert reloaded.count() == 5
+    assert "留言6" in reloaded.latest()["summary"]
+    assert reloaded.latest()["kind"] == "board"
+
+    doodle = reloaded.add(
+        "doodle",
+        {
+            "action": "doodle",
+            "actor": "aion",
+            "actor_name": "Aion",
+            "shape": "heart",
+            "text": "记得喝水",
+            "duration_sec": 8.5,
+        },
+    )
+    assert doodle["summary"] == "[爱心] 记得喝水"
+    assert doodle["cmd"]["duration_sec"] == 8.5
+    assert reloaded.count() == 5
+    assert reloaded.latest()["kind"] == "doodle"
+    remaining = reloaded.add(
+        "doodle",
+        {"action": "doodle", "actor": "connor", "shape": "star", "text": ""},
+    )
+    assert remaining["summary"] == "屏幕涂鸦 · 星星"
+    assert reloaded.latest()["actor"] == "connor"
+
+    # Persistence is atomic JSON; a corrupted file safely falls back to empty.
+    assert hist_path.exists()
+    assert not hist_path.with_name("desktop_graffiti_history.json.tmp").exists()
+    hist_path.write_text("{broken", encoding="utf-8")
+    broken = desktop_companion.GraffitiHistoryStore(hist_path, max_items=5)
+    assert broken.count() == 0
+    broken.add("board", {"actor": "aion", "text": "还能用"})
+    assert broken.count() == 1
+
+
+def test_graffiti_overlay_controller_auto_clear_manual_clear_and_replay(tmp_path):
+    clock = {"now": 0.0}
+    idle = {"value": 0.0}
+    store = desktop_companion.GraffitiHistoryStore(
+        tmp_path / "history.json", max_items=5
+    )
+    ctrl = desktop_companion.GraffitiOverlayController(
+        store,
+        get_idle_seconds=lambda: idle["value"],
+        clock=lambda: clock["now"],
+    )
+
+    cmd = ctrl.begin_doodle(
+        {
+            "action": "doodle",
+            "actor": "aion",
+            "actor_name": "Aion",
+            "shape": "star",
+            "text": "晚安",
+        }
+    )
+    assert cmd["duration_sec"] == 12.0
+    assert ctrl.active_kind == "doodle"
+    assert ctrl.active_history_id
+    assert ctrl.history.count() == 1
+    assert ctrl.autoclear.is_armed() is True
+    assert ctrl.tick(now=11.9) is False
+    assert ctrl.tick(now=12.0) is True
+
+    # Manual clear cancels the timer and hides the overlay but keeps history.
+    clock["now"] = 50.0
+    ctrl.begin_doodle(
+        {
+            "action": "doodle",
+            "actor": "aion",
+            "shape": "heart",
+            "text": "早点睡",
+            "duration_sec": 6.0,
+        }
+    )
+    assert ctrl.history.count() == 2
+    assert ctrl.tick(now=52.0) is False
+    ctrl.clear()
+    assert ctrl.active_kind == ""
+    assert ctrl.active_cmd is None
+    assert ctrl.autoclear.is_armed() is False
+    assert ctrl.tick(now=500.0) is False
+    assert ctrl.history.count() == 2
+
+    # Replay re-arms auto-clear from the stored duration without duplicating history.
+    clock["now"] = 600.0
+    replayed = ctrl.replay(1)
+    assert replayed is not None
+    assert replayed["kind"] == "doodle"
+    assert replayed["cmd"]["shape"] == "star"
+    assert replayed["cmd"]["duration_sec"] == 12.0
+    assert ctrl.history.count() == 2
+    assert ctrl.history_idx == 1
+    assert ctrl.tick(now=611.9) is False
+    assert ctrl.tick(now=612.0) is True
+
+    # Idle-away holds doodle cleanup until the user returns.
+    clock["now"] = 700.0
+    idle["value"] = 120.0
+    ctrl.begin_doodle(
+        {"action": "doodle", "actor": "aion", "shape": "cat", "duration_sec": 5.0}
+    )
+    assert ctrl.autoclear.waiting_for_return is True
+    assert ctrl.tick(now=900.0, idle_seconds=120.0) is False
+    assert ctrl.tick(now=905.0, idle_seconds=1.0) is False
+    assert ctrl.tick(now=909.9, idle_seconds=1.0) is False
+    assert ctrl.tick(now=910.0, idle_seconds=1.0) is True
+
+
+def test_graffiti_overlay_controller_board_manual_clear_and_duo_history_merge(tmp_path):
+    clock = {"now": 0.0}
+    store = desktop_companion.GraffitiHistoryStore(
+        tmp_path / "history.json", max_items=5
+    )
+    ctrl = desktop_companion.GraffitiOverlayController(
+        store,
+        get_idle_seconds=lambda: 0.0,
+        clock=lambda: clock["now"],
+    )
+    aion_cmd = {
+        "action": "board",
+        "actor": "aion",
+        "actor_name": "Aion",
+        "entries": [{"actor": "aion", "name": "Aion", "text": "少熬夜"}],
+        "shape": "fox",
+        "strokes": desktop_companion.PRESET_SHAPES["fox"],
+        "rest_mode": False,
+    }
+    first = ctrl.begin_board(aion_cmd)
+    assert ctrl.active_kind == "board"
+    assert ctrl.active_board_cmd is not None
+    assert ctrl.history.count() == 1
+    # Boards remain until manual clear (no auto-clear timer armed).
+    assert ctrl.autoclear.is_armed() is False
+    assert ctrl.tick(now=99999.0) is False
+    assert ctrl.active_board_cmd["entries"][0]["text"] == "少熬夜"
+    assert first["shape"] == "fox"
+
+    connor_cmd = {
+        "action": "board",
+        "actor": "connor",
+        "actor_name": "Connor",
+        "entries": [{"actor": "connor", "name": "Connor", "text": "喝口水再写"}],
+        "shape": "heart",
+        "strokes": desktop_companion.PRESET_SHAPES["heart"],
+        "rest_mode": False,
+    }
+    merged = ctrl.begin_board(connor_cmd)
+    assert merged["actor_name"] == "Aion & Connor"
+    assert len(merged["entries"]) == 2
+    assert ctrl.history.count() == 1
+    assert ctrl.history.latest()["actor_name"] == "Aion & Connor"
+    assert ctrl.history.latest()["cmd"]["stroke_actor"] == "connor"
+
+    ctrl.clear()
+    assert ctrl.active_kind == ""
+    assert ctrl.active_board_cmd is None
+    assert ctrl.history.count() == 1
+    # After manual clear, the next board starts a fresh history entry.
+    ctrl.begin_board({**aion_cmd})
+    assert ctrl.history.count() == 2
+
+    # Replaying a board does not add history or arm auto-clear.
+    clock["now"] = 500.0
+    replay = ctrl.replay(1)
+    assert replay["kind"] == "board"
+    assert ctrl.history.count() == 2
+    assert ctrl.autoclear.is_armed() is False
+    assert ctrl.tick(now=99999.0) is False
+    assert ctrl.active_board_cmd is None  # replays never merge into a new duo board
+
+
+def test_graffiti_history_and_controller_stay_separate_from_doodle_board_db(tmp_path):
+    hist_path = tmp_path / "desktop_graffiti_history.json"
+    store = desktop_companion.GraffitiHistoryStore(hist_path, max_items=5)
+    store.add(
+        "doodle",
+        {"action": "doodle", "actor": "aion", "shape": "heart", "text": "hi"},
+    )
+    assert hist_path.exists()
+    assert list(tmp_path.iterdir()) == [hist_path]
+    assert desktop_companion.DirectScreenGraffiti is not None
+    assert hasattr(desktop_companion.DirectScreenGraffiti, "play_doodle")
+    assert hasattr(desktop_companion.DirectScreenGraffiti, "replay_latest")
+    assert hasattr(desktop_companion.DirectScreenGraffiti, "open_history_window")
 
 
 # ── Launcher / scripts ───────────────────────────────────────────────────────

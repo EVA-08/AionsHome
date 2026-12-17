@@ -1,9 +1,9 @@
-"""Desktop presence base engine (#148): frosted board notices and client state.
+"""Desktop presence engine (#148 base + #150 screen doodle).
 
-The module intentionally owns only the first vertical slice: capability-aware
-board (弹板) commands, desktop client telemetry/config, recent events and board
-replies written back to chat. Later desktop tickets extend the action dispatch
-(doodle, mouse tug, NetEase) using the same protocol.
+The module owns capability-aware board (弹板) and screen doodle (涂鸦)
+commands, desktop client telemetry/config, recent events and board replies
+written back to chat. Later desktop tickets extend the same protocol with
+mouse tug and NetEase actions.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import re
@@ -138,18 +139,24 @@ SHAPE_LABELS = {
 
 _ACTION_ALIASES = {
     "弹板": "board", "便签": "board", "留言": "board", "桌面板": "board", "board": "board",
+    "涂鸦": "doodle", "屏幕涂鸦": "doodle", "画画": "doodle", "doodle": "doodle",
 }
 _KNOWN_ACTIONS = {"board", "doodle", "netease_play", "mouse_tug"}
-_IMPLEMENTED_ACTIONS = {"board"}
+_IMPLEMENTED_ACTIONS = {"board", "doodle"}
+_ACTION_TOGGLE_KEYS = {
+    "board": "board",
+    "doodle": "doodle",
+    "netease_play": "netease",
+    "mouse_tug": "mouse_tug",
+}
 
 
 def build_desktop_presence_prompt(user_name: str = "用户") -> str:
     target = (user_name or "").strip() or "用户"
     return (
-        f"[桌面互动:弹板|文字] — 直接在{target}电脑屏幕上弹出磨砂留言板大字，每次回复最多一条：\n"
-        "- 普通留言：[桌面互动:弹板|一句话]，文字会以磨砂大字糊屏显示。\n"
-        "- 附带形状：[桌面互动:弹板|一句话|涂鸦:heart/fox/star/cat/wave/clock/arrow]。\n"
-        "- 劝休息：[桌面互动:弹板|快去休息|休息:喝水活动一下]（带“马上去歇会儿”按钮）。\n"
+        f"[桌面互动:动作|参数] — 直接在{target}电脑屏幕上制造惊喜或互动，每次回复最多一条：\n"
+        "- 糊屏大字：[桌面互动:弹板|文字]（可加 |涂鸦:heart/fox/star/cat/wave 或 |休息:提醒语）\n"
+        "- 屏幕涂鸦：[桌面互动:涂鸦|形状或短话]（形状：heart/fox/star/cat/wave/clock/arrow，画完会自动清理）\n"
         f"适用时机：{target}久坐电脑前不肯休息/喝水/睡觉、刚离开去做饭或忙完回来、撒娇要惊喜、或想隔着屏幕逗{target}时可主动用。"
     )
 
@@ -181,11 +188,28 @@ def _is_enabled() -> bool:
     return is_capability_enabled(CAPABILITY_KEY)
 
 
+def _resolve_exact_shape(raw: str) -> str:
+    token = str(raw or "").strip().lower()
+    return SHAPE_ALIASES.get(token, "")
+
+
+def clamp_doodle_duration(value: Any) -> float:
+    try:
+        duration = float(value) if value not in (None, "") else 12.0
+    except (TypeError, ValueError):
+        duration = 12.0
+    if not math.isfinite(duration):
+        duration = 12.0
+    if duration == 0:
+        duration = 12.0
+    return max(4.0, min(20.0, duration))
+
+
 def parse_desktop_command(raw_arg: str) -> dict[str, Any] | None:
     """Parse the arguments inside ``[桌面互动:...]``.
 
-    Only the board action is implemented in this ticket; unimplemented/unknown
-    actions return ``None`` so callers strip them without side effects.
+    Board and screen doodle are implemented; later-ticket actions (NetEase,
+    mouse tug) return ``None`` so callers strip them without side effects.
     """
     raw = str(raw_arg or "").strip()
     if not raw:
@@ -227,6 +251,21 @@ def parse_desktop_command(raw_arg: str) -> dict[str, Any] | None:
                 "rest_mode": rest_mode,
                 "rest_message": rest_message[:140],
             },
+        }
+
+    if action == "doodle":
+        shape = ""
+        text_parts = []
+        for item in rest:
+            resolved = _resolve_exact_shape(item)
+            if resolved and not shape:
+                shape = resolved
+            else:
+                text_parts.append(item)
+        text = " ".join(text_parts).strip()
+        return {
+            "action": "doodle",
+            "payload": {"shape": shape or "heart", "text": text[:120]},
         }
     return None
 
@@ -487,9 +526,8 @@ class DesktopPresenceManager:
             return {"ok": False, "skipped": "not_implemented"}
 
         cfg = self.get_config()
-        if action == "board" and not force and not cfg["enabled_actions"].get(
-            "board", True
-        ):
+        toggle_key = _ACTION_TOGGLE_KEYS.get(action, action)
+        if not force and not cfg["enabled_actions"].get(toggle_key, True):
             return {"ok": False, "skipped": "action_disabled"}
 
         actor = actor if actor in ("aion", "connor") else "aion"
@@ -561,6 +599,41 @@ class DesktopPresenceManager:
                 "ok": delivered > 0,
                 "delivered": delivered,
                 "action": "board",
+                "notice": notice if delivered > 0 else "",
+            }
+
+        if action == "doodle":
+            shape = resolve_shape_name(str(payload.get("shape") or "")) or "heart"
+            text = str(payload.get("text") or "").strip()[:120]
+            duration_sec = clamp_doodle_duration(payload.get("duration_sec"))
+            cmd = {
+                "action": "doodle",
+                "actor": actor,
+                "actor_name": actor_name,
+                "shape": shape,
+                "strokes": PRESET_SHAPES.get(shape, PRESET_SHAPES["heart"]),
+                "text": text,
+                "color": ACTOR_COLORS.get(actor, "#4CE09B"),
+                "duration_sec": duration_sec,
+            }
+            delivered = await manager.send_to_desktop(
+                {"type": "desktop_command", "data": cmd}
+            )
+            shape_label = SHAPE_LABELS.get(shape, shape)
+            notice = f"🎨 {actor_name}在电脑屏幕上画了个{shape_label}" + (
+                f"：「{text[:60]}」" if text else ""
+            )
+            self._record_event(
+                "doodle",
+                actor=actor,
+                summary=f"{actor_name}在屏幕顶层画了个 {shape}"
+                + (f"（{text[:24]}）" if text else ""),
+            )
+            return {
+                "ok": delivered > 0,
+                "delivered": delivered,
+                "action": "doodle",
+                "duration_sec": duration_sec,
                 "notice": notice if delivered > 0 else "",
             }
 
