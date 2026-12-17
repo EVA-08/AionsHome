@@ -28,6 +28,7 @@ from message_reactions import (
     record_message_read,
     upsert_message_reaction,
 )
+from model_errors import MODEL_ERROR_PREFIXES
 from realtime_stream_transport import consume_realtime_transport
 from repositories import chat_repository as repository
 from safe_live_stream import consume_safe_live_stream
@@ -55,16 +56,6 @@ THEATER_ITEM_PATTERN = re.compile(r'\[剧场道具[：:]([^\]]+)\]')
 
 # ── 活跃生成任务（用于 abort 取消） ──
 active_generations: dict[str, asyncio.Event] = {}  # conv_id → cancel_event
-
-_AI_ERROR_PREFIXES = (
-    "[GrokCLI错误",
-    "[CodexCLI错误",
-    "[Gemini错误",
-    "[AntigravityCLI错误",
-    "[硅基流动错误",
-    "[中转站错误",
-    "[错误]",
-)
 
 
 async def _insert_private_ability_block(
@@ -324,7 +315,7 @@ def _is_ai_error_text(text: str) -> bool:
     stripped = (text or "").strip()
     if not stripped:
         return True
-    if stripped.startswith(_AI_ERROR_PREFIXES):
+    if stripped.startswith(MODEL_ERROR_PREFIXES):
         return True
     if stripped.startswith("{"):
         try:

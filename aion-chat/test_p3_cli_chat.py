@@ -32,7 +32,7 @@ from providers import (
     aggregate_events,
     build_registry,
 )
-from providers.cli import CliEvent, CliTransportError
+from providers.cli import CliEvent, CliRequest, CliTransport, CliTransportError
 from providers.usage import CollectingUsageSink
 
 MODELS = {
@@ -186,6 +186,55 @@ class CodexCliChatContractTests(unittest.IsolatedAsyncioTestCase):
             await _collect(registry.chat("Cx").stream(_request()))
         self.assertEqual(caught.exception.code, "empty_stream")
 
+    async def test_codex_provider_forwards_audio_only_when_supported_and_no_path_ref_in_prompt(self):
+        from providers.chat.codex import CodexChatProvider
+
+        seen = []
+
+        async def factory(request):
+            seen.append(request)
+            yield CliEvent("text_delta", text="听到了")
+            yield CliEvent("exit", exit_code=0)
+
+        provider = CodexChatProvider(
+            CliTransport(factory),
+            audio_paths_collector=lambda _messages: ("C:/audio/voice.wav",),
+            audio_supported=lambda model: model == "gpt-6.3-astra",
+        )
+        audio = Path("C:/audio/voice.wav")
+        request = ChatRequest(
+            model="gpt-6.3-astra",
+            messages=(ChatMessage(role="user", content="听一下"),),
+            metadata={
+                "cli_messages": [{
+                    "role": "user",
+                    "content": "听一下",
+                    "attachments": ["/uploads/voice.wav"],
+                }]
+            },
+        )
+        chunks = await _collect(provider.stream(request))
+
+        self.assertEqual([chunk.text for chunk in chunks if isinstance(chunk, TextChunk)], ["听到了"])
+        self.assertEqual(seen[0].audio_paths, ("C:/audio/voice.wav",))
+        self.assertIn("[User]\n听一下", seen[0].prompt)
+        self.assertNotIn("@", seen[0].prompt)
+        self.assertNotIn(str(audio), seen[0].prompt)
+
+        seen.clear()
+        unsupported = ChatRequest(
+            model="gpt-6.2-sol",
+            messages=request.messages,
+            metadata=request.metadata,
+        )
+        await _collect(provider.stream(unsupported))
+        self.assertEqual(seen[0].audio_paths, ())
+
+    async def test_codex_provider_advertises_audio_capability(self):
+        from providers.chat.codex import CodexChatProvider
+
+        self.assertIn("audio", CodexChatProvider.capabilities)
+
     async def test_cancel_event_terminates_stream_and_records_cancelled(self):
         closed = asyncio.Event()
         gate = asyncio.Event()
@@ -305,6 +354,34 @@ class AcpCliChatContractTests(unittest.IsolatedAsyncioTestCase):
 
 
 class CliTransportBoundaryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_default_codex_factory_forwards_audio_paths_to_app_server(self):
+        from unittest.mock import patch
+
+        from codex_app_server import CodexAppServerEvent
+        from providers.cli import _stream_codex_app_server
+
+        captured = {}
+
+        async def fake_stream(*_args, **kwargs):
+            captured.update(kwargs)
+            yield CodexAppServerEvent("completed")
+
+        request = CliRequest(
+            provider="codex_cli",
+            model="gpt-6.3-astra",
+            prompt="[User]\n听一下",
+            command=("node", "codex.js", "app-server", "--stdio"),
+            image_paths=("C:/images/one.png",),
+            audio_paths=("C:/audio/voice.wav",),
+            reasoning_summary="auto",
+        )
+        with patch("codex_app_server.stream_codex_app_server", fake_stream):
+            events = await _collect(_stream_codex_app_server(request))
+
+        self.assertEqual(events[-1].kind, "exit")
+        self.assertEqual(captured["image_paths"], ["C:/images/one.png"])
+        self.assertEqual(captured["audio_paths"], ["C:/audio/voice.wav"])
+
     async def test_injected_factory_receives_provider_neutral_request(self):
         seen = []
 

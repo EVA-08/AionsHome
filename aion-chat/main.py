@@ -120,6 +120,8 @@ from wechat_mode_dispatcher import wechat_mode_dispatcher
 from qq_social_process import supervise as supervise_qq_social
 from routes import qq_social as qq_social_routes
 from routes import mood_status as mood_status_routes
+from routes import desktop_presence as desktop_presence_routes
+from desktop_presence import desktop_presence_mgr
 import optional_assembly
 
 
@@ -292,10 +294,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(lifespan=lifespan)
 
-# 维修室 owns its routes and independent worker; companion chat is unchanged.
-from repair_routes import router as repair_router
-app.include_router(repair_router)
-
+# 维修室 is retired from this build: its modules stay in the tree for a
+# possible future generic executor, but the router is not registered.
 # Static files keep their existing URLs, so browsers must revalidate them. The
 # Android app additionally uses /api/client-assets to share verified objects
 # between LAN, Tailscale, and Cloudflare origins.
@@ -389,6 +389,7 @@ assembled_groups = optional_assembly.assemble_optional_groups(app)
 app.include_router(wallpaper_routes.router)
 app.include_router(playground_routes.router)
 app.include_router(chatroom_routes.router)
+app.include_router(desktop_presence_routes.router)
 app.include_router(pat_router)
 app.include_router(chat_ambience_router)
 app.include_router(rps_router)
@@ -705,6 +706,30 @@ async def websocket_endpoint(ws: WebSocket):
                     await manager.flush_pending_background_handoff(ws)
                 elif msg.get("type") == "pet_state":
                     manager.set_pet_state(ws, msg.get("enabled", False))
+                elif msg.get("type") == "desktop_state":
+                    manager.set_desktop_state(
+                        ws,
+                        msg.get("data") if msg.get("enabled", True) else None,
+                    )
+                    await manager.broadcast({
+                        "type": "capability_config_changed",
+                        "data": {"key": "desktop_presence"},
+                    })
+                    if msg.get("enabled", True):
+                        await manager.send_to_desktop({
+                            "type": "desktop_presence_config_changed",
+                            "data": desktop_presence_mgr.get_config(),
+                        })
+                elif msg.get("type") == "desktop_heartbeat":
+                    desktop_presence_mgr.handle_heartbeat(msg.get("data") or {})
+                elif msg.get("type") == "desktop_event":
+                    await desktop_presence_mgr.handle_desktop_event(
+                        msg.get("data") or {}
+                    )
+                elif msg.get("type") == "web_music_playing":
+                    await desktop_presence_mgr.handle_web_music_playing(
+                        source=str(msg.get("source") or "web")
+                    )
                 elif msg.get("type") == "step_diag":
                     # 手机回传的步数传感器诊断 → 转发给所有浏览器客户端
                     await manager.broadcast(msg, exclude=ws)
@@ -715,7 +740,16 @@ async def websocket_endpoint(ws: WebSocket):
     except Exception as e:
         logging.getLogger("ws").warning("WS endpoint error: %s", e)
     finally:
+        was_desktop = ws in manager.desktop_clients
         manager.disconnect(ws)
+        if was_desktop:
+            try:
+                await manager.broadcast({
+                    "type": "capability_config_changed",
+                    "data": {"key": "desktop_presence"},
+                })
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":

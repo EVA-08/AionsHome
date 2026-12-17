@@ -91,6 +91,21 @@ Read-only accessors in `config.py`:
 registry resolves `chat(model_key)`, `tts(voice)`, `asr(provider_id)`,
 `image(provider_id)`, `embedding()` and `search()`.
 
+### Visible provider allowlist
+
+`models.visible_providers` is an optional operator allowlist for the composed
+catalog. An empty list keeps the historical behaviour (every model is
+visible). A non-empty list hides every model whose `provider` is not named,
+including the built-in Gemini/Vertex/Codex entries and the ACP catalog. The
+runtime passes the already-filtered mapping to `ModelCatalog`, so the built-in
+Gemini mirror in `providers/catalog.py` is not re-added
+(`include_builtins=False`).
+
+`default_model_key()` follows `models.defaults.chat` first, then the first
+visible model. Hiding a provider does not delete its adapter: an unconfigured
+adapter simply reports not ready. Use this switch for a single-provider
+deployment without deleting the provider layer.
+
 ## Compatibility entry points
 
 Callers keep importing the old names; these are thin delegates only. Chat

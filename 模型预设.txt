@@ -15,6 +15,7 @@ Ver·Neon(H) / Ver·Neon(L) → gemini-4-neon
 Codex CLI（本地子进程，内置）：
 Codex-5.6-Sol → gpt-5.6-sol
 Codex-6.1-Sol → gpt-6.1-sol
+Codex-6.3-Astra → gpt-6.3-astra（原生音频）
 Codex-6.2-Sol → gpt-6.2-sol
 
 Antigravity ACP：由本机 ACP 模型目录自动发现

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import aiosqlite, httpx
 
-from config import DATA_DIR, DB_PATH, default_model_key, model_catalog_entries, model_config, _is_test_process, is_model_deprecated, load_worldbook, resolve_model_key
+from config import DATA_DIR, DB_PATH, default_model_key, format_antigravity_acp_key, model_catalog_entries, model_config, _is_test_process, is_model_deprecated, load_worldbook, resolve_model_key
 from database import get_db
 from model_json import extract_json_object
 from memory import (
@@ -88,11 +88,7 @@ def filter_valid_random_models(
     valid: list[str] = []
     seen: set[str] = set()
     for raw_key in cleaned:
-        key = raw_key
-        if key.startswith("AGY · ") and key not in models_map:
-            migrated = key.replace("AGY · ", "AGY ACP · ", 1)
-            if migrated in models_map:
-                key = migrated
+        key = _migrate_chatroom_model_key(raw_key, models_map)
         is_valid = (
             (key in models_map and not is_model_deprecated(models_map[key]))
             or (actor == "connor" and key == "Codex")
@@ -205,12 +201,32 @@ async def insert_private_assistant_message(
         )
 
 
+def _migrate_chatroom_model_key(key: object, available_models: dict | None = None) -> str:
+    cleaned = str(key or "").strip()
+    if not cleaned:
+        return cleaned
+    models_map = model_catalog_entries() if available_models is None else available_models
+    if cleaned not in models_map:
+        migrated = format_antigravity_acp_key(cleaned)
+        if migrated != cleaned and migrated in models_map:
+            return migrated
+    return cleaned
+
+
 def _normalize_chatroom_config(data: dict) -> dict:
     merged = {**_DEFAULT_CONFIG, **data}
+    catalog = model_catalog_entries()
+    merged["aion_model"] = _migrate_chatroom_model_key(merged.get("aion_model"), catalog)
+    merged["connor_model"] = _migrate_chatroom_model_key(merged.get("connor_model"), catalog) or "Codex"
     merged["aion_random_model_enabled"] = bool(merged.get("aion_random_model_enabled"))
     merged["connor_random_model_enabled"] = bool(merged.get("connor_random_model_enabled"))
-    merged["aion_random_models"] = normalize_random_model_pool(merged.get("aion_random_models"))
-    merged["connor_random_models"] = normalize_random_model_pool(merged.get("connor_random_models"))
+    for pool_key in ("aion_random_models", "connor_random_models"):
+        pool = merged.get(pool_key)
+        migrated_pool = (
+            [_migrate_chatroom_model_key(item, catalog) for item in pool]
+            if isinstance(pool, (list, tuple)) else []
+        )
+        merged[pool_key] = normalize_random_model_pool(migrated_pool)
     return merged
 
 
@@ -894,8 +910,6 @@ async def digest_chatroom(room_id: str = None, model_key: str = None, allow_ai_w
     支持分组（每批 20-50 条），总结后可自行决定是否写日记、发朋友圈或送礼。
     room_id 参数保留兼容性但不再用于限定数据源。"""
 
-    from profile_digest import prepare as prepare_profile_digest, store_result as store_profile_result
-
     # 读取统一锚点（以 "connor_unified" 为 key）
     anchor_key = "connor_unified"
     covered_ids = set()
@@ -1006,9 +1020,6 @@ async def digest_chatroom(room_id: str = None, model_key: str = None, allow_ai_w
         )
 
         try:
-            profile_context = await prepare_profile_digest(group, connor_name, user_name)
-            if profile_context:
-                prompt_text += profile_context['prompt']
             full_text = await simple_connor_cli_call(
                 prompt_text,
                 model_key,
@@ -1026,13 +1037,6 @@ async def digest_chatroom(room_id: str = None, model_key: str = None, allow_ai_w
         result = _parse_digest_result(full_text)
         if not result:
             print(f"[chatroom_digest] JSON 解析失败: {full_text[:200]}")
-            digest_incomplete = True
-            break
-
-        try:
-            await store_profile_result(profile_context, result)
-        except Exception as e:
-            print(f"[chatroom_digest] 画像更新尚未持久化，保留本组锚点: {type(e).__name__}: {e}")
             digest_incomplete = True
             break
 

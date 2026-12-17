@@ -158,7 +158,7 @@ class ChatroomVoiceConnorModelTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(resolved, "Codex-Sol")
 
-    def test_removed_legacy_codex_config_falls_back_to_available_cli_model(self):
+    def test_removed_legacy_codex_config_falls_back_to_operator_default(self):
         resolver_module = _definition_module(chatroom_routes._resolve_connor_model)
         with (
             patch.object(
@@ -171,10 +171,11 @@ class ChatroomVoiceConnorModelTests(unittest.IsolatedAsyncioTestCase):
                 "load_chatroom_config",
                 return_value={"connor_model": "Codex"},
             ),
+            patch.object(resolver_module, "default_model_key", return_value="Grok-4.7"),
         ):
             resolved = chatroom_routes._resolve_connor_model(None)
 
-        self.assertEqual(resolved, "Codex-Sol")
+        self.assertEqual(resolved, "Grok-4.7")
 
     # ── Characterization: model-key resolution (Aion) ──────────────────────
 
@@ -245,7 +246,7 @@ class ChatroomVoiceConnorModelTests(unittest.IsolatedAsyncioTestCase):
         ):
             self.assertEqual(resolver(None), "Legacy-Model")
 
-    def test_connor_model_falls_back_to_first_codex_cli_catalog_entry(self):
+    def test_connor_model_falls_back_to_operator_default_not_codex(self):
         resolver = chatroom_routes._resolve_connor_model
         resolver_module = _definition_module(resolver)
         catalog = {
@@ -260,10 +261,11 @@ class ChatroomVoiceConnorModelTests(unittest.IsolatedAsyncioTestCase):
                 "load_chatroom_config",
                 return_value={"connor_model": "Codex"},
             ),
+            patch.object(resolver_module, "default_model_key", return_value="Grok-4.7"),
         ):
-            self.assertEqual(resolver(None), "Codex-Sol")
+            self.assertEqual(resolver(None), "Grok-4.7")
 
-    def test_connor_model_defaults_to_codex_without_cli_provider(self):
+    def test_connor_model_defaults_to_operator_default_without_codex(self):
         resolver = chatroom_routes._resolve_connor_model
         resolver_module = _definition_module(resolver)
         with (
@@ -273,8 +275,9 @@ class ChatroomVoiceConnorModelTests(unittest.IsolatedAsyncioTestCase):
                 return_value={"Other-Provider": {"provider": "gemini", "model": "x"}},
             ),
             patch.object(resolver_module, "load_chatroom_config", return_value={"connor_model": ""}),
+            patch.object(resolver_module, "default_model_key", return_value="Grok-4.7"),
         ):
-            self.assertEqual(resolver(None), "Codex")
+            self.assertEqual(resolver(None), "Grok-4.7")
 
     def test_connor_model_keeps_explicit_codex_when_catalog_contains_it(self):
         resolver = chatroom_routes._resolve_connor_model

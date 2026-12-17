@@ -12,8 +12,9 @@
     "web_search_enabled": true,
     "mood_status_default_hours": 12,
     "home_layout": {
-      "version": 2,
-      "positions": {}
+      "version": 3,
+      "positions": {},
+      "folders": {}
     },
     "idle_autonomy": {
       "enabled": false,
@@ -79,6 +80,7 @@
     "image_provider": "existing",
     "defaults": {},
     "fallbacks": {},
+    "visible_providers": [],
     "sentinel": {
       "route": "original",
       "base_url": "",

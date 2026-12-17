@@ -19,6 +19,8 @@ from capabilities import is_capability_enabled, process_pat_commands
 from chat_ambience import process_ambience_commands
 from chat_web_cards import chat_stream as kitchen_stream
 from chat_web_cards import finish_reply as finish_kitchen_reply
+from desktop_presence import process_desktop_commands
+from services.chat_commands import desktop_presence_sys_msg
 from config import default_model_key, load_worldbook, resolve_model_key, resolve_model_transport_mode
 from context_builder import (
     append_message_meta,
@@ -421,6 +423,13 @@ async def stream_read_stamp_reply(*, target, conv_model, body, state) -> asyncio
                 sender="aion", source_msg_id=ai_msg_id,
             )
             full_text = await process_ambience_commands(full_text, sender="aion")
+            full_text = await process_desktop_commands(
+                full_text,
+                sender="aion",
+                save_system_message=lambda text: desktop_presence_sys_msg(
+                    conv_id, text, after_msg_id=ai_msg_id
+                ),
+            )
             full_text, kitchen_atts = await finish_kitchen_reply(full_text, actor="aion", state=kitchen_state)
             full_text = await process_widget_control_commands(full_text, "aion")
             full_text = chat_context._visible_ai_text(full_text)

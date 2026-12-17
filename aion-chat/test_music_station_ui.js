@@ -62,7 +62,15 @@ assert.match(homeHtml, /id:\s*'music-station'[\s\S]*?name:\s*'点歌台'[\s\S]*?
 assert.ok(fs.existsSync(path.join(__dirname, '..', 'public', 'funIcon_0032_点歌台.png')));
 
 const stationHtml = fs.readFileSync(path.join(__dirname, 'static', 'music-station.html'), 'utf8');
+const stationJs = fs.readFileSync(path.join(__dirname, 'static', 'music-station.js'), 'utf8');
 const stationCss = fs.readFileSync(path.join(__dirname, 'static', 'music-station.css'), 'utf8');
+assert.ok(
+  stationHtml.indexOf('/static/music-mutex.js') >= 0
+  && stationHtml.indexOf('/static/music-mutex.js') < stationHtml.indexOf('/static/music-station.js'),
+  'music-station.html should load music-mutex.js before music-station.js',
+);
+assert.match(stationJs, /AionMusicMutex\?\.attachAudio\(audio,\s*'music_station'\)/);
+assert.match(stationJs, /AionMusicMutex\?\.connectStandaloneWs\(\)/);
 assert.match(stationHtml, /id="uploadButton"[^>]*aria-label="上传本地歌曲"[^>]*>＋<\/button>/);
 assert.match(stationHtml, /id="libraryViewButton"[^>]*data-view="library"/);
 assert.match(stationHtml, /id="lyricsViewButton"[^>]*data-view="lyrics"/);

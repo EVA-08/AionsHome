@@ -924,6 +924,13 @@ function crPlayMusicOnline(songId) {
     const audio = document.createElement('audio');
     audio.id = 'crMusicAudio';
     audio.volume = (localStorage.getItem('musicVolume') ?? 50) / 100;
+    window.AionMusicMutex?.attachAudio(audio, 'chatroom', (payload) => {
+      if (typeof crWs !== 'undefined' && crWs && crWs.readyState === WebSocket.OPEN) {
+        crWs.send(JSON.stringify(payload));
+        return true;
+      }
+      return false;
+    });
 
     volBar.oninput = () => { audio.volume = volBar.value / 100; localStorage.setItem('musicVolume', volBar.value); volIcon.textContent = volBar.value == 0 ? '🔇' : volBar.value < 50 ? '🔉' : '🔊'; };
     volIcon.onclick = () => { if (audio.volume > 0) { volIcon.dataset.prev = volBar.value; volBar.value = 0; audio.volume = 0; volIcon.textContent = '🔇'; } else { volBar.value = volIcon.dataset.prev || 50; audio.volume = volBar.value / 100; volIcon.textContent = volBar.value < 50 ? '🔉' : '🔊'; } localStorage.setItem('musicVolume', volBar.value); };
@@ -3653,9 +3660,22 @@ function crMsgSenderLineHtml(sender, name, msgId, msg = null, opts = {}) {
     ? `<button class="tts-replay-btn" onclick="crReplayTTS('${msgId}', this)" title="重听语音">🔊</button>`
     : '';
   const dbg = (msgId && typeof crMsgDebugData !== 'undefined') ? crMsgDebugData?.[msgId] : null;
-  const modelLabel = (sender !== 'user' && !replyFailed)
+  const formatBadge = v => {
+    const text = String(v || '').trim();
+    const match = text.match(/^(?:(?:AGY\s+)?ACP|AGY)\s*·\s*(.*)$/i);
+    if (!match) return text;
+    let body = match[1].trim();
+    if (/^Gemini\s+/i.test(body)) {
+      body = body.replace(/^Gemini\s+/i, '')
+        .replace(/^(\d+(?:\.\d+)?)\s+([A-Za-z])/, '$1$2')
+        .replace(/\s+\(/g, '(');
+    }
+    return `ACP · ${body}`;
+  };
+  const rawModelLabel = (sender !== 'user' && !replyFailed)
     ? String(msg?.model_key || dbg?.model_key || dbg?.model || '').trim()
     : '';
+  const modelLabel = rawModelLabel ? formatBadge(rawModelLabel) : '';
   const modelHtml = modelLabel ? `<span class="msg-model-badge" title="本次调用模型">${esc(modelLabel)}</span>` : '';
   const memoryHtml = opts.memory && msgId
     ? `<button class="memory-record-hint" onclick="event.stopPropagation();crShowMemoryRecordCard('${msgId}')" title="已记录到记忆库">💡</button>`
@@ -3674,7 +3694,20 @@ function crSyncMsgModelBadge(msgId, explicitLabel = '') {
   if (!line) return;
   const msg = typeof crMessagesById !== 'undefined' ? crMessagesById?.[msgId] : null;
   const dbg = typeof crMsgDebugData !== 'undefined' ? crMsgDebugData?.[msgId] : null;
-  const label = String(explicitLabel || msg?.model_key || dbg?.model_key || dbg?.model || '').trim();
+  const formatBadge = v => {
+    const text = String(v || '').trim();
+    const match = text.match(/^(?:(?:AGY\s+)?ACP|AGY)\s*·\s*(.*)$/i);
+    if (!match) return text;
+    let body = match[1].trim();
+    if (/^Gemini\s+/i.test(body)) {
+      body = body.replace(/^Gemini\s+/i, '')
+        .replace(/^(\d+(?:\.\d+)?)\s+([A-Za-z])/, '$1$2')
+        .replace(/\s+\(/g, '(');
+    }
+    return `ACP · ${body}`;
+  };
+  const rawLabel = String(explicitLabel || msg?.model_key || dbg?.model_key || dbg?.model || '').trim();
+  const label = rawLabel ? formatBadge(rawLabel) : '';
   if (!label) return;
   const existing = line.querySelector('.msg-model-badge');
   if (existing) {
@@ -5298,8 +5331,11 @@ function handleSSE(data) {
         crMusicCards[data.msg_id] = data.cards;
         crRenderMusicCards(data.msg_id);
         scrollToBottom();
-        if (data.autoplay && data.cards.length) crPlayMusicOnline(data.cards[0].id);
+        if (data.autoplay && !data.desktop_handled && data.cards.length && !window.AionMusicMutex?.shouldSuppressAutoplay()) crPlayMusicOnline(data.cards[0].id);
       }
+      break;
+    case 'desktop_music_takeover':
+      window.AionMusicMutex?.handleDesktopTakeover(data);
       break;
     case 'toy_command':
       crHandleToyCommand(data);
@@ -6992,8 +7028,12 @@ function connectWS() {
           crMusicCards[d.msg_id] = d.cards;
           crRenderMusicCards(d.msg_id);
           scrollToBottom();
-          if (d.autoplay && d.cards.length) crPlayMusicOnline(d.cards[0].id);
+          if (d.autoplay && !d.desktop_handled && d.cards.length && !window.AionMusicMutex?.shouldSuppressAutoplay()) crPlayMusicOnline(d.cards[0].id);
         }
+      }
+
+      if (data.type === 'desktop_music_takeover') {
+        window.AionMusicMutex?.handleDesktopTakeover(data.data);
       }
 
       // 玩具指令广播

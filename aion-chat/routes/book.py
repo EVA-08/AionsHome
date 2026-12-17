@@ -863,13 +863,14 @@ async def annotate_all_segments(book_id: str, ch_idx: int, body: AnnotateAllRequ
 # ── 内部辅助函数 ──────────────────────────────────
 
 async def _is_connor_available() -> bool:
-    """检查 Connor 是否可用（persona 文件存在 + CLI 路径存在）"""
+    """检查 Connor 是否可用（persona 文件存在 + 已配置可用模型）"""
     try:
-        persona = _read_connor_persona()
-        if not persona:
+        if not _read_connor_persona():
             return False
-        cli_path = Path(__file__).parent.parent.parent / "Connor-Codex" / "node_modules" / "@openai" / "codex" / "bin" / "codex.js"
-        return cli_path.exists()
+        from services.connor import resolve_connor_model
+
+        key = resolve_connor_model()
+        return bool(key) and key in model_catalog_entries()
     except Exception:
         return False
 

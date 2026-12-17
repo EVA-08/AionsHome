@@ -21,9 +21,11 @@ import wechat_bridge
 from config import SETTINGS, load_worldbook
 from context_builder import WISH_CMD_PATTERN
 from database import get_db
+from desktop_presence import maybe_play_desktop_music
 from generation_control import spawn_generation_task
 from mcp_client import mcp_manager
 from music_station import record_music_request
+from repositories import chat_context_repository
 from toy_profiles import allow_legacy as allow_legacy_toy, state as toy_selection_state
 from ws import manager
 
@@ -53,7 +55,7 @@ music = _MusicGateway()
 # ``music_commands`` owns the public pattern; chat command parsing keeps the
 # same expression so stripping behavior is unchanged and this layer stays free
 # of optional route imports.
-from music_commands import MUSIC_CMD_PATTERN
+from music_commands import MUSIC_CMD_PATTERN, music_event_data
 TOY_CMD_PATTERN = re.compile(r'\[TOY:(\d|STOP)\]')
 PET_CMD_PATTERN = re.compile(r'\[PET:([a-z_\-]+)\]', re.IGNORECASE)
 HOME_CMD_PATTERN = re.compile(r'\[HOME:([^\]]+)\]', re.IGNORECASE)
@@ -430,6 +432,36 @@ async def hug_pillow_sys_msg(conv_id: str, text: str, after_msg_id: str = None):
     await manager.broadcast({"type": "msg_created", "data": msg})
 
 
+async def desktop_presence_sys_msg(conv_id: str, text: str, after_msg_id: str = None):
+    """Insert a desktop interaction notice that remains visible to later models."""
+    now = time.time()
+    msg_id = f"msg_{time.time_ns()}_dp"
+    order_atts = [{"type": "system_model_context"}]
+    if after_msg_id:
+        order_atts.append({"type": "system_notice_order", "after_msg_id": after_msg_id})
+    att_json = json.dumps(order_atts, ensure_ascii=False)
+    async with get_db() as db:
+        await chat_context_repository.insert_message(
+            db,
+            msg_id=msg_id,
+            conv_id=conv_id,
+            role="system",
+            content=text,
+            created_at=now,
+            attachments_json=att_json,
+        )
+        await db.commit()
+    msg = {
+        "id": msg_id,
+        "conv_id": conv_id,
+        "role": "system",
+        "content": text,
+        "created_at": now,
+        "attachments": order_atts,
+    }
+    await manager.broadcast({"type": "msg_created", "data": msg})
+
+
 async def process_private_wechat_commands(full_text: str, conv_id: str, ai_msg_id: str) -> str:
     async def _save_system(system_text: str):
         await wechat_sys_msg(conv_id, system_text, after_msg_id=ai_msg_id)
@@ -598,7 +630,16 @@ async def publish_video_call(queue, conv_id: str, ai_msg_id: str) -> None:
 
 
 async def publish_music_cards(queue, conv_id: str, ai_msg_id: str, cards: list) -> None:
-    music_data = {'type': 'music', 'msg_id': ai_msg_id, 'cards': cards}
+    desktop_handled = (
+        await maybe_play_desktop_music(cards[0], actor="aion", source="music_cmd")
+        if cards
+        else False
+    )
+    music_data = music_event_data(
+        msg_id=ai_msg_id,
+        cards=cards,
+        desktop_handled=desktop_handled,
+    )
     await queue.put(music_data)
     await manager.broadcast({"type": "music", "data": music_data})
     await music_sys_msg(conv_id, cards)

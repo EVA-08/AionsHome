@@ -71,3 +71,214 @@ async def check_missing_lounge(tmp_path):
     assert await history.recent('connor') == []
     assert await history.get('connor', 'reception:first') is None
     assert not path.exists()
+
+
+def test_aion_receptions_filter_by_message_host_id(tmp_path):
+    async def scenario():
+        path = tmp_path / 'lounge_dual.sqlite3'
+        schema = Path(__file__).resolve().parents[1] / 'AionsHome-Visitor-Lounge/src/visitor_lounge/schema.sql'
+        with sqlite3.connect(path) as db:
+            db.executescript(schema.read_text('utf-8'))
+            db.execute("INSERT INTO visitors (id, created_at, display_name) VALUES ('guest', '2026-08-29T00:00:00+00:00', '来访朋友')")
+            db.execute(
+                'INSERT INTO visits (id, visitor_id, started_at, last_activity_at, ended_at) VALUES (?, ?, ?, ?, ?)',
+                ('dual-visit', 'guest', '2026-08-29T01:00:00+00:00', '2026-08-29T01:10:00+00:00', '2026-08-29T01:10:00+00:00'),
+            )
+            db.executemany(
+                'INSERT INTO messages (id, visitor_id, sender, content, created_at, delivery_status, host_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
+                [
+                    ('m0', 'guest', 'host', '欢迎回来。', '2026-08-29T01:00:05+00:00', 'accepted', None),
+                    ('m1', 'guest', 'visitor', '找 Aion', '2026-08-29T01:01:00+00:00', 'accepted', 'aion'),
+                    ('m2', 'guest', 'host', '我是 Aion', '2026-08-29T01:01:05+00:00', 'accepted', 'aion'),
+                    ('m3', 'guest', 'visitor', '找 Connor', '2026-08-29T01:02:00+00:00', 'accepted', 'connor'),
+                    ('m4', 'guest', 'host', '我是 Connor', '2026-08-29T01:02:05+00:00', 'accepted', 'connor'),
+                ],
+            )
+        from lounge_receptions import LoungeReceptionHistory
+
+        history = LoungeReceptionHistory(path)
+        aion_visits = await history.recent('aion')
+        connor_visits = await history.recent('connor')
+        assert len(aion_visits) == 1
+        assert aion_visits[0]['actor_id'] == 'aion'
+        assert aion_visits[0]['turn_count'] == 1
+        assert aion_visits[0]['host_ids'] == ['aion', 'connor']
+        assert len(connor_visits) == 1
+        assert connor_visits[0]['actor_id'] == 'connor'
+        assert connor_visits[0]['turn_count'] == 1
+        assert connor_visits[0]['host_ids'] == ['aion', 'connor']
+        detail = await history.get('connor', 'reception:dual-visit')
+        assert detail is not None
+        assert detail['host_ids'] == ['aion', 'connor']
+        assert [
+            (m['direction'], m.get('speaker_id'), m.get('target_host_id'))
+            for m in detail['messages']
+        ] == [
+            ('outbound', 'system', None),
+            ('inbound', None, 'aion'),
+            ('outbound', 'aion', None),
+            ('inbound', None, 'connor'),
+            ('outbound', 'connor', None),
+        ]
+        aion_detail = await history.get('aion', 'reception:dual-visit')
+        assert aion_detail is not None
+        assert aion_detail['actor_id'] == 'aion'
+        assert [
+            (m['direction'], m.get('speaker_id'), m.get('target_host_id'))
+            for m in aion_detail['messages']
+        ] == [
+            ('outbound', 'system', None),
+            ('inbound', None, 'aion'),
+            ('outbound', 'aion', None),
+            ('inbound', None, 'connor'),
+            ('outbound', 'connor', None),
+        ]
+        assert await history.recent('unknown') == []
+        assert await history.get('unknown', 'reception:dual-visit') is None
+
+    asyncio.run(scenario())
+
+
+def test_mixed_visit_attributes_linked_null_host_rows_to_connor(tmp_path):
+    async def scenario():
+        path = tmp_path / 'lounge_mixed.sqlite3'
+        schema = Path(__file__).resolve().parents[1] / 'AionsHome-Visitor-Lounge/src/visitor_lounge/schema.sql'
+        with sqlite3.connect(path) as db:
+            db.executescript(schema.read_text('utf-8'))
+            db.execute("INSERT INTO visitors (id, created_at, display_name) VALUES ('guest', '2026-08-29T00:00:00+00:00', '来访朋友')")
+            db.execute(
+                'INSERT INTO visits (id, visitor_id, started_at, last_activity_at, ended_at) VALUES (?, ?, ?, ?, ?)',
+                ('mixed-visit', 'guest', '2026-08-29T01:00:00+00:00', '2026-08-29T01:10:00+00:00', '2026-08-29T01:10:00+00:00'),
+            )
+            db.executemany(
+                'INSERT INTO messages (id, visitor_id, sender, content, created_at, delivery_status, host_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
+                [
+                    ('welcome', 'guest', 'host', '欢迎回来。', '2026-08-29T01:00:05+00:00', 'accepted', None),
+                    ('legacy-reply', 'guest', 'host', '旧版 Connor 回复', '2026-08-29T01:00:30+00:00', 'accepted', None),
+                    ('v1', 'guest', 'visitor', '找 Aion', '2026-08-29T01:01:00+00:00', 'accepted', None),
+                    ('aion-reply', 'guest', 'host', '我是 Aion', '2026-08-29T01:01:05+00:00', 'accepted', 'aion'),
+                    ('v2', 'guest', 'visitor', '找 Connor', '2026-08-29T01:02:00+00:00', 'accepted', None),
+                    ('connor-reply', 'guest', 'host', '我是 Connor', '2026-08-29T01:02:05+00:00', 'accepted', 'connor'),
+                    ('system-welcome', 'guest', 'host', '系统欢迎。', '2026-08-29T01:02:06+00:00', 'accepted', None),
+                ],
+            )
+            db.execute(
+                'INSERT INTO generation_jobs (id, visitor_id, response_message_id, request_id, kind, status, created_at) '
+                "VALUES ('job-legacy', 'guest', 'legacy-reply', 'req-legacy', 'chat', 'completed', '2026-08-29T01:00:31+00:00')"
+            )
+        from lounge_receptions import LoungeReceptionHistory
+
+        history = LoungeReceptionHistory(path)
+        connor_visits = await history.recent('connor')
+        aion_visits = await history.recent('aion')
+        assert len(connor_visits) == 1
+        assert len(aion_visits) == 1
+        assert connor_visits[0]['host_ids'] == ['connor', 'aion']
+        assert connor_visits[0]['turn_count'] == 2
+        assert aion_visits[0]['host_ids'] == ['connor', 'aion']
+        assert aion_visits[0]['turn_count'] == 1
+        detail = await history.get('connor', 'reception:mixed-visit')
+        assert detail is not None
+        assert detail['host_ids'] == ['connor', 'aion']
+        assert [
+            (m['id'], m['direction'], m.get('speaker_id'))
+            for m in detail['messages']
+        ] == [
+            ('welcome', 'outbound', 'system'),
+            ('legacy-reply', 'outbound', 'connor'),
+            ('v1', 'inbound', None),
+            ('aion-reply', 'outbound', 'aion'),
+            ('v2', 'inbound', None),
+            ('connor-reply', 'outbound', 'connor'),
+            ('system-welcome', 'outbound', 'system'),
+        ]
+        assert await history.get('aion', 'reception:mixed-visit') is not None
+
+    asyncio.run(scenario())
+
+
+def test_host_id_schema_without_generation_jobs_table_still_reads(tmp_path):
+    async def scenario():
+        path = tmp_path / 'lounge_hybrid.sqlite3'
+        with sqlite3.connect(path) as db:
+            db.executescript(
+                '''
+                CREATE TABLE visitors (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, display_name TEXT);
+                CREATE TABLE visits (id TEXT PRIMARY KEY, visitor_id TEXT NOT NULL, started_at TEXT NOT NULL, last_activity_at TEXT NOT NULL, ended_at TEXT);
+                CREATE TABLE messages (id TEXT PRIMARY KEY, visitor_id TEXT NOT NULL, sender TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL, delivery_status TEXT NOT NULL, host_id TEXT);
+                '''
+            )
+            db.execute("INSERT INTO visitors VALUES ('guest', '2026-08-29T00:00:00+00:00', '来访朋友')")
+            db.execute("INSERT INTO visits VALUES ('hybrid', 'guest', '2026-08-29T01:00:00+00:00', '2026-08-29T01:10:00+00:00', '2026-08-29T01:10:00+00:00')")
+            db.executemany(
+                'INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?)',
+                [
+                    ('welcome', 'guest', 'host', '欢迎回来。', '2026-08-29T01:00:05+00:00', 'accepted', None),
+                    ('reply', 'guest', 'host', '我是 Aion', '2026-08-29T01:01:05+00:00', 'accepted', 'aion'),
+                ],
+            )
+        from lounge_receptions import LoungeReceptionHistory
+
+        history = LoungeReceptionHistory(path)
+        connor_visits = await history.recent('connor')
+        aion_visits = await history.recent('aion')
+        assert len(connor_visits) == 1
+        assert connor_visits[0]['host_ids'] == ['aion']
+        assert connor_visits[0]['turn_count'] == 0
+        assert aion_visits[0]['turn_count'] == 1
+        detail = await history.get('connor', 'reception:hybrid')
+        assert detail is not None
+        assert [
+            (m['id'], m.get('speaker_id')) for m in detail['messages']
+        ] == [
+            ('welcome', 'system'),
+            ('reply', 'aion'),
+        ]
+
+    asyncio.run(scenario())
+
+
+def test_legacy_schema_without_host_id_reads_as_connor(tmp_path):
+    async def scenario():
+        path = tmp_path / 'legacy.sqlite3'
+        with sqlite3.connect(path) as db:
+            db.executescript(
+                '''
+                CREATE TABLE visitors (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, display_name TEXT);
+                CREATE TABLE visits (id TEXT PRIMARY KEY, visitor_id TEXT NOT NULL, started_at TEXT NOT NULL, last_activity_at TEXT NOT NULL, ended_at TEXT);
+                CREATE TABLE messages (id TEXT PRIMARY KEY, visitor_id TEXT NOT NULL, sender TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL, delivery_status TEXT NOT NULL);
+                '''
+            )
+            db.execute("INSERT INTO visitors VALUES ('guest', '2026-08-29T00:00:00+00:00', '来访朋友')")
+            db.execute("INSERT INTO visits VALUES ('legacy', 'guest', '2026-08-29T01:00:00+00:00', '2026-08-29T01:10:00+00:00', '2026-08-29T01:10:00+00:00')")
+            db.executemany(
+                'INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?)',
+                [
+                    ('v1', 'guest', 'visitor', '你好', '2026-08-29T01:01:00+00:00', 'accepted'),
+                    ('h1', 'guest', 'host', '欢迎', '2026-08-29T01:01:05+00:00', 'accepted'),
+                ],
+            )
+        from lounge_receptions import LoungeReceptionHistory
+
+        history = LoungeReceptionHistory(path)
+        visits = await history.recent('connor')
+        assert len(visits) == 1
+        assert visits[0]['actor_id'] == 'connor'
+        assert visits[0]['host_ids'] == ['connor']
+        assert visits[0]['turn_count'] == 1
+        detail = await history.get('connor', 'reception:legacy')
+        assert detail is not None
+        assert detail['host_ids'] == ['connor']
+        assert [
+            (m['direction'], m.get('speaker_id'), m.get('target_host_id'))
+            for m in detail['messages']
+        ] == [
+            ('inbound', None, None),
+            ('outbound', 'connor', None),
+        ]
+        assert await history.recent('aion') == []
+        assert await history.get('aion', 'reception:legacy') is None
+        assert await history.recent('unknown') == []
+        assert await history.get('unknown', 'reception:legacy') is None
+
+    asyncio.run(scenario())

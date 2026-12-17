@@ -338,6 +338,18 @@ async def _select_action(actor: str, *, manual: bool = False, idle_minutes: int 
     from chat_web_cards import PROMPT as WEB_CARD_PROMPT
     if "private_chat" in offered and is_capability_enabled("web_cards"):
         options += "\nprivate_chat 的 message " + WEB_CARD_PROMPT
+    if "private_chat" in offered or "role_chat" in offered:
+        from desktop_presence import build_desktop_presence_wakeup_block
+        from autonomy.reports import _names
+
+        user_name, _, _ = _names()
+        desktop_block = build_desktop_presence_wakeup_block(user_name)
+        if desktop_block:
+            options += "\nprivate_chat / role_chat 的 message 可附带：\n" + desktop_block
+        from capabilities import build_music_ability_text
+        music_text = build_music_ability_text()
+        if music_text:
+            options += "\nprivate_chat / role_chat 的 message 也可用：" + music_text
     try:
         niche_index = await recent_niche_index(actor, limit=6)
     except Exception:

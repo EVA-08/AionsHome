@@ -81,6 +81,30 @@ def test_initialize_upgrades_an_existing_generation_jobs_table(database):
     assert reservation.visitor_id == visitor_id
 
 
+def test_latest_job_breaks_same_timestamp_ties_by_insertion_order(
+    database, quota, visitor_a
+):
+    first = quota.reserve(visitor_a, "request-first", NOW)
+    _complete_job(database, first.job_id)
+    second = quota.reserve(visitor_a, "request-second", NOW)
+    _complete_job(database, second.job_id)
+    with database.transaction(immediate=True) as conn:
+        conn.execute(
+            "UPDATE generation_jobs SET id = ? WHERE id = ?",
+            ("zzzz0000-0000-4000-8000-000000000000", first.job_id),
+        )
+        conn.execute(
+            "UPDATE generation_jobs SET id = ? WHERE id = ?",
+            ("aaaa0000-0000-4000-8000-000000000000", second.job_id),
+        )
+
+    latest = VisitorRepository(database).latest_job(visitor_a)
+
+    assert latest is not None
+    assert latest.id == "aaaa0000-0000-4000-8000-000000000000"
+    assert latest.request_id == "request-second"
+
+
 def test_duplicate_request_reserves_only_once(quota, visitor_a):
     first = quota.reserve(visitor_a, "request-1", NOW)
 
@@ -287,3 +311,49 @@ def test_recent_returns_latest_ten_in_display_order(messages, visitor_a):
     assert [message.content for message in recent] == [
         f"message-{number}" for number in range(2, 12)
     ]
+
+
+def test_reserve_message_persists_host_on_visitor_message_and_job(
+    database, quota, messages, visitor_a
+):
+    quota.reserve_message(visitor_a, "request-aion", "找 Aion", NOW, host_id="aion")
+
+    recent = messages.recent(visitor_a)
+    assert [(message.content, message.host_id) for message in recent] == [
+        ("找 Aion", "aion")
+    ]
+    job = VisitorRepository(database).job("request-aion")
+    assert job.host_id == "aion"
+
+
+def test_reserve_message_defaults_host_to_connor(database, quota, messages, visitor_a):
+    quota.reserve_message(visitor_a, "request-default", "你好", NOW)
+
+    assert messages.recent(visitor_a)[0].host_id == "connor"
+    assert VisitorRepository(database).job("request-default").host_id == "connor"
+
+
+def test_message_repository_round_trips_host_id_through_recent_and_timeline(
+    messages, visitor_a
+):
+    messages.append(
+        visitor_a, "visitor", "给 Aion", created_at=NOW, host_id="aion"
+    )
+    messages.append(
+        visitor_a,
+        "host",
+        "Aion 回复",
+        created_at=NOW + timedelta(seconds=1),
+        host_id="aion",
+    )
+    messages.append(
+        visitor_a,
+        "visitor",
+        "旧消息",
+        created_at=NOW + timedelta(seconds=2),
+    )
+
+    recent = messages.recent(visitor_a)
+    timeline = messages.timeline(visitor_a)
+    assert [message.host_id for message in recent] == ["aion", "aion", None]
+    assert [message.host_id for message in timeline] == ["aion", "aion", None]

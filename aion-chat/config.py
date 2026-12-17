@@ -723,7 +723,7 @@ BUILTIN_MODELS = {
     "Ver·Neon(L)": {"provider": "vertex", "model": "gemini-4-neon", "vision": True, "audio": True, "thinking_level": "low"},
     "Codex-5.6-Sol":      {"provider": "codex_cli",  "model": "gpt-5.6-sol", "vision": True, "transport_mode": "safe_live"},
     "Codex-6.1-Sol":   {"provider": "codex_cli",  "model": "gpt-6.1-sol", "vision": True, "transport_mode": "safe_live"},
-    # "Codex-6.2-Astra": {"provider": "codex_cli",  "model": "gpt-6.2-astra", "vision": True, "transport_mode": "safe_live"},
+    "Codex-6.3-Astra": {"provider": "codex_cli",  "model": "gpt-6.3-astra", "vision": True, "audio": True, "transport_mode": "safe_live"},
     "Codex-6.2-Sol":   {"provider": "codex_cli",  "model": "gpt-6.2-sol", "vision": True, "transport_mode": "safe_live"},
 }
 
@@ -819,9 +819,25 @@ def normalize_custom_model_routes(value, *, hydrate_keys: bool = True) -> list[d
     return routes
 
 
+_ANTIGRAVITY_KEY_PREFIXES = ("AGY ACP · ", "AGY · ", "ACP · ")
+
+
+def format_antigravity_acp_key(key: str) -> str:
+    cleaned = _clean_text(key)
+    for prefix in _ANTIGRAVITY_KEY_PREFIXES:
+        if cleaned.startswith(prefix):
+            body = cleaned[len(prefix):].strip()
+            if re.match(r"^Gemini\s+", body, flags=re.IGNORECASE):
+                body = re.sub(r"^Gemini\s+", "", body, count=1, flags=re.IGNORECASE)
+                body = re.sub(r"^(\d+(?:\.\d+)?)\s+([A-Za-z])", r"\1\2", body)
+                body = re.sub(r"\s+\(", "(", body)
+            return f"ACP · {body}"
+    return cleaned
+
+
 def _antigravity_routes() -> dict:
     return {
-        key.replace("AGY · ", "ACP · ", 1): {**cfg, "provider": "antigravity_acp"}
+        format_antigravity_acp_key(key): {**cfg, "provider": "antigravity_acp"}
         for key, cfg in ANTIGRAVITY_MODELS.items()
         if cfg["model"] in ANTIGRAVITY_ACP_ENABLED_MODELS
     }
@@ -871,7 +887,28 @@ def _effective_models() -> dict[str, dict]:
                 "route_id": route["id"],
                 "route_name": route["name"],
             }
+    visible = SETTINGS.get("models_visible_providers")
+    if isinstance(visible, str):
+        visible = [visible]
+    if isinstance(visible, (list, tuple)):
+        allowed = {str(item).strip() for item in visible if str(item).strip()}
+        if allowed:
+            models = {
+                key: cfg
+                for key, cfg in models.items()
+                if str(cfg.get("provider") or "").strip() in allowed
+            }
     return models
+
+
+def codex_model_supports_audio(model: str) -> bool:
+    """Whether an effective Codex CLI route with this API model accepts audio."""
+    return any(
+        cfg.get("provider") == "codex_cli"
+        and cfg.get("model") == model
+        and cfg.get("audio") is True
+        for cfg in _effective_models().values()
+    )
 
 
 def model_config(model_key: str | None) -> dict | None:
@@ -926,17 +963,15 @@ def visible_models():
 
 
 def default_model_key() -> str:
-    """First visible model key; ``""`` when no model is registered."""
-    for key, _cfg in visible_models():
-        return key
-    return ""
+    """Operator default when configured, else the first visible model key."""
+    return resolve_model_key("")
 
 
 def resolve_model_key(model_key: str | None) -> str:
     key = _clean_text(model_key)
-    if key.startswith("AGY · "):  # Saved choices of the removed AGY CLI routes use ACP.
-        key = key.replace("AGY · ", "AGY ACP · ", 1)
     models = _effective_models()
+    if key and key not in models and key.startswith(_ANTIGRAVITY_KEY_PREFIXES):
+        key = format_antigravity_acp_key(key)
     # ``models.defaults.chat`` is an operator override for an absent/unknown
     # saved key; an explicit visible key still wins.
     configured = configured_default("chat")

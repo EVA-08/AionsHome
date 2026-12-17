@@ -401,6 +401,49 @@ class CodexCliMinimalModeAsyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(recorded["prompt"], captured["prompt"])
         self.assertEqual(recorded["developer"], expected_dev)
 
+    async def test_stream_ai_forwards_audio_only_for_audio_enabled_codex_models(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            voice_file = Path(tmpdir) / "voice.wav"
+            voice_file.write_bytes(b"RIFF-unit")
+            calls = []
+
+            async def fake_stream(*_args, **kwargs):
+                calls.append(kwargs)
+                yield CodexAppServerEvent("text_delta", text="听到了")
+                yield CodexAppServerEvent("completed")
+
+            history = [{
+                "role": "user",
+                "content": "听一下",
+                "attachments": [{"type": "voice", "url": "/uploads/voice.wav"}],
+            }]
+            with (
+                patch.object(chat_codex, "_CODEX_SCRIPT", "codex.js"),
+                patch.object(chat_codex, "_CODEX_COMPANION_INSTRUCTIONS_FILE", Path(__file__)),
+                patch.object(chat_codex, "stream_codex_app_server", fake_stream),
+                patch.object(chat_codex, "_build_codex_chat_environment", return_value={}),
+                patch.object(chat_codex, "_resolve_attachment_path", return_value=voice_file),
+                patch.object(chat_codex, "record_cli_prompt", AsyncMock()),
+            ):
+                _ = [
+                    chunk
+                    async for chunk in chat_runtime.stream_ai(
+                        history, "Codex-6.3-Astra", include_device_context=False
+                    )
+                ]
+                _ = [
+                    chunk
+                    async for chunk in chat_runtime.stream_ai(
+                        history, "Codex-6.2-Sol", include_device_context=False
+                    )
+                ]
+
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0]["audio_paths"], [str(voice_file.resolve())])
+        self.assertNotIn("@", calls[0]["prompt"])
+        self.assertIn("[User]\n听一下", calls[0]["prompt"])
+        self.assertEqual(calls[1]["audio_paths"], [])
+
     async def test_call_codex_cli_keeps_developer_rules_when_no_leading_system_messages(self):
         captured = {}
 

@@ -282,6 +282,7 @@ async def codex_cli_event_stream(request, *, stream_app_server=None):
             model=request.model,
             prompt=request.prompt,
             image_paths=list(request.image_paths),
+            audio_paths=list(request.audio_paths),
             reasoning_summary=request.reasoning_summary,
             developer_instructions=request.developer_instructions or None,
         ))) as events:

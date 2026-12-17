@@ -534,6 +534,8 @@ async def perform_cam_check(conv_id: str, model_key: str):
     await inject_autonomy_ability(messages, "aion")
     from app_supervision_ai import inject_app_supervision_context
     inject_app_supervision_context(messages)
+    from desktop_presence import inject_desktop_presence_ability
+    inject_desktop_presence_ability(messages, user_name)
 
     # 预生成 msg_id（TTS 分段文件命名需要）
     msg_id = f"msg_{int(time.time()*1000)}_cc"
@@ -542,6 +544,8 @@ async def perform_cam_check(conv_id: str, model_key: str):
         _consume_background_stream,
         _new_background_meta,
         _process_background_reply_commands,
+        broadcast_background_music,
+        extract_background_music,
     )
     usage_meta = _new_background_meta()
     has_error = False
@@ -576,6 +580,7 @@ async def perform_cam_check(conv_id: str, model_key: str):
     if not full_text.strip() and not safety_notice:
         return
 
+    full_text, music_cards, music_atts = await extract_background_music(full_text)
     full_text = await _process_background_reply_commands(
         full_text,
         target={"type": "private"},
@@ -585,6 +590,7 @@ async def perform_cam_check(conv_id: str, model_key: str):
     )
     if safety_notice:
         full_text = f"{full_text}\n\n[{safety_notice}]".strip()
+    att_json = json.dumps(music_atts, ensure_ascii=False) if music_atts else "[]"
     reasoning_content = (usage_meta.get("reasoning_content") or "").strip()
     snapshot_attachment = save_monitor_camera_snapshot(
         image_result.camera_jpeg,
@@ -627,7 +633,7 @@ async def perform_cam_check(conv_id: str, model_key: str):
             conv_id=conv_id,
             content=full_text,
             created_at=now,
-            attachments_json="[]",
+            attachments_json=att_json,
             reasoning_content=reasoning_content,
             model_key=model_key,
         )
@@ -635,9 +641,12 @@ async def perform_cam_check(conv_id: str, model_key: str):
         await db.commit()
 
     ai_msg = {"id": msg_id, "conv_id": conv_id, "role": "assistant",
-              "content": full_text, "created_at": now, "attachments": [],
+              "content": full_text, "created_at": now, "attachments": music_atts,
               "reasoning_content": reasoning_content, "model_key": model_key or ""}
     await manager.broadcast({"type": "msg_created", "data": ai_msg})
+    await broadcast_background_music(
+        music_cards, ai_msg_id=msg_id, sender="aion", is_chatroom=False
+    )
     await _broadcast_trigger_debug(
         msg_id=msg_id,
         model_key=model_key,

@@ -273,6 +273,7 @@ python scripts/import_legacy_settings.py --data-dir aion-chat/data --apply --for
 ### Codex CLI（本地子进程）
 - Codex-5.6-Sol → `gpt-5.6-sol`
 - Codex-6.1-Sol → `gpt-6.1-sol`
+- Codex-6.3-Astra → `gpt-6.3-astra`（原生音频）
 - Codex-6.2-Sol → `gpt-6.2-sol`
 
 ### Antigravity ACP

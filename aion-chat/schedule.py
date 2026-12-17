@@ -20,6 +20,11 @@ from capabilities import process_pat_commands, is_capability_enabled
 from chat_web_cards import PROMPT as WEB_CARD_PROMPT, prose_chunks, strip_drawings
 from game_invites import process_game_invites
 from chat_ambience import process_ambience_commands
+from desktop_presence import (
+    build_desktop_presence_wakeup_block,
+    maybe_play_desktop_music,
+    process_desktop_commands,
+)
 from compositions import process_compositions
 from rps import process_rps_commands
 from chat_runtime import stream_ai, CLI_STATUS_PREFIX
@@ -32,7 +37,7 @@ from stream_safety import (
 )
 from tts import TTSStreamer
 from web_search import WebCommandStreamFilter
-from capabilities import build_band_note_ability_text
+from capabilities import build_band_note_ability_text, build_music_ability_text
 from proactive_companionship import (
     PROACTIVE_TYPE,
     claim_proactive_timer,
@@ -51,7 +56,20 @@ from wechat_bridge import (
 log = logging.getLogger("schedule")
 BACKGROUND_CLI_META = {"antigravity_print_timeout": "90s"}
 
-from music_commands import MUSIC_CMD_PATTERN
+from music_commands import MUSIC_CMD_PATTERN, music_event_data
+
+
+def search_songs(*args, **kwargs):
+    """Lazy gateway to the optional music group (#102/#152)."""
+    from music import search_songs as _search_songs
+
+    return _search_songs(*args, **kwargs)
+
+
+def get_audio_url(*args, **kwargs):
+    from music import get_audio_url as _get_audio_url
+
+    return _get_audio_url(*args, **kwargs)
 
 
 def _music_available() -> bool:
@@ -61,6 +79,52 @@ def _music_available() -> bool:
     except Exception:
         return False
     return is_music_available()
+
+
+async def extract_background_music(full_text: str) -> tuple[str, list[dict], list[dict]]:
+    music_matches = MUSIC_CMD_PATTERN.findall(full_text or "")
+    music_cards: list[dict] = []
+    if music_matches:
+        for keyword in music_matches:
+            keyword = keyword.strip()
+            if not keyword:
+                continue
+            try:
+                results = await asyncio.to_thread(search_songs, keyword, limit=5)
+                if results:
+                    song = results[0]
+                    song["audio_url"] = await asyncio.to_thread(get_audio_url, song["id"])
+                    song["candidates"] = results[1:4]
+                    music_cards.append(song)
+            except Exception:
+                pass
+        full_text = MUSIC_CMD_PATTERN.sub("", full_text).strip()
+    music_atts = [
+        {"type": "music", "name": s["name"], "artist": s["artist"], "id": s["id"]}
+        for s in music_cards
+    ] if music_cards else []
+    return full_text, music_cards, music_atts
+
+
+async def broadcast_background_music(
+    music_cards: list[dict],
+    *,
+    ai_msg_id: str,
+    sender: str,
+    is_chatroom: bool,
+) -> None:
+    if not music_cards:
+        return
+    desktop_handled = await maybe_play_desktop_music(
+        music_cards[0], actor=sender, source="music_cmd"
+    )
+    music_data = music_event_data(
+        msg_id=ai_msg_id,
+        cards=music_cards,
+        desktop_handled=desktop_handled,
+        source="chatroom" if is_chatroom else "",
+    )
+    await manager.broadcast({"type": "music", "data": music_data})
 
 
 async def autonomy_prompt_text(actor: str) -> str:
@@ -711,8 +775,9 @@ class ScheduleManager:
                 prefix[-1]["content"] += f"\n系统当前的准确时间是 {now_str}"
 
             abilities = []
-            if _music_available():
-                abilities.append("[MUSIC:歌曲名 歌手名] — 点歌/推荐音乐。系统自动展示播放卡片并自动播放，不要在指令外重复歌曲信息。可同时用多个。")
+            music_ability = build_music_ability_text()
+            if music_ability:
+                abilities.append(music_ability)
             if is_proactive and is_capability_enabled('web_cards'):
                 abilities.append(WEB_CARD_PROMPT)
             abilities.append("[ALARM:YYYY-MM-DDTHH:MM|内容] — 设置闹铃，到时间系统会主动提醒用户。日期时间用ISO格式。")
@@ -722,6 +787,9 @@ class ScheduleManager:
             passive_band_ability = build_band_note_ability_text(user_name, passive=True)
             if passive_band_ability:
                 abilities.append(passive_band_ability)
+            desktop_ability = build_desktop_presence_wakeup_block(user_name)
+            if desktop_ability:
+                abilities.append(desktop_ability)
             proactive_text = proactive_ability_text(origin)
             if proactive_text:
                 abilities.append(proactive_text)
@@ -869,24 +937,7 @@ class ScheduleManager:
             return
 
         # 检测 [MUSIC:xxx] 指令
-        music_matches = MUSIC_CMD_PATTERN.findall(full_text)
-        music_cards = []
-        if music_matches:
-            for keyword in music_matches:
-                keyword = keyword.strip()
-                try:
-                    # Call-site import: the music group may be missing (#102).
-                    from music import get_audio_url, search_songs
-
-                    results = search_songs(keyword, limit=5)
-                    if results:
-                        song = results[0]
-                        song["audio_url"] = get_audio_url(song["id"])
-                        song["candidates"] = results[1:4]
-                        music_cards.append(song)
-                except Exception:
-                    pass
-            full_text = MUSIC_CMD_PATTERN.sub("", full_text).strip()
+        full_text, music_cards, music_atts = await extract_background_music(full_text)
 
         # 处理回复中可能包含的日程指令
         if is_chatroom:
@@ -903,7 +954,7 @@ class ScheduleManager:
         if safety_notice:
             full_text = f"{full_text}\n\n[{safety_notice}]".strip()
 
-        music_atts = [{"type": "music", "name": s["name"], "artist": s["artist"], "id": s["id"]} for s in music_cards] if music_cards else []
+        music_atts = list(music_atts)
         if not has_error:
             music_atts.extend(web_attachments)
         if not full_text.strip() and not music_atts:
@@ -937,10 +988,10 @@ class ScheduleManager:
             except Exception:
                 pass
 
-        # 推送音乐卡片（带 autoplay 标记，前端自动播放）
-        if music_cards:
-            music_data = {'type': 'music', 'msg_id': ai_msg_id, 'cards': music_cards, 'autoplay': True}
-            await manager.broadcast({"type": "music", "data": music_data})
+        # 推送音乐卡片（带 autoplay / desktop_handled 标记）
+        await broadcast_background_music(
+            music_cards, ai_msg_id=ai_msg_id, sender=sender, is_chatroom=is_chatroom
+        )
 
     # ── 触发定时监控 ─────────────────────────────
     async def _fire_monitor(self, item: dict):
@@ -1112,8 +1163,9 @@ class ScheduleManager:
                 prefix[-1]["content"] += f"\n系统当前的准确时间是 {now_str}"
 
             abilities = []
-            if _music_available():
-                abilities.append("[MUSIC:歌曲名 歌手名] — 点歌/推荐音乐。系统自动展示播放卡片并自动播放，不要在指令外重复歌曲信息。可同时用多个。")
+            music_ability = build_music_ability_text()
+            if music_ability:
+                abilities.append(music_ability)
             if is_proactive and is_capability_enabled('web_cards'):
                 abilities.append(WEB_CARD_PROMPT)
             abilities.append("[ALARM:YYYY-MM-DDTHH:MM|内容] — 设置闹铃，到时间系统会主动提醒用户。日期时间用ISO格式。")
@@ -1123,6 +1175,9 @@ class ScheduleManager:
             passive_band_ability = build_band_note_ability_text(user_name, passive=True)
             if passive_band_ability:
                 abilities.append(passive_band_ability)
+            desktop_ability = build_desktop_presence_wakeup_block(user_name)
+            if desktop_ability:
+                abilities.append(desktop_ability)
             proactive_text = proactive_ability_text(origin)
             if proactive_text:
                 abilities.append(proactive_text)
@@ -1241,24 +1296,7 @@ class ScheduleManager:
             return
 
         # 检测 [MUSIC:xxx] 指令
-        music_matches = MUSIC_CMD_PATTERN.findall(full_text)
-        music_cards = []
-        if music_matches:
-            for keyword in music_matches:
-                keyword = keyword.strip()
-                try:
-                    # Call-site import: the music group may be missing (#102).
-                    from music import get_audio_url, search_songs
-
-                    results = search_songs(keyword, limit=5)
-                    if results:
-                        song = results[0]
-                        song["audio_url"] = get_audio_url(song["id"])
-                        song["candidates"] = results[1:4]
-                        music_cards.append(song)
-                except Exception:
-                    pass
-            full_text = MUSIC_CMD_PATTERN.sub("", full_text).strip()
+        full_text, music_cards, music_atts = await extract_background_music(full_text)
 
         # 处理回复中可能包含的日程指令
         if is_chatroom:
@@ -1275,7 +1313,7 @@ class ScheduleManager:
         if safety_notice:
             full_text = f"{full_text}\n\n[{safety_notice}]".strip()
 
-        music_atts = [{"type": "music", "name": s["name"], "artist": s["artist"], "id": s["id"]} for s in music_cards] if music_cards else []
+        music_atts = list(music_atts)
         if not has_error:
             music_atts.extend(web_attachments)
         if not full_text.strip() and not music_atts:
@@ -1336,10 +1374,10 @@ class ScheduleManager:
             except Exception:
                 pass
 
-        # 推送音乐卡片（带 autoplay 标记）
-        if music_cards:
-            music_data = {'type': 'music', 'msg_id': ai_msg_id, 'cards': music_cards, 'autoplay': True}
-            await manager.broadcast({"type": "music", "data": music_data})
+        # 推送音乐卡片（带 autoplay / desktop_handled 标记）
+        await broadcast_background_music(
+            music_cards, ai_msg_id=ai_msg_id, sender=sender, is_chatroom=is_chatroom
+        )
 
 
 # ── 指令解析（在 AI 回复完成后调用） ──────────────
@@ -1539,6 +1577,7 @@ async def _process_background_reply_commands(
     from context_builder import extract_image_command
     from generation_control import spawn_generation_task
     from services.chat_commands import (
+        desktop_presence_sys_msg as _desktop_presence_sys_msg,
         hug_pillow_sys_msg as _hug_pillow_sys_msg,
         process_home_commands as _process_home_commands,
     )
@@ -1571,6 +1610,17 @@ async def _process_background_reply_commands(
         sender=sender, source_msg_id=ai_msg_id,
     )
     cleaned = await process_ambience_commands(cleaned, sender=sender)
+    if target_type == "chatroom":
+        save_desktop_system_message = lambda text: _chatroom_sys_msg(
+            source_id or "", text, after_msg_id=ai_msg_id
+        )
+    else:
+        save_desktop_system_message = lambda text: _desktop_presence_sys_msg(
+            conv_id or "", text, after_msg_id=ai_msg_id
+        )
+    cleaned = await process_desktop_commands(
+        cleaned, sender=sender, save_system_message=save_desktop_system_message
+    )
     cleaned = await process_compositions(
         cleaned, source_type=target_type, source_id=source_id or "",
         sender=sender, source_msg_id=ai_msg_id,

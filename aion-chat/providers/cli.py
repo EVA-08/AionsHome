@@ -121,6 +121,7 @@ async def _stream_codex_app_server(request: CliRequest) -> AsyncIterator[CliEven
             model=request.model,
             prompt=request.prompt,
             image_paths=list(request.image_paths),
+            audio_paths=list(request.audio_paths),
             reasoning_summary=request.reasoning_summary,
             developer_instructions=request.developer_instructions or None,
             image_results=request.image_results,

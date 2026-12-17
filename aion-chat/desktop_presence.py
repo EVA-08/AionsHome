@@ -1,0 +1,1075 @@
+"""Desktop presence engine (#148 base + #150 screen doodle + #151 mouse tug + #152 NetEase).
+
+The module owns capability-aware board (弹板), screen doodle (涂鸦), mouse
+tug and NetEase playback commands, desktop client telemetry/config, recent
+events and board replies written back to chat.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections import deque
+from collections.abc import Awaitable, Callable
+import json
+import logging
+import math
+import os
+from pathlib import Path
+import re
+import time
+from typing import Any
+from uuid import uuid4
+
+from config import DATA_DIR
+from database import get_db
+from repositories import chat_repository, chatroom_repository
+from ws import manager
+
+
+log = logging.getLogger("desktop_presence")
+
+CAPABILITY_KEY = "desktop_presence"
+DESKTOP_PRESENCE_CMD_PATTERN = re.compile(r"\[\s*桌面互动\s*[：:]\s*([^\]]+)\]")
+STATE_PATH = DATA_DIR / "desktop_presence.json"
+
+DEFAULT_CONFIG: dict[str, Any] = {
+    "enabled_actions": {
+        "board": True,
+        "doodle": True,
+        "netease": True,
+        "mouse_tug": True,
+    },
+    "quiet_until": 0.0,
+    "dnd_processes": [
+        "wemeetapp.exe",
+        "zoom.exe",
+        "obs64.exe",
+        "obs32.exe",
+        "dingtalk.exe",
+        "feishu.exe",
+        "teams.exe",
+        "mstsc.exe",
+    ],
+}
+
+ACTOR_COLORS = {
+    "user": "#f2849e",
+    "aion": "#4CE09B",
+    "connor": "#62B0FF",
+}
+
+PRESET_SHAPES: dict[str, list[list[list[float]]]] = {
+    "heart": [[
+        [0.50, 0.30], [0.43, 0.21], [0.34, 0.16], [0.24, 0.17], [0.16, 0.24],
+        [0.14, 0.35], [0.18, 0.48], [0.26, 0.60], [0.37, 0.72], [0.50, 0.84],
+        [0.63, 0.72], [0.74, 0.60], [0.82, 0.48], [0.86, 0.35], [0.84, 0.24],
+        [0.76, 0.17], [0.66, 0.16], [0.57, 0.21], [0.50, 0.30],
+    ]],
+    "fox": [
+        [
+            [0.26, 0.42], [0.21, 0.25], [0.22, 0.14], [0.33, 0.22], [0.42, 0.31],
+            [0.50, 0.30], [0.58, 0.31], [0.67, 0.22], [0.78, 0.14], [0.79, 0.25],
+            [0.74, 0.42], [0.81, 0.56], [0.71, 0.69], [0.50, 0.82], [0.29, 0.69],
+            [0.19, 0.56], [0.26, 0.42],
+        ],
+        [[0.36, 0.49], [0.40, 0.47], [0.43, 0.49]],
+        [[0.57, 0.49], [0.60, 0.47], [0.64, 0.49]],
+        [[0.46, 0.66], [0.50, 0.70], [0.54, 0.66]],
+    ],
+    "star": [[
+        [0.50, 0.12], [0.60, 0.38], [0.88, 0.39], [0.66, 0.56],
+        [0.74, 0.84], [0.50, 0.67], [0.26, 0.84], [0.34, 0.56],
+        [0.12, 0.39], [0.40, 0.38], [0.50, 0.12],
+    ]],
+    "cat": [
+        [
+            [0.24, 0.46], [0.23, 0.28], [0.27, 0.18], [0.36, 0.28], [0.43, 0.34],
+            [0.57, 0.34], [0.64, 0.28], [0.73, 0.18], [0.77, 0.28], [0.76, 0.46],
+            [0.80, 0.60], [0.74, 0.73], [0.62, 0.81], [0.50, 0.83], [0.38, 0.81],
+            [0.26, 0.73], [0.20, 0.60], [0.24, 0.46],
+        ],
+        [[0.37, 0.53], [0.40, 0.52]],
+        [[0.60, 0.52], [0.63, 0.53]],
+        [[0.43, 0.63], [0.47, 0.66], [0.50, 0.62], [0.53, 0.66], [0.57, 0.63]],
+        [[0.12, 0.56], [0.25, 0.57]],
+        [[0.13, 0.64], [0.26, 0.62]],
+        [[0.75, 0.57], [0.88, 0.56]],
+        [[0.74, 0.62], [0.87, 0.64]],
+    ],
+    "wave": [[
+        [0.08, 0.50], [0.14, 0.41], [0.20, 0.38], [0.26, 0.42], [0.32, 0.51],
+        [0.38, 0.59], [0.44, 0.62], [0.50, 0.58], [0.56, 0.49], [0.62, 0.41],
+        [0.68, 0.38], [0.74, 0.42], [0.80, 0.51], [0.86, 0.58], [0.92, 0.52],
+    ]],
+    "clock": [
+        [
+            [0.50, 0.15], [0.59, 0.16], [0.68, 0.20], [0.75, 0.25], [0.80, 0.33],
+            [0.84, 0.41], [0.85, 0.50], [0.84, 0.59], [0.80, 0.68], [0.75, 0.75],
+            [0.68, 0.80], [0.59, 0.84], [0.50, 0.85], [0.41, 0.84], [0.32, 0.80],
+            [0.25, 0.75], [0.20, 0.68], [0.16, 0.59], [0.15, 0.50], [0.16, 0.41],
+            [0.20, 0.33], [0.25, 0.25], [0.32, 0.20], [0.41, 0.16], [0.50, 0.15],
+        ],
+        [[0.50, 0.50], [0.50, 0.29]],
+        [[0.50, 0.50], [0.67, 0.58]],
+    ],
+    "arrow": [
+        [[0.16, 0.72], [0.46, 0.46], [0.78, 0.24]],
+        [[0.56, 0.22], [0.78, 0.24], [0.72, 0.46]],
+    ],
+}
+
+SHAPE_ALIASES = {
+    "heart": "heart", "爱心": "heart", "心": "heart", "比心": "heart",
+    "fox": "fox", "狐狸": "fox", "小狐狸": "fox",
+    "star": "star", "星星": "star", "星": "star",
+    "cat": "cat", "猫": "cat", "小猫": "cat",
+    "wave": "wave", "波浪": "wave", "涂鸦": "wave",
+    "clock": "clock", "时钟": "clock", "时间": "clock", "闹钟": "clock",
+    "arrow": "arrow", "箭头": "arrow",
+}
+
+SHAPE_LABELS = {
+    "heart": "爱心",
+    "fox": "小狐狸",
+    "star": "星星",
+    "cat": "小猫",
+    "wave": "波浪",
+    "clock": "时钟",
+    "arrow": "箭头",
+}
+
+_ACTION_ALIASES = {
+    "弹板": "board", "便签": "board", "留言": "board", "桌面板": "board", "board": "board",
+    "涂鸦": "doodle", "屏幕涂鸦": "doodle", "画画": "doodle", "doodle": "doodle",
+    "放歌": "netease_play", "听歌": "netease_play", "网易云": "netease_play",
+    "music": "netease_play", "netease": "netease_play",
+    "抢鼠标": "mouse_tug", "拉拽": "mouse_tug", "拔河": "mouse_tug",
+    "鼠标": "mouse_tug", "mouse": "mouse_tug", "mouse_tug": "mouse_tug",
+}
+_KNOWN_ACTIONS = {"board", "doodle", "netease_play", "mouse_tug"}
+_ACTION_TOGGLE_KEYS = {
+    "board": "board",
+    "doodle": "doodle",
+    "netease_play": "netease",
+    "mouse_tug": "mouse_tug",
+}
+
+
+def search_songs(*args: Any, **kwargs: Any) -> Any:
+    """Lazy gateway to the optional music group (#152).
+
+    ``music``/``pyncm`` must never be imported at module load; keeping this
+    wrapper patchable preserves tests while missing dependencies fail at call
+    time and fall back to desktop keyword playback.
+    """
+    from music import search_songs as _search_songs
+
+    return _search_songs(*args, **kwargs)
+
+
+def build_desktop_presence_prompt(user_name: str = "用户") -> str:
+    target = (user_name or "").strip() or "用户"
+    return (
+        f"[桌面互动:动作|参数] — 直接在{target}电脑屏幕上制造惊喜或互动，每次回复最多一条：\n"
+        "- 糊屏大字：[桌面互动:弹板|文字]（可加 |涂鸦:heart/fox/star/cat/wave 或 |休息:提醒语）\n"
+        "- 屏幕涂鸦：[桌面互动:涂鸦|形状或短话]（形状：heart/fox/star/cat/wave/clock/arrow，画完会自动清理）\n"
+        "- 轻抢鼠标：[桌面互动:抢鼠标|拉拽/拔河|一句短话]（只移动不点击，最多 12 秒，按 Esc 立即放开；静默/全屏/会议时跳过）\n"
+        f"适用时机：{target}久坐电脑前不肯休息/喝水/睡觉、刚离开去做饭或忙完回来、撒娇要惊喜、或想隔着屏幕逗{target}时可主动用。"
+    )
+
+
+def resolve_shape_name(raw: str) -> str:
+    token = str(raw or "").strip().lower()
+    if token in SHAPE_ALIASES:
+        return SHAPE_ALIASES[token]
+    for alias, canonical in SHAPE_ALIASES.items():
+        if alias in token:
+            return canonical
+    return ""
+
+
+def _actor_display_name(actor: str) -> str:
+    from chatroom import get_chatroom_names
+
+    user_name, ai_name, companion_name = get_chatroom_names()
+    if actor == "user":
+        return user_name
+    if actor == "connor":
+        return companion_name
+    return ai_name
+
+
+def _is_enabled() -> bool:
+    from capabilities import is_capability_enabled
+
+    return is_capability_enabled(CAPABILITY_KEY)
+
+
+def _resolve_exact_shape(raw: str) -> str:
+    token = str(raw or "").strip().lower()
+    return SHAPE_ALIASES.get(token, "")
+
+
+def clamp_doodle_duration(value: Any) -> float:
+    try:
+        duration = float(value) if value not in (None, "") else 12.0
+    except (TypeError, ValueError):
+        duration = 12.0
+    if not math.isfinite(duration):
+        duration = 12.0
+    if duration == 0:
+        duration = 12.0
+    return max(4.0, min(20.0, duration))
+
+
+def parse_desktop_command(raw_arg: str) -> dict[str, Any] | None:
+    """Parse the arguments inside ``[桌面互动:...]``.
+
+    Supports board, screen doodle, mouse tug and NetEase playback. Unknown
+    actions return ``None`` so callers strip them without side effects.
+    """
+    raw = str(raw_arg or "").strip()
+    if not raw:
+        return None
+    parts = [part.strip() for part in raw.split("|") if part.strip()]
+    if not parts:
+        return None
+    action = _ACTION_ALIASES.get(parts[0].lower())
+    if not action:
+        return None
+
+    rest = parts[1:]
+    if action == "board":
+        text_parts: list[str] = []
+        shape = ""
+        rest_mode = False
+        rest_message = ""
+        for item in rest:
+            lower = item.lower()
+            if lower.startswith(("涂鸦:", "涂鸦：", "shape:", "shape：")):
+                val = item.split(":", 1)[1] if ":" in item else item.split("：", 1)[1]
+                shape = resolve_shape_name(val) or shape
+            elif lower.startswith(("休息:", "休息：", "rest:", "rest：")):
+                val = item.split(":", 1)[1] if ":" in item else item.split("：", 1)[1]
+                rest_mode = True
+                rest_message = val.strip() or rest_message
+            elif item in ("休息", "rest"):
+                rest_mode = True
+            else:
+                text_parts.append(item)
+        text = " ".join(text_parts).strip() or rest_message
+        if not text and not shape and not rest_mode:
+            return None
+        return {
+            "action": "board",
+            "payload": {
+                "text": text[:220],
+                "shape": shape,
+                "rest_mode": rest_mode,
+                "rest_message": rest_message[:140],
+            },
+        }
+
+    if action == "netease_play":
+        keyword = " ".join(rest).strip()
+        if not keyword:
+            return None
+        return {"action": "netease_play", "payload": {"keyword": keyword[:120]}}
+
+    if action == "doodle":
+        shape = ""
+        text_parts = []
+        for item in rest:
+            resolved = _resolve_exact_shape(item)
+            if resolved and not shape:
+                shape = resolved
+            else:
+                text_parts.append(item)
+        text = " ".join(text_parts).strip()
+        return {
+            "action": "doodle",
+            "payload": {"shape": shape or "heart", "text": text[:120]},
+        }
+
+    if action == "mouse_tug":
+        mode = "tug_of_war"
+        msg_parts: list[str] = []
+        for item in rest:
+            if item in ("拉拽", "单人", "tug"):
+                mode = "tug"
+            elif item in ("拔河", "双人", "tug_of_war"):
+                mode = "tug_of_war"
+            elif "/" in item and any(
+                token.strip() in ("拉拽", "单人", "tug", "拔河", "双人", "tug_of_war")
+                for token in item.split("/")
+            ):
+                mode_tokens = {token.strip() for token in item.split("/")}
+                if mode_tokens & {"拔河", "双人", "tug_of_war"}:
+                    mode = "tug_of_war"
+                elif mode_tokens & {"拉拽", "单人", "tug"}:
+                    mode = "tug"
+            else:
+                msg_parts.append(item)
+        return {
+            "action": "mouse_tug",
+            "payload": {
+                "mode": mode,
+                "message": " ".join(msg_parts).strip()[:100],
+            },
+        }
+    return None
+
+
+async def _append_board_reply_to_chat(text: str, *, has_strokes: bool) -> dict[str, Any]:
+    now = time.time()
+    msg_id = f"dbreply_{uuid4().hex}"
+    summary = text.strip() if text.strip() else "（在桌面留痕板上画了一笔回信）"
+    if text.strip() and has_strokes:
+        summary = f"{text.strip()}（顺手还在桌面板上涂鸦了一笔）"
+    attachments = [{"type": "desktop_board_reply", "has_strokes": bool(has_strokes)}]
+    attachments_json = json.dumps(attachments, ensure_ascii=False)
+
+    async with get_db() as db:
+        room_id = await chatroom_repository.latest_group_room_id(db)
+        if room_id:
+            await chatroom_repository.insert_message(
+                db,
+                msg_id=msg_id,
+                room_id=room_id,
+                sender="user",
+                content=summary,
+                attachments_json=attachments_json,
+                reasoning_content="",
+                model_key="",
+                now=now,
+                include_model_key=False,
+            )
+            await chatroom_repository.touch_room(db, room_id, now)
+            await db.commit()
+            message = {
+                "id": msg_id,
+                "room_id": room_id,
+                "sender": "user",
+                "content": summary,
+                "created_at": now,
+                "attachments": attachments,
+            }
+            await manager.broadcast({"type": "chatroom_msg_created", "data": message})
+            return {"scope": "chatroom", "target_id": room_id, "msg_id": msg_id}
+
+        conv_id = await chat_repository.latest_conversation_id(db)
+        if conv_id:
+            await chat_repository.insert_user_message(
+                db,
+                msg_id=msg_id,
+                conv_id=conv_id,
+                content=summary,
+                created_at=now,
+                attachments_json=attachments_json,
+            )
+            await chat_repository.touch_conversation(db, conv_id, now)
+            await db.commit()
+            message = {
+                "id": msg_id,
+                "conv_id": conv_id,
+                "role": "user",
+                "content": summary,
+                "created_at": now,
+                "attachments": attachments,
+            }
+            await manager.broadcast({"type": "msg_created", "data": message})
+            return {"scope": "private", "target_id": conv_id, "msg_id": msg_id}
+
+    return {"scope": "none", "target_id": "", "msg_id": ""}
+
+
+class DesktopPresenceManager:
+    def __init__(
+        self,
+        state_path: Path | str | None = None,
+        *,
+        clock: Callable[[], float] = time.time,
+        recent_limit: int = 20,
+    ):
+        self._state_path = Path(state_path) if state_path is not None else None
+        self._clock = clock
+        self.telemetry: dict[str, Any] = {
+            "idle_seconds": 0.0,
+            "active_work_seconds": 0.0,
+            "foreground_process": "",
+            "foreground_title": "",
+            "is_fullscreen": False,
+            "cloudmusic_playing": False,
+            "updated_at": 0.0,
+        }
+        self.recent_events: deque[dict[str, Any]] = deque(maxlen=max(1, recent_limit))
+        self.desktop_music_active = False
+        self.last_desktop_song: dict[str, Any] | None = None
+        self.last_desktop_music_ts = 0.0
+
+    @property
+    def state_path(self) -> Path:
+        # Resolve lazily so test/date isolation rebinding of STATE_PATH applies.
+        return self._state_path if self._state_path is not None else STATE_PATH
+
+    def _default_config(self) -> dict[str, Any]:
+        return {
+            "enabled_actions": dict(DEFAULT_CONFIG["enabled_actions"]),
+            "quiet_until": float(DEFAULT_CONFIG["quiet_until"]),
+            "dnd_processes": list(DEFAULT_CONFIG["dnd_processes"]),
+        }
+
+    def get_config(self) -> dict[str, Any]:
+        cfg = self._default_config()
+        try:
+            path = self.state_path
+            if path.exists():
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    if isinstance(raw.get("enabled_actions"), dict):
+                        for key in cfg["enabled_actions"]:
+                            if key in raw["enabled_actions"]:
+                                cfg["enabled_actions"][key] = bool(
+                                    raw["enabled_actions"][key]
+                                )
+                    if "quiet_until" in raw:
+                        try:
+                            cfg["quiet_until"] = max(0.0, float(raw["quiet_until"]))
+                        except (TypeError, ValueError):
+                            pass
+                    if isinstance(raw.get("dnd_processes"), list):
+                        cleaned = [
+                            str(item).strip().lower()
+                            for item in raw["dnd_processes"]
+                            if str(item).strip()
+                        ]
+                        if cleaned:
+                            cfg["dnd_processes"] = cleaned[:50]
+        except Exception:
+            pass
+        return cfg
+
+    def save_config(self, patch: dict[str, Any]) -> dict[str, Any]:
+        cfg = self.get_config()
+        if isinstance(patch.get("enabled_actions"), dict):
+            for key in cfg["enabled_actions"]:
+                if key in patch["enabled_actions"]:
+                    cfg["enabled_actions"][key] = bool(patch["enabled_actions"][key])
+        if "quiet_until" in patch:
+            try:
+                cfg["quiet_until"] = max(0.0, float(patch["quiet_until"]))
+            except (TypeError, ValueError):
+                pass
+        if isinstance(patch.get("dnd_processes"), list):
+            cleaned = [
+                str(item).strip().lower()
+                for item in patch["dnd_processes"]
+                if str(item).strip()
+            ]
+            cfg["dnd_processes"] = cleaned[:50]
+
+        path = self.state_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+        return cfg
+
+    def is_dnd_active(self, cfg: dict[str, Any] | None = None) -> bool:
+        cfg = cfg or self.get_config()
+        if bool(self.telemetry.get("is_fullscreen")):
+            return True
+        proc = str(self.telemetry.get("foreground_process") or "").strip().lower()
+        dnd_list = {
+            str(p).strip().lower()
+            for p in cfg.get("dnd_processes") or []
+            if str(p).strip()
+        }
+        return bool(proc and proc in dnd_list)
+
+    def _record_event(
+        self,
+        kind: str,
+        *,
+        actor: str,
+        summary: str,
+        detail: str = "",
+    ) -> dict[str, Any]:
+        item = {
+            "id": f"dp_{uuid4().hex[:10]}",
+            "kind": kind,
+            "actor": actor,
+            "summary": summary,
+            "detail": detail,
+            "ts": self._clock(),
+        }
+        self.recent_events.append(item)
+        return item
+
+    @staticmethod
+    def _safe_float(value: Any) -> float:
+        try:
+            return max(0.0, float(value or 0.0))
+        except (TypeError, ValueError):
+            return 0.0
+
+    def handle_heartbeat(self, data: dict[str, Any]) -> None:
+        if not isinstance(data, dict):
+            return
+        self.telemetry = {
+            "idle_seconds": self._safe_float(data.get("idle_seconds")),
+            "active_work_seconds": self._safe_float(data.get("active_work_seconds")),
+            "foreground_process": str(data.get("foreground_process") or "").strip(),
+            "foreground_title": str(data.get("foreground_title") or "").strip()[:140],
+            "is_fullscreen": bool(data.get("is_fullscreen", False)),
+            "cloudmusic_playing": bool(data.get("cloudmusic_playing", False)),
+            "updated_at": self._clock(),
+        }
+
+    async def handle_desktop_event(self, data: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(data, dict):
+            return {"ok": False}
+        kind = str(data.get("kind") or "").strip()
+        actor = str(data.get("actor") or "user").strip() or "user"
+        if kind == "rest_accepted":
+            self._record_event(
+                "rest_accepted",
+                actor="user",
+                summary="用户点了“马上去歇会儿”，乖乖答应去休息了。",
+            )
+        elif kind == "mouse_escaped":
+            self._record_event(
+                "mouse_escaped",
+                actor="user",
+                summary="用户按了 Esc 或猛甩鼠标抢回了控制权。",
+            )
+        elif kind == "quiet_enabled":
+            try:
+                minutes = int(data.get("minutes") or 60)
+            except (TypeError, ValueError):
+                minutes = 60
+            minutes = max(1, min(720, minutes))
+            self.save_config({"quiet_until": self._clock() + minutes * 60})
+            self._record_event(
+                "quiet_enabled",
+                actor="user",
+                summary=f"用户开启了桌面老实模式 {minutes} 分钟。",
+            )
+            if manager.has_active_desktop():
+                await manager.send_to_desktop(
+                    {"type": "desktop_command", "data": {"action": "stop_active"}}
+                )
+                await manager.send_to_desktop(
+                    {
+                        "type": "desktop_presence_config_changed",
+                        "data": self.get_config(),
+                    }
+                )
+        elif kind == "quiet_disabled":
+            self.save_config({"quiet_until": 0.0})
+            self._record_event(
+                "quiet_disabled",
+                actor="user",
+                summary="用户解除了桌面老实模式。",
+            )
+            if manager.has_active_desktop():
+                await manager.send_to_desktop(
+                    {
+                        "type": "desktop_presence_config_changed",
+                        "data": self.get_config(),
+                    }
+                )
+        elif kind == "action_done":
+            summary = str(data.get("summary") or "").strip()
+            if summary:
+                self._record_event(kind, actor=actor, summary=summary)
+        return {"ok": True}
+
+    async def handle_web_music_playing(self, source: str = "web") -> dict[str, Any]:
+        self.desktop_music_active = False
+        sent = await manager.send_to_desktop(
+            {
+                "type": "desktop_command",
+                "data": {"action": "netease_pause", "source": source},
+            }
+        )
+        return {"ok": True, "delivered": sent}
+
+    async def handle_board_reply(
+        self,
+        *,
+        text: str = "",
+        strokes: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        clean_text = str(text or "").strip()[:240]
+        if not clean_text:
+            return {"ok": True, "desktop_only": True}
+        self._record_event(
+            "board_reply",
+            actor="user",
+            summary=f"用户在桌面涂鸦回信：{clean_text}",
+            detail=clean_text,
+        )
+        chat_sync = await _append_board_reply_to_chat(
+            clean_text, has_strokes=bool(strokes)
+        )
+        return {"ok": True, "desktop_only": True, "chat": chat_sync}
+
+    async def set_quiet_mode(self, minutes: int) -> dict[str, Any]:
+        try:
+            mins = int(minutes)
+        except (TypeError, ValueError):
+            mins = 0
+        mins = max(0, min(720, mins))
+        quiet_until = self._clock() + mins * 60 if mins > 0 else 0.0
+        cfg = self.save_config({"quiet_until": quiet_until})
+        if mins > 0:
+            await manager.send_to_desktop(
+                {"type": "desktop_command", "data": {"action": "stop_active"}}
+            )
+        await manager.send_to_desktop(
+            {"type": "desktop_presence_config_changed", "data": cfg}
+        )
+        return cfg
+
+    async def execute_action(
+        self,
+        action: str,
+        *,
+        actor: str = "aion",
+        payload: dict[str, Any] | None = None,
+        source: str = "chat",
+        force: bool = False,
+    ) -> dict[str, Any]:
+        payload = dict(payload or {})
+        action = str(action or "").strip()
+        if not force and not _is_enabled():
+            return {"ok": False, "skipped": "capability_disabled"}
+        if not manager.has_active_desktop():
+            return {"ok": False, "skipped": "desktop_offline"}
+        cfg = self.get_config()
+        if not force and float(cfg.get("quiet_until") or 0.0) > self._clock():
+            return {"ok": False, "skipped": "quiet_mode"}
+        if action not in _KNOWN_ACTIONS:
+            return {"ok": False, "error": f"unknown action: {action}"}
+        toggle_key = _ACTION_TOGGLE_KEYS.get(action, action)
+        if not force and not cfg["enabled_actions"].get(toggle_key, True):
+            return {"ok": False, "skipped": "action_disabled"}
+        if not force and action == "mouse_tug" and self.is_dnd_active(cfg):
+            return {"ok": False, "skipped": "dnd_active"}
+
+        actor = actor if actor in ("aion", "connor") else "aion"
+        actor_name = _actor_display_name(actor)
+
+        if action == "board":
+            raw_entries = payload.get("entries")
+            text = str(payload.get("text") or "").strip()
+            shape = resolve_shape_name(str(payload.get("shape") or "")) or ""
+            rest_mode = bool(payload.get("rest_mode", False))
+            rest_message = str(
+                payload.get("rest_message")
+                or text
+                or "别硬撑了，站起来去喝口水活动两分钟。"
+            ).strip()
+            entries: list[dict[str, Any]] = []
+            if not raw_entries:
+                entries = [{"actor": actor, "name": actor_name, "text": text or rest_message}]
+            else:
+                for item in raw_entries:
+                    if not isinstance(item, dict):
+                        continue
+                    entry = dict(item)
+                    entry_actor = str(entry.get("actor") or actor)
+                    entry.setdefault("actor", entry_actor)
+                    entry.setdefault("name", _actor_display_name(entry_actor))
+                    entries.append(entry)
+
+            cmd = {
+                "action": "board",
+                "actor": actor,
+                "actor_name": actor_name,
+                "entries": entries,
+                "shape": shape,
+                "strokes": PRESET_SHAPES.get(shape, []) if shape else [],
+                "rest_mode": rest_mode,
+                "rest_message": rest_message,
+            }
+            if force:
+                cmd["force"] = True
+            delivered = await manager.send_to_desktop(
+                {"type": "desktop_command", "data": cmd}
+            )
+            summary_text = " / ".join(
+                str(entry.get("text") or "")[:36]
+                for entry in entries
+                if entry.get("text")
+            )
+            shape_label = SHAPE_LABELS.get(shape, shape or "涂鸦")
+            if rest_mode:
+                notice = (
+                    f"🖥️ {actor_name}在电脑屏幕上弹了休息提醒：「{summary_text}」"
+                    if summary_text
+                    else f"🖥️ {actor_name}在电脑屏幕上弹了休息提醒"
+                )
+            elif summary_text and shape:
+                notice = (
+                    f"🖥️ {actor_name}在电脑屏幕上甩了大字：「{summary_text}」"
+                    f"（附带{shape_label}涂鸦）"
+                )
+            elif summary_text:
+                notice = f"🖥️ {actor_name}在电脑屏幕上甩了大字：「{summary_text}」"
+            else:
+                notice = f"🖥️ {actor_name}在电脑屏幕上画了个{shape_label}"
+            self._record_event(
+                "board",
+                actor=actor,
+                summary=f"{actor_name}在屏幕上涂了大字：{summary_text or shape or '涂鸦'}",
+            )
+            return {
+                "ok": delivered > 0,
+                "delivered": delivered,
+                "action": "board",
+                "notice": notice if delivered > 0 else "",
+            }
+
+        if action == "netease_play":
+            preset_song = payload.get("song") if isinstance(payload.get("song"), dict) else None
+            if preset_song and (
+                preset_song.get("id") is not None
+                or str(preset_song.get("name") or "").strip()
+            ):
+                song_info = {
+                    "id": preset_song.get("id"),
+                    "name": str(
+                        preset_song.get("name") or payload.get("keyword") or ""
+                    ).strip(),
+                    "artist": str(preset_song.get("artist") or "").strip(),
+                }
+                keyword = (
+                    f"{song_info['name']} {song_info['artist']}".strip()
+                    or str(song_info.get("id") or "")
+                )
+            else:
+                keyword = str(payload.get("keyword") or "").strip()
+                if not keyword:
+                    return {"ok": False, "error": "missing song keyword"}
+                song_info = {"id": None, "name": keyword, "artist": ""}
+                try:
+                    results = await asyncio.to_thread(search_songs, keyword, 3)
+                    if results:
+                        top = results[0]
+                        song_info = {
+                            "id": top.get("id"),
+                            "name": top.get("name") or keyword,
+                            "artist": top.get("artist") or "",
+                        }
+                except Exception as exc:
+                    log.warning("NetEase song search failed for %r: %s", keyword, exc)
+
+            cmd = {
+                "action": "netease_play",
+                "actor": actor,
+                "actor_name": actor_name,
+                "song_id": song_info.get("id"),
+                "title": song_info.get("name"),
+                "artist": song_info.get("artist"),
+                "keyword": keyword,
+            }
+            if force:
+                cmd["force"] = True
+            delivered = await manager.send_to_desktop(
+                {"type": "desktop_command", "data": cmd}
+            )
+            label = f"《{song_info['name']}》" + (
+                f"- {song_info['artist']}" if song_info.get("artist") else ""
+            )
+            if delivered <= 0:
+                return {
+                    "ok": False,
+                    "delivered": 0,
+                    "action": "netease_play",
+                    "song": song_info,
+                    "notice": "",
+                }
+            now = self._clock()
+            await manager.broadcast(
+                {
+                    "type": "desktop_music_takeover",
+                    "data": {
+                        "actor": actor,
+                        "actor_name": actor_name,
+                        "song": song_info,
+                        "ts": now,
+                    },
+                }
+            )
+            self.desktop_music_active = True
+            self.last_desktop_music_ts = now
+            self.last_desktop_song = song_info
+            self._record_event(
+                "netease_play",
+                actor=actor,
+                summary=f"{actor_name}用桌面网易云放了 {label}",
+            )
+            return {
+                "ok": True,
+                "delivered": delivered,
+                "action": "netease_play",
+                "song": song_info,
+                "notice": f"🎵 {actor_name}用电脑网易云放了 {label}",
+            }
+
+        if action == "doodle":
+            shape = resolve_shape_name(str(payload.get("shape") or "")) or "heart"
+            text = str(payload.get("text") or "").strip()[:120]
+            duration_sec = clamp_doodle_duration(payload.get("duration_sec"))
+            cmd = {
+                "action": "doodle",
+                "actor": actor,
+                "actor_name": actor_name,
+                "shape": shape,
+                "strokes": PRESET_SHAPES.get(shape, PRESET_SHAPES["heart"]),
+                "text": text,
+                "color": ACTOR_COLORS.get(actor, "#4CE09B"),
+                "duration_sec": duration_sec,
+            }
+            if force:
+                cmd["force"] = True
+            delivered = await manager.send_to_desktop(
+                {"type": "desktop_command", "data": cmd}
+            )
+            shape_label = SHAPE_LABELS.get(shape, shape)
+            notice = f"🎨 {actor_name}在电脑屏幕上画了个{shape_label}" + (
+                f"：「{text[:60]}」" if text else ""
+            )
+            self._record_event(
+                "doodle",
+                actor=actor,
+                summary=f"{actor_name}在屏幕顶层画了个 {shape}"
+                + (f"（{text[:24]}）" if text else ""),
+            )
+            return {
+                "ok": delivered > 0,
+                "delivered": delivered,
+                "action": "doodle",
+                "duration_sec": duration_sec,
+                "notice": notice if delivered > 0 else "",
+            }
+
+        if action == "mouse_tug":
+            mode = str(payload.get("mode") or "tug_of_war").strip()
+            if mode not in ("tug", "tug_of_war"):
+                mode = "tug_of_war"
+            try:
+                duration_sec = float(payload.get("duration_sec") or 8.5)
+            except (TypeError, ValueError):
+                duration_sec = 8.5
+            if not math.isfinite(duration_sec):
+                duration_sec = 8.5
+            duration_sec = max(3.0, min(12.0, duration_sec))
+            raw_msg = str(
+                payload.get("message") or payload.get("text") or ""
+            ).strip()
+            message = raw_msg[:100]
+            partner_message = str(payload.get("partner_message") or "").strip()[:100]
+            if not message:
+                message = (
+                    "别盯屏幕了，鼠标借我三秒钟，去喝口水。"
+                    if actor == "aion"
+                    else "先歇会儿再写嘛，走两步我替你看着。"
+                )
+            if not partner_message:
+                partner_message = (
+                    "再让她敲完这一小段嘛，别扯太狠。"
+                    if actor == "aion"
+                    else "别惯着她，连肝这么久了。"
+                )
+            partner = "connor" if actor == "aion" else "aion"
+            partner_name = _actor_display_name(partner)
+            cmd = {
+                "action": "mouse_tug",
+                "mode": mode,
+                "actor": actor,
+                "actor_name": actor_name,
+                "partner": partner,
+                "partner_name": partner_name,
+                "message": message,
+                "partner_message": partner_message,
+                "duration_sec": duration_sec,
+            }
+            if force:
+                cmd["force"] = True
+            delivered = await manager.send_to_desktop(
+                {"type": "desktop_command", "data": cmd}
+            )
+            notice = (
+                f"🖱️ {actor_name}发起了桌面鼠标拔河"
+                if mode == "tug_of_war"
+                else f"🖱️ {actor_name}轻轻拉走了你的桌面鼠标"
+            ) + (f"：「{raw_msg[:60]}」" if raw_msg else "")
+            self._record_event(
+                "mouse_tug",
+                actor=actor,
+                summary=(
+                    f"{actor_name}发起了一次桌面鼠标"
+                    f"{'拔河' if mode == 'tug_of_war' else '轻拉'}"
+                ),
+            )
+            return {
+                "ok": delivered > 0,
+                "delivered": delivered,
+                "action": "mouse_tug",
+                "mode": mode,
+                "duration_sec": duration_sec,
+                "notice": notice if delivered > 0 else "",
+            }
+
+        return {"ok": False, "error": "unsupported action"}
+
+    async def maybe_play_music_card(
+        self,
+        song: dict[str, Any] | None,
+        *,
+        actor: str = "aion",
+        source: str = "music_cmd",
+    ) -> bool:
+        if not isinstance(song, dict) or not (
+            song.get("id") is not None or str(song.get("name") or "").strip()
+        ):
+            return False
+        res = await self.execute_action(
+            "netease_play",
+            actor=actor,
+            payload={"song": song},
+            source=source,
+            force=False,
+        )
+        return bool(res.get("ok"))
+
+    async def process_commands(
+        self,
+        text: str,
+        *,
+        sender: str,
+        save_system_message: Callable[[str], Awaitable[None]] | None = None,
+    ) -> str:
+        source = text or ""
+        matches = list(DESKTOP_PRESENCE_CMD_PATTERN.finditer(source))
+        cleaned = DESKTOP_PRESENCE_CMD_PATTERN.sub("", source).strip()
+        if not matches:
+            return cleaned
+        if sender not in ("aion", "connor"):
+            return cleaned
+        if not _is_enabled() or not manager.has_active_desktop():
+            return cleaned
+
+        for match in matches:
+            parsed = parse_desktop_command(match.group(1))
+            if not parsed:
+                continue
+            res = await self.execute_action(
+                parsed["action"],
+                actor=sender,
+                payload=parsed["payload"],
+                source="chat",
+                force=False,
+            )
+            if res.get("ok") and res.get("notice") and save_system_message:
+                await save_system_message(str(res["notice"]))
+            break
+        return cleaned
+
+    def recent_context_text(self) -> str:
+        if not _is_enabled() or not manager.has_active_desktop():
+            return ""
+        now = self._clock()
+        fresh = [
+            event
+            for event in self.recent_events
+            if now - float(event.get("ts") or 0.0) <= 1800.0
+        ]
+        parts: list[str] = []
+        if fresh:
+            tail = [event["summary"] for event in fresh[-2:]]
+            parts.append("近期桌面互动：" + "；".join(tail))
+
+        work_min = int(float(self.telemetry.get("active_work_seconds") or 0.0) // 60)
+        if work_min >= 75 and float(self.telemetry.get("idle_seconds") or 0.0) < 60.0:
+            parts.append(f"用户已连续在电脑前活跃约 {work_min} 分钟。")
+        return "\n".join(parts)
+
+    def status_payload(self) -> dict[str, Any]:
+        from capabilities import is_capability_enabled
+
+        cfg = self.get_config()
+        return {
+            "enabled": is_capability_enabled(CAPABILITY_KEY),
+            "online": manager.has_active_desktop(),
+            "client": manager.desktop_client_info(),
+            "config": cfg,
+            "telemetry": dict(self.telemetry),
+            "dnd_active": self.is_dnd_active(cfg),
+            "quiet_active": float(cfg.get("quiet_until") or 0.0) > self._clock(),
+            "desktop_music_active": self.desktop_music_active,
+            "last_desktop_song": self.last_desktop_song,
+            "recent_events": list(self.recent_events)[-10:],
+        }
+
+
+desktop_presence_mgr = DesktopPresenceManager()
+
+
+async def process_desktop_commands(
+    text: str,
+    *,
+    sender: str,
+    save_system_message: Callable[[str], Awaitable[None]] | None = None,
+) -> str:
+    return await desktop_presence_mgr.process_commands(
+        text, sender=sender, save_system_message=save_system_message
+    )
+
+
+async def maybe_play_desktop_music(
+    song: dict[str, Any] | None,
+    *,
+    actor: str = "aion",
+    source: str = "music_cmd",
+) -> bool:
+    return await desktop_presence_mgr.maybe_play_music_card(
+        song, actor=actor, source=source
+    )
+
+
+def build_desktop_presence_wakeup_block(user_name: str = "用户") -> str:
+    if not _is_enabled() or not manager.has_active_desktop():
+        return ""
+    prompt = build_desktop_presence_prompt(user_name)
+    ctx = desktop_presence_mgr.recent_context_text()
+    return f"{prompt}\n{ctx}" if ctx else prompt
+
+
+def inject_desktop_presence_ability(
+    messages: list[dict], user_name: str = "用户"
+) -> list[dict]:
+    if any("[桌面互动:" in str(item.get("content") or "") for item in messages):
+        return messages
+    block = build_desktop_presence_wakeup_block(user_name)
+    if not block:
+        return messages
+    insert_at = max(0, len(messages) - 1)
+    messages.insert(
+        insert_at,
+        {
+            "role": "user",
+            "content": f"[系统能力 - 桌面互动]\n{block}",
+        },
+    )
+    messages.insert(
+        insert_at + 1,
+        {
+            "role": "assistant",
+            "content": "收到，需要时我会使用桌面互动指令。",
+        },
+    )
+    return messages

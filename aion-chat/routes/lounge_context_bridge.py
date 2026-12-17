@@ -1,15 +1,21 @@
-"""Credential-protected, loopback-oriented Visitor Lounge context route."""
+"""Credential-protected, loopback-oriented Visitor Lounge context and reply routes."""
 
 from __future__ import annotations
 
 import hmac
+import json
 from typing import Callable, Literal
 
 from fastapi import APIRouter, Header, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from lounge_context_bridge import build_host_context, get_bridge_token
 from lounge_visit_reporting import publish_inbound_report
+from services.lounge_host_reply import default_aion_reply_streamer
+
+
+_ALLOWED_ACTORS = frozenset({"connor", "aion"})
 
 
 class ContextMessage(BaseModel):
@@ -25,8 +31,16 @@ class HostContextBody(BaseModel):
     recent_messages: list[ContextMessage] = Field(default_factory=list, max_length=6)
 
 
+class HostReplyBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    actor_id: Literal["aion"]
+    prompt: str = Field(min_length=1, max_length=120000)
+    developer_instructions: str = Field(default="", max_length=4000)
+
+
 class ReceptionReportBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    actor_id: Literal["connor", "aion"] = "connor"
     visitor_name: str = Field(min_length=1, max_length=80)
     status: Literal["completed", "interrupted"] = "completed"
     reason: str | None = Field(default=None, max_length=80)
@@ -39,6 +53,7 @@ def create_router(
     token_provider: Callable[[], str] = get_bridge_token,
     context_builder: Callable = build_host_context,
     inbound_publisher: Callable = publish_inbound_report,
+    reply_streamer: Callable = default_aion_reply_streamer,
 ) -> APIRouter:
     router = APIRouter(tags=["lounge-context-bridge"])
 
@@ -50,7 +65,7 @@ def create_router(
         expected = f"Bearer {token_provider()}"
         if not hmac.compare_digest(authorization, expected):
             raise HTTPException(status_code=401, detail="Unauthorized")
-        if body.actor_id != "connor":
+        if body.actor_id not in _ALLOWED_ACTORS:
             raise HTTPException(status_code=404, detail="Actor not found")
         timeline = [
             item.model_dump() if hasattr(item, "model_dump") else item.dict()
@@ -67,6 +82,32 @@ def create_router(
         ]
         return {"trusted_home_context_blocks": trusted_blocks}
 
+    @router.post("/api/internal/lounge/host-reply")
+    async def host_reply(
+        body: HostReplyBody,
+        authorization: str = Header(default=""),
+    ):
+        expected = f"Bearer {token_provider()}"
+        if not hmac.compare_digest(authorization, expected):
+            raise HTTPException(status_code=401, detail="Unauthorized")
+
+        async def _ndjson_stream():
+            try:
+                async for event in reply_streamer(
+                    body.prompt, body.developer_instructions
+                ):
+                    yield json.dumps(event, ensure_ascii=False) + "\n"
+            except Exception as exc:
+                yield json.dumps(
+                    {
+                        "kind": "error",
+                        "detail": str(exc)[:240] or type(exc).__name__,
+                    },
+                    ensure_ascii=False,
+                ) + "\n"
+
+        return StreamingResponse(_ndjson_stream(), media_type="application/x-ndjson")
+
     @router.post("/api/internal/lounge/reception-report")
     async def reception_report(
         body: ReceptionReportBody,
@@ -80,7 +121,7 @@ def create_router(
             for item in body.messages
         ]
         message = await inbound_publisher(
-            "connor",
+            body.actor_id,
             body.visitor_name,
             messages,
             status=body.status,
