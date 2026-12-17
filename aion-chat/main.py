@@ -721,6 +721,10 @@ async def websocket_endpoint(ws: WebSocket):
                     await desktop_presence_mgr.handle_desktop_event(
                         msg.get("data") or {}
                     )
+                elif msg.get("type") == "web_music_playing":
+                    await desktop_presence_mgr.handle_web_music_playing(
+                        source=str(msg.get("source") or "web")
+                    )
                 elif msg.get("type") == "step_diag":
                     # 手机回传的步数传感器诊断 → 转发给所有浏览器客户端
                     await manager.broadcast(msg, exclude=ws)

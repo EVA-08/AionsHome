@@ -233,7 +233,7 @@ def test_companion_controller_handles_board_and_doodle_messages_and_callbacks():
         api_base="http://127.0.0.1:8080",
         platform="win32",
     )
-    assert controller.state_payload() == {"platform": "win32"}
+    assert controller.state_payload() == {"platform": "win32", "cloudmusic": False}
 
     controller.handle_server_message(
         {
@@ -273,8 +273,7 @@ def test_companion_controller_handles_board_and_doodle_messages_and_callbacks():
     shows.clear()
     doodles.clear()
     clears.clear()
-    for action in ("mouse_tug", "netease_play", "netease_pause"):
-        controller.handle_server_message(
+    for action in ("mouse_tug",):        controller.handle_server_message(
             {"type": "desktop_command", "data": {"action": action}}
         )
     assert shows == []
@@ -531,10 +530,10 @@ def test_tray_menu_exposes_board_doodle_and_history_actions_and_dispatches():
     labels = [label for _cmd, label in items if label]
     assert any("留言板" in label for label in labels)
     assert any("退出" in label for label in labels)
+    assert any("网易云" in label for label in labels)
     assert any("涂鸦" in label for label in labels)
     assert any("重放" in label for label in labels)
     assert any("记录" in label and "3" in label for label in labels)
-    assert not any("网易云" in label for label in labels)
     assert not any("抢鼠标" in label for label in labels)
 
     commands = {label: cmd for cmd, label in items if label}
@@ -542,6 +541,7 @@ def test_tray_menu_exposes_board_doodle_and_history_actions_and_dispatches():
     clear_cmd = next(cmd for label, cmd in commands.items() if "擦除" in label)
     test_cmd = next(cmd for label, cmd in commands.items() if "测试" in label and "留言板" in label)
     rest_cmd = next(cmd for label, cmd in commands.items() if "休息" in label)
+    netease_cmd = next(cmd for label, cmd in commands.items() if "网易云" in label)
     doodle_cmd = next(cmd for label, cmd in commands.items() if "测试" in label and "涂鸦" in label)
     replay_cmd = next(cmd for label, cmd in commands.items() if "重放" in label)
     history_cmd = next(cmd for label, cmd in commands.items() if "记录" in label)
@@ -551,6 +551,7 @@ def test_tray_menu_exposes_board_doodle_and_history_actions_and_dispatches():
     tray.handle_command(clear_cmd)
     tray.handle_command(test_cmd)
     tray.handle_command(rest_cmd)
+    tray.handle_command(netease_cmd)
     tray.handle_command(doodle_cmd)
     tray.handle_command(replay_cmd)
     tray.handle_command(history_cmd)
@@ -559,6 +560,7 @@ def test_tray_menu_exposes_board_doodle_and_history_actions_and_dispatches():
     assert ("clear",) in calls
     assert ("test", "board") in calls
     assert ("test", "rest_board") in calls
+    assert ("test", "netease_play") in calls
     assert ("test", "doodle") in calls
     assert ("replay",) in calls
     assert ("history",) in calls

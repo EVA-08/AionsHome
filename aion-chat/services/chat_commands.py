@@ -21,6 +21,7 @@ import wechat_bridge
 from config import SETTINGS, load_worldbook
 from context_builder import WISH_CMD_PATTERN
 from database import get_db
+from desktop_presence import maybe_play_desktop_music
 from generation_control import spawn_generation_task
 from mcp_client import mcp_manager
 from music_station import record_music_request
@@ -623,7 +624,17 @@ async def publish_video_call(queue, conv_id: str, ai_msg_id: str) -> None:
 
 
 async def publish_music_cards(queue, conv_id: str, ai_msg_id: str, cards: list) -> None:
-    music_data = {'type': 'music', 'msg_id': ai_msg_id, 'cards': cards}
+    desktop_handled = (
+        await maybe_play_desktop_music(cards[0], actor="aion", source="music_cmd")
+        if cards
+        else False
+    )
+    music_data = {
+        'type': 'music',
+        'msg_id': ai_msg_id,
+        'cards': cards,
+        'desktop_handled': desktop_handled,
+    }
     await queue.put(music_data)
     await manager.broadcast({"type": "music", "data": music_data})
     await music_sys_msg(conv_id, cards)

@@ -170,7 +170,7 @@ def test_board_command_parser_supports_text_shape_and_rest_mode():
 
     assert parse_desktop_command("") is None
     assert parse_desktop_command("弹板") is None
-    assert parse_desktop_command("放歌|稻香 周杰伦") is None
+    assert parse_desktop_command("放歌|稻香 周杰伦") == {"action": "netease_play", "payload": {"keyword": "稻香 周杰伦"}}
     assert parse_desktop_command("抢鼠标|拔河|别熬夜") is None
     assert resolve_shape_name("狐狸") == "fox"
     assert resolve_shape_name("不存在的形状") == ""
@@ -411,7 +411,7 @@ def test_manager_safely_skips_unimplemented_offline_disabled_and_wrong_sender(
     # Unknown / later-ticket action: stripped, no dispatch, no notice.
     cleaned = _run(
         mgr.process_commands(
-            "好呀[桌面互动:放歌|稻香]晚安", sender="aion", save_system_message=save_notice
+            "好呀[桌面互动:抢鼠标|拉拽|别熬夜]晚安", sender="aion", save_system_message=save_notice
         )
     )
     assert cleaned == "好呀晚安"
@@ -761,7 +761,7 @@ def test_routes_trigger_skips_unimplemented_and_offline_actions(route_client):
     ws_manager.set_desktop_state(ws, {"platform": "win32"})
     try:
         skipped = client.post(
-            "/api/desktop-presence/trigger", json={"action": "netease_play"}
+            "/api/desktop-presence/trigger", json={"action": "mouse_tug"}
         )
         assert skipped.status_code == 200
         assert skipped.json()["ok"] is False

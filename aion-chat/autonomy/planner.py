@@ -346,6 +346,10 @@ async def _select_action(actor: str, *, manual: bool = False, idle_minutes: int 
         desktop_block = build_desktop_presence_wakeup_block(user_name)
         if desktop_block:
             options += "\nprivate_chat / role_chat 的 message 可附带：\n" + desktop_block
+        from capabilities import build_music_ability_text
+        music_text = build_music_ability_text()
+        if music_text:
+            options += "\nprivate_chat / role_chat 的 message 也可用：" + music_text
     try:
         niche_index = await recent_niche_index(actor, limit=6)
     except Exception:
