@@ -1,8 +1,9 @@
-"""AionsHome Windows Desktop Interactive Companion (#148 base slice).
+"""AionsHome Windows Desktop Interactive Companion (#148 base + #150 doodle).
 
 Implements the single-instance system tray companion, WebSocket
-connect/reconnect + state/heartbeat reporting, and the frosted on-screen board
-(糊屏留言板). Screen doodle, mouse tug, quiet mode/DND and NetEase playback are
+connect/reconnect + state/heartbeat reporting, the frosted on-screen board
+(糊屏留言板), and the click-through screen doodle overlay with bounded
+auto-clearing history. Mouse tug, quiet mode/DND and NetEase playback are
 owned by later desktop tickets and are intentionally skipped here.
 """
 
@@ -147,6 +148,20 @@ PRESET_SHAPES: dict[str, list[list[list[float]]]] = {
         [[0.56, 0.22], [0.78, 0.24], [0.72, 0.46]],
     ],
 }
+
+SHAPE_LABELS = {
+    "heart": "爱心",
+    "fox": "小狐狸",
+    "star": "星星",
+    "cat": "小猫",
+    "wave": "波浪",
+    "clock": "时钟",
+    "arrow": "箭头",
+}
+
+DOODLE_DEFAULT_DURATION_SEC = 12.0
+DOODLE_MIN_DURATION_SEC = 4.0
+DOODLE_MAX_DURATION_SEC = 20.0
 
 _DESKTOP_SHELL_CLASSES = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}
 
@@ -661,6 +676,336 @@ def compute_non_overlapping_doodle_box(
     return left, top, size
 
 
+def normalize_doodle_duration(value: Any) -> float:
+    try:
+        duration = float(value) if value not in (None, "") else DOODLE_DEFAULT_DURATION_SEC
+    except (TypeError, ValueError):
+        duration = DOODLE_DEFAULT_DURATION_SEC
+    if not math.isfinite(duration):
+        duration = DOODLE_DEFAULT_DURATION_SEC
+    if duration == 0:
+        duration = DOODLE_DEFAULT_DURATION_SEC
+    return max(
+        DOODLE_MIN_DURATION_SEC,
+        min(DOODLE_MAX_DURATION_SEC, duration),
+    )
+
+
+class GraffitiAutoClearTracker:
+    """Hold on-screen graffiti while user is away, then start countdown once she returns."""
+
+    def __init__(self, *, clock: Callable[[], float] | None = None):
+        self._clock = clock or time.monotonic
+        self.delay_sec: float = DOODLE_DEFAULT_DURATION_SEC
+        self.waiting_for_return: bool = False
+        self.countdown_started_at: float | None = None
+
+    def _now(self, now: float | None) -> float:
+        return float(self._clock()) if now is None else float(now)
+
+    def is_armed(self) -> bool:
+        return self.waiting_for_return or self.countdown_started_at is not None
+
+    def arm(
+        self,
+        delay_sec: float,
+        *,
+        idle_seconds: float,
+        hold_if_away: bool = True,
+        now: float | None = None,
+    ) -> None:
+        ts = self._now(now)
+        self.delay_sec = max(1.0, float(delay_sec))
+        if hold_if_away and float(idle_seconds or 0.0) >= 8.0:
+            self.waiting_for_return = True
+            self.countdown_started_at = None
+        else:
+            self.waiting_for_return = False
+            self.countdown_started_at = ts
+
+    def reset(self, delay_sec: float | None = None, *, now: float | None = None) -> None:
+        ts = self._now(now)
+        if delay_sec is not None:
+            self.delay_sec = max(1.0, float(delay_sec))
+        self.waiting_for_return = False
+        self.countdown_started_at = ts
+
+    def disarm(self) -> None:
+        self.waiting_for_return = False
+        self.countdown_started_at = None
+
+    def should_clear(self, *, idle_seconds: float, now: float | None = None) -> bool:
+        ts = self._now(now)
+        if self.waiting_for_return:
+            if float(idle_seconds or 0.0) >= 5.0:
+                return False
+            self.waiting_for_return = False
+            self.countdown_started_at = ts
+            return False
+        if self.countdown_started_at is None:
+            return False
+        return (ts - self.countdown_started_at) >= self.delay_sec
+
+
+class GraffitiHistoryStore:
+    """Persist recent desktop graffiti & doodles for replay even after auto-clear."""
+
+    def __init__(
+        self,
+        path: Path | None = None,
+        *,
+        max_items: int = 30,
+    ):
+        self.path = Path(path) if path is not None else (
+            BASE_DIR / "aion-chat" / "data" / "desktop_graffiti_history.json"
+        )
+        self.max_items = max(1, int(max_items))
+        self._lock = threading.Lock()
+        self._items: list[dict[str, Any]] = self._load()
+
+    def _load(self) -> list[dict[str, Any]]:
+        try:
+            if self.path.exists():
+                raw = json.loads(self.path.read_text(encoding="utf-8"))
+                if isinstance(raw, list):
+                    return [
+                        item
+                        for item in raw
+                        if isinstance(item, dict) and isinstance(item.get("cmd"), dict)
+                    ][: self.max_items]
+        except Exception:
+            pass
+        return []
+
+    def _save(self) -> None:
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_name(self.path.name + ".tmp")
+            tmp.write_text(
+                json.dumps(self._items, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            os.replace(tmp, self.path)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _summarize(kind: str, cmd: dict[str, Any]) -> str:
+        if kind == "board":
+            entries = cmd.get("entries") or []
+            texts = [
+                str(e.get("text") or "").strip()
+                for e in entries
+                if isinstance(e, dict) and str(e.get("text") or "").strip()
+            ]
+            text = " / ".join(texts) or str(
+                cmd.get("text") or cmd.get("rest_message") or ""
+            ).strip()
+        else:
+            text = str(cmd.get("text") or "").strip()
+        shape = str(cmd.get("shape") or "").strip()
+        shape_label = SHAPE_LABELS.get(shape, shape)
+        if text and shape_label:
+            return f"[{shape_label}] {text}"
+        return text or (f"屏幕涂鸦 · {shape_label}" if shape_label else "屏幕涂鸦")
+
+    def add(self, kind: str, cmd: dict[str, Any]) -> dict[str, Any]:
+        clean_cmd = json.loads(json.dumps(cmd, ensure_ascii=False))
+        now = time.time()
+        entry = {
+            "id": f"gh_{int(now * 1000)}_{random.randint(100, 999)}",
+            "kind": kind,
+            "ts": now,
+            "actor": str(clean_cmd.get("actor") or "aion"),
+            "actor_name": str(clean_cmd.get("actor_name") or "Aion"),
+            "shape": str(clean_cmd.get("shape") or ""),
+            "summary": self._summarize(kind, clean_cmd)[:140],
+            "cmd": clean_cmd,
+        }
+        with self._lock:
+            self._items.insert(0, entry)
+            self._items = self._items[: self.max_items]
+            self._save()
+        return dict(entry)
+
+    def replace(self, item_id: str, kind: str, cmd: dict[str, Any]) -> dict[str, Any] | None:
+        clean_cmd = json.loads(json.dumps(cmd, ensure_ascii=False))
+        now = time.time()
+        with self._lock:
+            for item in self._items:
+                if item.get("id") == item_id:
+                    item.update(
+                        {
+                            "kind": kind,
+                            "ts": now,
+                            "actor": str(clean_cmd.get("actor") or "aion"),
+                            "actor_name": str(clean_cmd.get("actor_name") or "Aion"),
+                            "shape": str(clean_cmd.get("shape") or ""),
+                            "summary": self._summarize(kind, clean_cmd)[:140],
+                            "cmd": clean_cmd,
+                        }
+                    )
+                    self._save()
+                    return dict(item)
+        return None
+
+    def list_items(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [dict(item) for item in self._items]
+
+    def count(self) -> int:
+        with self._lock:
+            return len(self._items)
+
+    def get_by_index(self, index: int) -> dict[str, Any] | None:
+        with self._lock:
+            if 0 <= index < len(self._items):
+                return dict(self._items[index])
+            return None
+
+    def latest(self) -> dict[str, Any] | None:
+        return self.get_by_index(0)
+
+
+class GraffitiOverlayController:
+    """Pure state controller for overlay history, replay and auto-clear timing."""
+
+    def __init__(
+        self,
+        history: GraffitiHistoryStore | None = None,
+        *,
+        get_idle_seconds: Callable[[], float] | None = None,
+        clock: Callable[[], float] | None = None,
+    ):
+        self.history = history if history is not None else GraffitiHistoryStore()
+        self._get_idle_seconds = get_idle_seconds or (lambda: 0.0)
+        self.autoclear = GraffitiAutoClearTracker(clock=clock)
+        self.active_kind: str = ""
+        self.active_cmd: dict[str, Any] | None = None
+        self.active_history_id: str = ""
+        self.history_idx: int = 0
+        self._prev_board_cmd: dict[str, Any] | None = None
+        self._prev_board_history_id: str = ""
+
+    def _idle_seconds(self) -> float:
+        try:
+            return float(self._get_idle_seconds() or 0.0)
+        except Exception:
+            return 0.0
+
+    @property
+    def active_board_cmd(self) -> dict[str, Any] | None:
+        return self._prev_board_cmd if self.active_kind == "board" else None
+
+    def begin_doodle(
+        self,
+        cmd: dict[str, Any],
+        *,
+        record_history: bool = True,
+        history_idx: int = 0,
+    ) -> dict[str, Any]:
+        clean_cmd = dict(cmd or {})
+        clean_cmd["duration_sec"] = normalize_doodle_duration(
+            clean_cmd.get("duration_sec")
+        )
+        self.autoclear.disarm()
+        if record_history:
+            saved = self.history.add("doodle", clean_cmd)
+            self.active_history_id = str(saved.get("id") or "")
+            self.history_idx = 0
+        else:
+            self.history_idx = max(0, int(history_idx))
+            item = self.history.get_by_index(self.history_idx)
+            self.active_history_id = str(item.get("id") or "") if item else ""
+        self.active_kind = "doodle"
+        self.active_cmd = clean_cmd
+        self._prev_board_cmd = None
+        self._prev_board_history_id = ""
+        self.autoclear.arm(
+            clean_cmd["duration_sec"],
+            idle_seconds=self._idle_seconds(),
+            hold_if_away=True,
+        )
+        return dict(clean_cmd)
+
+    def begin_board(
+        self,
+        cmd: dict[str, Any],
+        *,
+        record_history: bool = True,
+        history_idx: int = 0,
+        previous_cmd: dict[str, Any] | None = None,
+        previous_history_id: str | None = None,
+    ) -> dict[str, Any]:
+        clean_cmd = dict(cmd or {})
+        self.autoclear.disarm()
+        prev_cmd = self._prev_board_cmd if previous_cmd is None else previous_cmd
+        prev_id = (
+            self._prev_board_history_id
+            if previous_history_id is None
+            else previous_history_id
+        )
+        if record_history:
+            merged = merge_duo_board_cmd(prev_cmd, clean_cmd)
+            if merged is not None:
+                clean_cmd = merged
+                updated = (
+                    self.history.replace(prev_id, "board", clean_cmd) if prev_id else None
+                )
+                saved = updated or self.history.add("board", clean_cmd)
+            else:
+                saved = self.history.add("board", clean_cmd)
+            self.active_history_id = str(saved.get("id") or "")
+            self.history_idx = 0
+        else:
+            self.history_idx = max(0, int(history_idx))
+            item = self.history.get_by_index(self.history_idx)
+            self.active_history_id = str(item.get("id") or "") if item else ""
+        self.active_kind = "board"
+        self.active_cmd = clean_cmd
+        rest_mode = bool(clean_cmd.get("rest_mode", False))
+        if rest_mode or not record_history:
+            self._prev_board_cmd = None
+            self._prev_board_history_id = ""
+        else:
+            self._prev_board_cmd = dict(clean_cmd)
+            self._prev_board_history_id = self.active_history_id
+        return dict(clean_cmd)
+
+    def tick(
+        self,
+        *,
+        now: float | None = None,
+        idle_seconds: float | None = None,
+    ) -> bool:
+        idle = self._idle_seconds() if idle_seconds is None else float(idle_seconds)
+        return self.autoclear.should_clear(idle_seconds=idle, now=now)
+
+    def clear(self) -> None:
+        self.autoclear.disarm()
+        self.active_kind = ""
+        self.active_cmd = None
+        self.active_history_id = ""
+        self._prev_board_cmd = None
+        self._prev_board_history_id = ""
+
+    def replay(self, index: int = 0) -> dict[str, Any] | None:
+        item = self.history.get_by_index(max(0, int(index)))
+        if not item:
+            return None
+        kind = str(item.get("kind") or "board")
+        cmd = dict(item.get("cmd") or {})
+        if kind == "doodle":
+            replayed = self.begin_doodle(
+                cmd, record_history=False, history_idx=int(index)
+            )
+        else:
+            replayed = self.begin_board(
+                cmd, record_history=False, history_idx=int(index)
+            )
+        return {"kind": kind, "cmd": replayed}
+
+
 def interpolate_polyline_points(
     polylines: list[list[list[float]]],
     *,
@@ -887,6 +1232,8 @@ class DirectScreenGraffiti:
         on_submit_reply: Callable[[str], None],
         on_rest_accepted: Callable[[], None],
         get_idle_seconds: Callable[[], float] | None = None,
+        history: GraffitiHistoryStore | None = None,
+        clock: Callable[[], float] | None = None,
     ):
         if tk is None:
             raise RuntimeError("Tkinter is required to run the desktop companion")
@@ -894,7 +1241,17 @@ class DirectScreenGraffiti:
         self.on_submit_reply = on_submit_reply
         self.on_rest_accepted = on_rest_accepted
         self._get_idle_seconds = get_idle_seconds or (lambda: 0.0)
+        self._overlay = GraffitiOverlayController(
+            history,
+            get_idle_seconds=self._get_idle_seconds,
+            clock=clock,
+        )
+        self.history = self._overlay.history
+        self._autoclear = self._overlay.autoclear
+        self._history_idx: int = 0
+        self._history_win: Any = None
         self._active_board_cmd: dict[str, Any] | None = None
+        self._active_history_id: str = ""
 
         self.art_win = tk.Toplevel(root)
         self.art_win.overrideredirect(True)
@@ -978,6 +1335,8 @@ class DirectScreenGraffiti:
         self._anim_after: str | None = None
         self._type_after: str | None = None
         self._clear_after: str | None = None
+        self._bubble_after: str | None = None
+        self._update_history_nav()
 
     def _build_dock_ui(self) -> None:
         bar = tk.Frame(
@@ -987,13 +1346,59 @@ class DirectScreenGraffiti:
             highlightthickness=1,
         )
         bar.pack(fill=tk.BOTH, expand=True)
+        self._prev_btn = tk.Button(
+            bar,
+            text="‹",
+            bg=GLASS_CARD_ALT,
+            fg=TEXT_PRIMARY,
+            bd=0,
+            padx=8,
+            pady=4,
+            font=("Microsoft YaHei UI", 11, "bold"),
+            cursor="hand2",
+            command=self.replay_older,
+        )
+        self._prev_btn.pack(side=tk.LEFT, padx=(8, 2))
+        self._hist_label = tk.Label(
+            bar,
+            text="0/0",
+            bg=GLASS_CARD,
+            fg=TEXT_SECONDARY,
+            font=("Microsoft YaHei UI", 9, "bold"),
+        )
+        self._hist_label.pack(side=tk.LEFT, padx=3)
+        self._next_btn = tk.Button(
+            bar,
+            text="›",
+            bg=GLASS_CARD_ALT,
+            fg=TEXT_PRIMARY,
+            bd=0,
+            padx=8,
+            pady=4,
+            font=("Microsoft YaHei UI", 11, "bold"),
+            cursor="hand2",
+            command=self.replay_newer,
+        )
+        self._next_btn.pack(side=tk.LEFT, padx=(2, 4))
+        tk.Button(
+            bar,
+            text="记录",
+            bg=GLASS_CARD_ALT,
+            fg="#8FA8FF",
+            bd=0,
+            padx=9,
+            pady=4,
+            font=("Microsoft YaHei UI", 9, "bold"),
+            cursor="hand2",
+            command=self.open_history_window,
+        ).pack(side=tk.LEFT, padx=(0, 8))
         tk.Label(
             bar,
             text="回一句",
             bg=GLASS_CARD,
             fg="#8FA8FF",
             font=("Microsoft YaHei UI", 10, "bold"),
-        ).pack(side=tk.LEFT, padx=(12, 6))
+        ).pack(side=tk.LEFT, padx=(0, 6))
         self.reply_entry = tk.Entry(
             bar,
             bg="#101622",
@@ -1031,8 +1436,21 @@ class DirectScreenGraffiti:
             command=self.clear,
         ).pack(side=tk.RIGHT, padx=(0, 8))
 
+    def _update_history_nav(self) -> None:
+        total = self.history.count()
+        if total <= 0:
+            self._hist_label.config(text="0/0")
+            self._prev_btn.config(state=tk.DISABLED)
+            self._next_btn.config(state=tk.DISABLED)
+            return
+        idx = max(0, min(total - 1, self._history_idx))
+        self._history_idx = idx
+        self._hist_label.config(text=f"{idx + 1}/{total}")
+        self._prev_btn.config(state=tk.NORMAL if idx + 1 < total else tk.DISABLED)
+        self._next_btn.config(state=tk.NORMAL if idx > 0 else tk.DISABLED)
+
     def _cancel_timers(self) -> None:
-        for attr in ("_anim_after", "_type_after", "_clear_after"):
+        for attr in ("_anim_after", "_type_after", "_clear_after", "_bubble_after"):
             handle = getattr(self, attr)
             if handle:
                 try:
@@ -1040,6 +1458,47 @@ class DirectScreenGraffiti:
                 except Exception:
                     pass
                 setattr(self, attr, None)
+
+    def _schedule_autoclear_poll(self) -> None:
+        if self._clear_after:
+            try:
+                self.root.after_cancel(self._clear_after)
+            except Exception:
+                pass
+            self._clear_after = None
+        if self._autoclear.is_armed():
+            self._clear_after = self.root.after(1000, self._tick_autoclear)
+
+    def _arm_autoclear(self, delay_sec: float, *, hold_if_away: bool = True) -> None:
+        if self._clear_after:
+            try:
+                self.root.after_cancel(self._clear_after)
+            except Exception:
+                pass
+            self._clear_after = None
+        self._autoclear.arm(
+            delay_sec,
+            idle_seconds=self._get_idle_seconds(),
+            hold_if_away=hold_if_away,
+        )
+        self._schedule_autoclear_poll()
+
+    def _tick_autoclear(self) -> None:
+        self._clear_after = None
+        idle = 0.0
+        try:
+            idle = float(self._get_idle_seconds() or 0.0)
+        except Exception:
+            idle = 0.0
+        if self._overlay.tick(idle_seconds=idle):
+            self.clear()
+            return
+        if self._autoclear.is_armed():
+            self._clear_after = self.root.after(1000, self._tick_autoclear)
+
+    def _reschedule_board_autoclear(self) -> None:
+        # Boards stay until the user explicitly clears them; doodles auto-clear.
+        return
 
     def _raise_layers(self, *, interactive: bool, rest_mode: bool = False) -> None:
         self.art_win.deiconify()
@@ -1063,13 +1522,24 @@ class DirectScreenGraffiti:
             self.rest_escape_win.withdraw()
 
     def clear(self) -> None:
+        self._overlay.clear()
         self._cancel_timers()
         self._active_board_cmd = None
+        self._active_history_id = ""
         self.canvas.delete("all")
         self.dock_win.withdraw()
         self.rest_accept_win.withdraw()
         self.rest_escape_win.withdraw()
         self.art_win.withdraw()
+
+    def clear_bubble(self) -> None:
+        if self._bubble_after:
+            try:
+                self.root.after_cancel(self._bubble_after)
+            except Exception:
+                pass
+            self._bubble_after = None
+        self.canvas.delete("bubble")
 
     def _draw_outlined_text(
         self,
@@ -1211,15 +1681,118 @@ class DirectScreenGraffiti:
 
         _step()
 
-    def present(self, cmd: dict[str, Any]) -> None:
-        prev_active_cmd = self._active_board_cmd
+    def play_doodle(
+        self,
+        cmd: dict[str, Any],
+        *,
+        record_history: bool = True,
+        history_idx: int = 0,
+        show_dock: bool = True,
+    ) -> None:
         self.clear()
-        merged = merge_duo_board_cmd(prev_active_cmd, cmd)
-        if merged is not None:
-            cmd = merged
+        cmd = self._overlay.begin_doodle(
+            cmd,
+            record_history=record_history,
+            history_idx=history_idx,
+        )
+        self._history_idx = self._overlay.history_idx
+        self._active_history_id = self._overlay.active_history_id
+        self._active_board_cmd = None
+        self._update_history_nav()
+        self._raise_layers(interactive=show_dock, rest_mode=False)
+
+        shape = str(cmd.get("shape") or "heart")
+        polylines = cmd.get("strokes") or PRESET_SHAPES.get(shape) or PRESET_SHAPES["heart"]
+        actor = str(cmd.get("actor") or "aion")
+        color = ACTOR_ACCENTS.get(actor) or str(cmd.get("color") or ACTOR_ACCENTS["aion"])
+        actor_name = str(cmd.get("actor_name") or "Aion")
+        text = str(cmd.get("text") or "").strip()
+        bottom_limit = self.sh - (self._dock_h + 90 if show_dock else 100)
+
+        if shape == "clock":
+            size = max(210.0, min(280.0, self.sh * 0.19))
+            left = max(40.0, self.sw - size - 64.0)
+            top = max(40.0, self.sh - size - 96.0)
+            if text:
+                fsize = pick_graffiti_font_size(text, self.sh)
+                wrap_w = int(self.sw * 0.45)
+                tx = int(max(240, min(self.sw - 260, left + size / 2)))
+                ty = int(max(120, top - 36))
+                m_id = self.canvas.create_text(
+                    tx, ty, text=text[:36], font=("Microsoft YaHei UI", fsize, "bold"),
+                    anchor="center", justify=tk.CENTER, width=wrap_w,
+                )
+                tb = self.canvas.bbox(m_id) or (tx - 160, ty - 30, tx + 160, ty + 30)
+                self.canvas.delete(m_id)
+                shift = max(0, tb[3] - (top - 22))
+                cy = int(max(100, ty - shift))
+                self._draw_outlined_text(
+                    tx, int(tb[1] - shift - 28), f"{actor_name} ✦",
+                    font=("Microsoft YaHei UI", 18, "bold"), fill=color, radius=3, tag="doodle",
+                )
+                self._draw_outlined_text(
+                    tx, cy, text[:36],
+                    font=("Microsoft YaHei UI", fsize, "bold"), fill="#FFFFFF", accent_glow=color, radius=4,
+                    width=wrap_w, tag="doodle",
+                )
+        elif text:
+            fsize = pick_graffiti_font_size(text, self.sh)
+            wrap_w = int(self.sw * 0.7)
+            tx = self.sw // 2
+            ty = int(self.sh * 0.56)
+            m_id = self.canvas.create_text(
+                tx, ty, text=text[:36], font=("Microsoft YaHei UI", fsize, "bold"),
+                anchor="center", justify=tk.CENTER, width=wrap_w,
+            )
+            tb = self.canvas.bbox(m_id) or (tx - 200, ty - 40, tx + 200, ty + 40)
+            self.canvas.delete(m_id)
+            self._draw_outlined_text(
+                tx, tb[1] - 28, f"{actor_name} ✦",
+                font=("Microsoft YaHei UI", 18, "bold"), fill=color, radius=3, tag="doodle",
+            )
+            self._draw_outlined_text(
+                tx, ty, text[:36],
+                font=("Microsoft YaHei UI", fsize, "bold"), fill="#FFFFFF", accent_glow=color, radius=4,
+                width=wrap_w, tag="doodle",
+            )
+            left, top, size = compute_non_overlapping_doodle_box(
+                self.sw, self.sh,
+                content_top=float(tb[1] - 46),
+                content_bottom=float(tb[3] + 18),
+                bottom_limit=float(bottom_limit),
+                preferred="above",
+            )
+        else:
+            size = max(300.0, min(420.0, self.sh * 0.28))
+            left = max(40.0, (self.sw - size) / 2.0)
+            top = max(60.0, (self.sh - size) / 2.0)
+
+        self._animate_strokes(polylines, left, top, size, color, 10, "doodle")
+        self._schedule_autoclear_poll()
+
+    def present(
+        self,
+        cmd: dict[str, Any],
+        *,
+        record_history: bool = True,
+        history_idx: int = 0,
+    ) -> None:
+        prev_active_cmd = self._active_board_cmd
+        prev_history_id = self._active_history_id
+        self.clear()
+        cmd = self._overlay.begin_board(
+            cmd,
+            record_history=record_history,
+            history_idx=history_idx,
+            previous_cmd=prev_active_cmd,
+            previous_history_id=prev_history_id,
+        )
+        self._history_idx = self._overlay.history_idx
+        self._active_history_id = self._overlay.active_history_id
+        self._update_history_nav()
 
         rest_mode = bool(cmd.get("rest_mode", False))
-        self._active_board_cmd = None if rest_mode else cmd
+        self._active_board_cmd = self._overlay.active_board_cmd
         self._raise_layers(interactive=True, rest_mode=rest_mode)
 
         entries = _extract_board_entries(cmd)
@@ -1343,6 +1916,188 @@ class DirectScreenGraffiti:
             )
             self._animate_strokes(strokes, left, top, size, color, 9, "ai_stroke")
 
+    def replay_item(self, index: int = 0) -> bool:
+        item = self.history.get_by_index(index)
+        if not item:
+            return False
+        self._close_history_window()
+        cmd = dict(item.get("cmd") or {})
+        if item.get("kind") == "doodle":
+            self.play_doodle(
+                cmd, record_history=False, history_idx=index, show_dock=True
+            )
+        else:
+            self.present(cmd, record_history=False, history_idx=index)
+        return True
+
+    def replay_latest(self) -> bool:
+        return self.replay_item(0)
+
+    def replay_older(self) -> None:
+        if self._history_idx + 1 < self.history.count():
+            self.replay_item(self._history_idx + 1)
+
+    def replay_newer(self) -> None:
+        if self._history_idx > 0:
+            self.replay_item(self._history_idx - 1)
+
+    def _close_history_window(self) -> None:
+        if self._history_win is not None:
+            try:
+                self._history_win.destroy()
+            except Exception:
+                pass
+            self._history_win = None
+
+    def open_history_window(self) -> None:
+        self._close_history_window()
+        win = tk.Toplevel(self.root)
+        win.overrideredirect(True)
+        win.attributes("-topmost", True)
+        win.configure(bg=GLASS_BG)
+        win.attributes("-alpha", 0.96)
+        w, h = min(600, max(440, self.sw - 120)), min(540, max(380, self.sh - 160))
+        x = max(20, (self.sw - w) // 2)
+        y = max(20, (self.sh - h) // 2)
+        win.geometry(f"{w}x{h}+{x}+{y}")
+        win.bind("<Escape>", lambda _e: self._close_history_window())
+        self._history_win = win
+
+        outer = tk.Frame(
+            win,
+            bg=GLASS_CARD,
+            highlightbackground="#3B4D6E",
+            highlightthickness=1,
+        )
+        outer.pack(fill=tk.BOTH, expand=True)
+        header = tk.Frame(outer, bg=GLASS_CARD, pady=12, padx=16)
+        header.pack(fill=tk.X)
+        tk.Label(
+            header,
+            text="桌面涂鸦记录",
+            bg=GLASS_CARD,
+            fg=TEXT_PRIMARY,
+            font=("Microsoft YaHei UI", 13, "bold"),
+        ).pack(side=tk.LEFT)
+        tk.Button(
+            header,
+            text="✕",
+            bg=GLASS_CARD_ALT,
+            fg=TEXT_SECONDARY,
+            bd=0,
+            padx=10,
+            pady=2,
+            font=("Microsoft YaHei UI", 11, "bold"),
+            cursor="hand2",
+            command=self._close_history_window,
+        ).pack(side=tk.RIGHT)
+        if self.history.count() > 0:
+            tk.Button(
+                header,
+                text="重放最新",
+                bg="#8FA8FF",
+                fg="#0E131F",
+                bd=0,
+                padx=12,
+                pady=3,
+                font=("Microsoft YaHei UI", 9, "bold"),
+                cursor="hand2",
+                command=self.replay_latest,
+            ).pack(side=tk.RIGHT, padx=(0, 8))
+
+        list_wrap = tk.Frame(outer, bg=GLASS_BG, padx=14, pady=8)
+        list_wrap.pack(fill=tk.BOTH, expand=True)
+        items = self.history.list_items()
+        if not items:
+            tk.Label(
+                list_wrap,
+                text="还没有收到过桌面大字或涂鸦~",
+                bg=GLASS_BG,
+                fg=TEXT_SECONDARY,
+                font=("Microsoft YaHei UI", 11),
+            ).pack(pady=40)
+        else:
+            canvas = tk.Canvas(list_wrap, bg=GLASS_BG, highlightthickness=0, bd=0)
+            scroll = tk.Scrollbar(list_wrap, orient=tk.VERTICAL, command=canvas.yview)
+            inner = tk.Frame(canvas, bg=GLASS_BG)
+            inner.bind(
+                "<Configure>",
+                lambda _e: canvas.configure(scrollregion=canvas.bbox("all")),
+            )
+            canvas_win = canvas.create_window((0, 0), window=inner, anchor="nw")
+            canvas.bind(
+                "<Configure>",
+                lambda e: canvas.itemconfig(canvas_win, width=e.width),
+            )
+            canvas.configure(yscrollcommand=scroll.set)
+            canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+            scroll.pack(side=tk.RIGHT, fill=tk.Y)
+            win.bind(
+                "<MouseWheel>",
+                lambda e: canvas.yview_scroll(
+                    int(-1 * (e.delta / 120)) if e.delta else 0, "units"
+                ),
+            )
+
+            for idx, item in enumerate(items):
+                actor = str(item.get("actor") or "aion")
+                accent = ACTOR_ACCENTS.get(actor, ACTOR_ACCENTS["aion"])
+                actor_name = str(item.get("actor_name") or actor.upper())
+                ts_str = time.strftime(
+                    "%m-%d %H:%M", time.localtime(float(item.get("ts") or 0))
+                )
+                row = tk.Frame(
+                    inner,
+                    bg=GLASS_CARD,
+                    highlightbackground="#2A364F",
+                    highlightthickness=1,
+                    pady=8,
+                    padx=10,
+                )
+                row.pack(fill=tk.X, pady=4)
+                top_row = tk.Frame(row, bg=GLASS_CARD)
+                top_row.pack(fill=tk.X)
+                tk.Label(
+                    top_row,
+                    text=f"{actor_name} ✦",
+                    bg=GLASS_CARD,
+                    fg=accent,
+                    font=("Microsoft YaHei UI", 10, "bold"),
+                ).pack(side=tk.LEFT)
+                tk.Label(
+                    top_row,
+                    text=ts_str,
+                    bg=GLASS_CARD,
+                    fg=TEXT_SECONDARY,
+                    font=("Microsoft YaHei UI", 9),
+                ).pack(side=tk.LEFT, padx=(8, 0))
+                tk.Button(
+                    top_row,
+                    text="▶ 重放",
+                    bg="#26334D",
+                    fg="#DCE6FF",
+                    bd=0,
+                    padx=10,
+                    pady=2,
+                    font=("Microsoft YaHei UI", 9, "bold"),
+                    cursor="hand2",
+                    command=lambda i=idx: self.replay_item(i),
+                ).pack(side=tk.RIGHT)
+                tk.Label(
+                    row,
+                    text=str(item.get("summary") or ""),
+                    bg=GLASS_CARD,
+                    fg=TEXT_PRIMARY,
+                    font=("Microsoft YaHei UI", 10),
+                    anchor="w",
+                    justify=tk.LEFT,
+                    wraplength=w - 90,
+                ).pack(fill=tk.X, pady=(4, 0))
+
+        apply_frosted_glass(win)
+        win.lift()
+        win.focus_force()
+
 
 # ── Windows system tray ──────────────────────────────────────────────────────
 
@@ -1351,28 +2106,39 @@ class DesktopTrayIcon:
         self,
         *,
         on_open_board: Callable[[], None],
-        on_clear_board: Callable[[], None],
+        on_clear_board: Callable[[], None] | None = None,
         on_test_action: Callable[[str], None],
         on_quit: Callable[[], None],
+        on_clear_doodle: Callable[[], None] | None = None,
+        on_replay_latest: Callable[[], None] | None = None,
+        on_open_history: Callable[[], None] | None = None,
+        get_history_count: Callable[[], int] | None = None,
     ):
         self.on_open_board = on_open_board
-        self.on_clear_board = on_clear_board
+        self.on_clear_board = on_clear_board or on_clear_doodle or (lambda: None)
+        self.on_clear_doodle = on_clear_doodle or on_clear_board or (lambda: None)
         self.on_test_action = on_test_action
         self.on_quit = on_quit
+        self.on_replay_latest = on_replay_latest or on_open_board
+        self.on_open_history = on_open_history or on_open_board
+        self.get_history_count = get_history_count or (lambda: 0)
         self._hwnd = None
         self._hicon = None
         self._ico_path: str | None = None
         self._thread: threading.Thread | None = None
 
-    @staticmethod
-    def menu_items() -> list[tuple[int, str | None]]:
+    def menu_items(self) -> list[tuple[int, str | None]]:
+        hist_count = int(self.get_history_count() or 0)
         return [
             (1001, "打开桌面留言板"),
-            (1002, "擦除屏幕留言板"),
+            (1002, "擦除屏幕留言板/涂鸦"),
+            (1009, "重放上一条涂鸦"),
+            (1010, f"查看涂鸦记录（共 {hist_count} 条）"),
             (0, None),
             (1003, "测试：糊屏留言板"),
             (1004, "测试：提醒休息"),
             (1005, "测试：网易云放歌"),
+            (1011, "测试：屏幕涂鸦"),
             (0, None),
             (1008, "退出桌面互动"),
         ]
@@ -1381,13 +2147,19 @@ class DesktopTrayIcon:
         if cmd == 1001:
             self.on_open_board()
         elif cmd == 1002:
-            self.on_clear_board()
+            self.on_clear_doodle()
+        elif cmd == 1009:
+            self.on_replay_latest()
+        elif cmd == 1010:
+            self.on_open_history()
         elif cmd == 1003:
             self.on_test_action("board")
         elif cmd == 1004:
             self.on_test_action("rest_board")
         elif cmd == 1005:
             self.on_test_action("netease_play")
+        elif cmd == 1011:
+            self.on_test_action("doodle")
         elif cmd == 1008:
             self.on_quit()
 
@@ -1506,8 +2278,10 @@ class CompanionController:
         on_netease_play: Callable[[dict[str, Any]], None] | None = None,
         on_netease_pause: Callable[[], None] | None = None,
         cloudmusic_available: Callable[[], bool] | None = None,
+        on_show_doodle: Callable[[dict[str, Any]], None] | None = None,
     ):
         self._on_show_board = on_show_board
+        self._on_show_doodle = on_show_doodle or on_show_board
         self._on_clear_board = on_clear_board
         self._send_ws = send_ws
         self._http_post = http_post
@@ -1543,8 +2317,9 @@ class CompanionController:
             self._on_netease_play(dict(data))
         elif action == "netease_pause":
             self._on_netease_pause()
-        # Doodle and mouse tug actions belong to later tickets.
-
+        elif action == "doodle":
+            self._on_show_doodle(dict(data))
+        # Mouse tug action belongs to a later ticket (#151).
     def submit_board_reply(self, text: str) -> None:
         clean = str(text or "").strip()
         if not clean:
@@ -1573,6 +2348,12 @@ class CompanionController:
                 "rest_mode": True,
                 "rest_message": "连续肝太久了，立刻站起来去喝水！",
                 "shape": "clock",
+            })
+        elif action == "doodle":
+            payload.update({
+                "action": "doodle",
+                "shape": "heart",
+                "text": "记得喝水呀",
             })
         else:
             return
@@ -1739,15 +2520,20 @@ class DesktopCompanionApp:
         self._stop = threading.Event()
         self.sensor = DesktopSensor()
         self.netease = NeteaseDesktopController()
+        self.graffiti_history = GraffitiHistoryStore()
         self.graffiti = DirectScreenGraffiti(
             self.root,
             on_submit_reply=self._on_user_board_reply,
             on_rest_accepted=self._on_user_rest_accepted,
             get_idle_seconds=self.sensor.get_idle_seconds,
+            history=self.graffiti_history,
         )
         self.controller = CompanionController(
             on_show_board=lambda data: self._enqueue_ui(
                 lambda d=data: self.graffiti.present(d)
+            ),
+            on_show_doodle=lambda data: self._enqueue_ui(
+                lambda d=data: self.graffiti.play_doodle(d)
             ),
             on_clear_board=lambda: self._enqueue_ui(self.graffiti.clear),
             send_ws=self._send_ws,
@@ -1770,8 +2556,12 @@ class DesktopCompanionApp:
         self.tray = DesktopTrayIcon(
             on_open_board=lambda: self.controller.trigger_test_action("rest_board"),
             on_clear_board=lambda: self._enqueue_ui(self.graffiti.clear),
+            on_clear_doodle=lambda: self._enqueue_ui(self.graffiti.clear),
             on_test_action=self.controller.trigger_test_action,
             on_quit=lambda: self._enqueue_ui(self.quit),
+            on_replay_latest=lambda: self._enqueue_ui(self._replay_latest_or_history),
+            on_open_history=lambda: self._enqueue_ui(self.graffiti.open_history_window),
+            get_history_count=self.graffiti_history.count,
         )
         self.ws_client = DesktopWebSocketClient(
             url=WS_URL,
@@ -1801,6 +2591,10 @@ class DesktopCompanionApp:
     def _on_user_rest_accepted(self) -> None:
         self.sensor.active_work_seconds = 0.0
         self._send_ws({"type": "desktop_event", "data": {"kind": "rest_accepted"}})
+
+    def _replay_latest_or_history(self) -> None:
+        if not self.graffiti.replay_latest():
+            self.graffiti.open_history_window()
 
     def _handle_server_message(self, msg: dict[str, Any]) -> None:
         self.controller.handle_server_message(msg)

@@ -88,9 +88,10 @@ def test_desktop_presence_capability_is_default_enabled_and_board_prompt(
     assert "弹板" in prompt
     assert "休息" in prompt
     assert "涂鸦:" in prompt
-    # Unimplemented actions must not be advertised in this ticket.
+    assert "[桌面互动:涂鸦|" in prompt
+    assert "形状或短话" in prompt
+    # Actions owned by later tickets must not be advertised yet.
     assert "[桌面互动:放歌" not in prompt
-    assert "[桌面互动:涂鸦|" not in prompt
     assert "[桌面互动:抢鼠标" not in prompt
 
     excluded = _run(
@@ -170,10 +171,175 @@ def test_board_command_parser_supports_text_shape_and_rest_mode():
     assert parse_desktop_command("") is None
     assert parse_desktop_command("弹板") is None
     assert parse_desktop_command("放歌|稻香 周杰伦") == {"action": "netease_play", "payload": {"keyword": "稻香 周杰伦"}}
-    assert parse_desktop_command("涂鸦|heart") is None
     assert parse_desktop_command("抢鼠标|拔河|别熬夜") is None
     assert resolve_shape_name("狐狸") == "fox"
     assert resolve_shape_name("不存在的形状") == ""
+
+
+def test_doodle_command_parser_supports_preset_aliases_and_text():
+    assert parse_desktop_command("涂鸦|heart") == {
+        "action": "doodle",
+        "payload": {"shape": "heart", "text": ""},
+    }
+    assert parse_desktop_command("涂鸦") == {
+        "action": "doodle",
+        "payload": {"shape": "heart", "text": ""},
+    }
+    clock = parse_desktop_command("屏幕涂鸦|clock|去休息")
+    assert clock["action"] == "doodle"
+    assert clock["payload"] == {"shape": "clock", "text": "去休息"}
+
+    alias = parse_desktop_command("画画|小狐狸|早点睡")
+    assert alias["payload"] == {"shape": "fox", "text": "早点睡"}
+
+    text_only = parse_desktop_command("涂鸦|记得喝水")
+    assert text_only["payload"]["shape"] == "heart"
+    assert text_only["payload"]["text"] == "记得喝水"
+
+    # Ambiguous short phrases that merely contain a shape character stay text.
+    ambiguous = parse_desktop_command("doodle|开心点")
+    assert ambiguous["payload"] == {"shape": "heart", "text": "开心点"}
+
+    for alias, canonical in (
+        ("爱心", "heart"),
+        ("星星", "star"),
+        ("小猫", "cat"),
+        ("波浪", "wave"),
+        ("时钟", "clock"),
+        ("箭头", "arrow"),
+    ):
+        parsed = parse_desktop_command(f"涂鸦|{alias}")
+        assert parsed["payload"]["shape"] == canonical
+
+
+def test_manager_doodle_dispatch_duration_notice_and_toggle(
+    desktop_ws, tmp_path, isolated_data_dir, monkeypatch
+):
+    monkeypatch.setattr(
+        desktop_presence,
+        "_actor_display_name",
+        lambda actor: {"aion": "Aion", "connor": "Connor", "user": "User"}.get(
+            actor, actor
+        ),
+    )
+    mgr = DesktopPresenceManager(state_path=tmp_path / "desktop_presence.json")
+    notices: list[str] = []
+
+    async def save_notice(text: str):
+        notices.append(text)
+
+    cleaned = _run(
+        mgr.process_commands(
+            "看右下角 [桌面互动:涂鸦|clock|去休息][桌面互动:涂鸦|heart]",
+            sender="connor",
+            save_system_message=save_notice,
+        )
+    )
+    assert cleaned == "看右下角"
+    commands = [m for m in desktop_ws.sent if m.get("type") == "desktop_command"]
+    assert len(commands) == 1
+    cmd = commands[0]["data"]
+    assert cmd["action"] == "doodle"
+    assert cmd["actor"] == "connor"
+    assert cmd["actor_name"] == "Connor"
+    assert cmd["shape"] == "clock"
+    assert cmd["text"] == "去休息"
+    assert cmd["strokes"] == PRESET_SHAPES["clock"]
+    assert cmd["color"] == desktop_presence.ACTOR_COLORS["connor"]
+    assert cmd["duration_sec"] == 12.0
+    assert len(notices) == 1
+    assert "在电脑屏幕上画了个时钟" in notices[0]
+    assert "去休息" in notices[0]
+
+    # duration_sec is clamped into the 4..20s window, and shape aliases resolve.
+    desktop_ws.sent.clear()
+    long_res = _run(
+        mgr.execute_action(
+            "doodle",
+            actor="aion",
+            payload={"shape": "狐狸", "text": "早点睡", "duration_sec": 50},
+        )
+    )
+    assert long_res["ok"] is True
+    cmd = next(m["data"] for m in desktop_ws.sent if m.get("type") == "desktop_command")
+    assert cmd["shape"] == "fox"
+    assert cmd["duration_sec"] == 20.0
+    assert cmd["color"] == desktop_presence.ACTOR_COLORS["aion"]
+
+    desktop_ws.sent.clear()
+    short_res = _run(
+        mgr.execute_action(
+            "doodle",
+            actor="aion",
+            payload={"shape": "不存在的形状", "text": "陪着我", "duration_sec": 1},
+        )
+    )
+    assert short_res["ok"] is True
+    cmd = next(m["data"] for m in desktop_ws.sent if m.get("type") == "desktop_command")
+    assert cmd["shape"] == "heart"
+    assert cmd["strokes"] == PRESET_SHAPES["heart"]
+    assert cmd["text"] == "陪着我"
+    assert cmd["duration_sec"] == 4.0
+
+    # Action toggle off: stripped, no dispatch, no notice. Manual/force bypasses it.
+    desktop_ws.sent.clear()
+    notices.clear()
+    mgr.save_config({"enabled_actions": {"doodle": False}})
+    cleaned = _run(
+        mgr.process_commands(
+            "关掉[桌面互动:涂鸦|heart]", sender="aion", save_system_message=save_notice
+        )
+    )
+    assert cleaned == "关掉"
+    assert desktop_ws.sent == []
+    assert notices == []
+    forced = _run(
+        mgr.execute_action(
+            "doodle", actor="aion", payload={"shape": "star"}, force=True
+        )
+    )
+    assert forced["ok"] is True
+    assert any(
+        m.get("type") == "desktop_command" and m["data"]["action"] == "doodle"
+        for m in desktop_ws.sent
+    )
+
+    # Capability off / offline: command is stripped without dispatch or notice.
+    mgr.save_config({"enabled_actions": {"doodle": True}})
+    desktop_ws.sent.clear()
+    notices.clear()
+    capabilities.set_capability_enabled("desktop_presence", False)
+    cleaned = _run(
+        mgr.process_commands(
+            "能力关[桌面互动:涂鸦|heart]", sender="aion", save_system_message=save_notice
+        )
+    )
+    assert cleaned == "能力关"
+    assert desktop_ws.sent == []
+    assert notices == []
+    capabilities.set_capability_enabled("desktop_presence", True)
+
+    ws_manager.disconnect(desktop_ws)
+    desktop_ws.sent.clear()
+    cleaned = _run(
+        mgr.process_commands(
+            "离线[桌面互动:涂鸦|heart]", sender="aion", save_system_message=save_notice
+        )
+    )
+    assert cleaned == "离线"
+    assert desktop_ws.sent == []
+    assert notices == []
+
+
+def test_doodle_command_does_not_touch_doodle_board_store(
+    desktop_ws, tmp_path, isolated_data_dir
+):
+    import doodle_board
+
+    mgr = DesktopPresenceManager(state_path=tmp_path / "desktop_presence.json")
+    with patch.object(doodle_board.doodle_board_store, "add_item") as mock_add:
+        _run(mgr.process_commands("[桌面互动:涂鸦|star|晚安]", sender="aion"))
+    mock_add.assert_not_called()
 
 
 def test_manager_board_action_dispatch_and_notice(
@@ -242,10 +408,10 @@ def test_manager_safely_skips_unimplemented_offline_disabled_and_wrong_sender(
     async def save_notice(text: str):
         notices.append(text)
 
-    # Unknown / not-yet-implemented action: stripped, no dispatch, no notice.
+    # Unknown / later-ticket action: stripped, no dispatch, no notice.
     cleaned = _run(
         mgr.process_commands(
-            "好呀[桌面互动:涂鸦|heart]晚安", sender="aion", save_system_message=save_notice
+            "好呀[桌面互动:抢鼠标|拉拽|别熬夜]晚安", sender="aion", save_system_message=save_notice
         )
     )
     assert cleaned == "好呀晚安"
@@ -595,7 +761,7 @@ def test_routes_trigger_skips_unimplemented_and_offline_actions(route_client):
     ws_manager.set_desktop_state(ws, {"platform": "win32"})
     try:
         skipped = client.post(
-            "/api/desktop-presence/trigger", json={"action": "doodle", "shape": "heart"}
+            "/api/desktop-presence/trigger", json={"action": "mouse_tug"}
         )
         assert skipped.status_code == 200
         assert skipped.json()["ok"] is False
@@ -608,6 +774,68 @@ def test_routes_trigger_skips_unimplemented_and_offline_actions(route_client):
         assert unknown.status_code == 400
     finally:
         ws_manager.disconnect(ws)
+
+
+def test_routes_trigger_doodle_forwards_shape_text_and_duration(
+    route_client, desktop_ws, isolated_data_dir
+):
+    client, mgr = route_client
+    triggered = client.post(
+        "/api/desktop-presence/trigger",
+        json={
+            "action": "doodle",
+            "actor": "connor",
+            "shape": "狐狸",
+            "text": "记得喝水",
+            "duration_sec": 7.5,
+        },
+    )
+    assert triggered.status_code == 200
+    body = triggered.json()
+    assert body["ok"] is True
+    assert body["delivered"] == 1
+    assert body["action"] == "doodle"
+    cmd = next(
+        m["data"] for m in desktop_ws.sent if m.get("type") == "desktop_command"
+    )
+    assert cmd["action"] == "doodle"
+    assert cmd["actor"] == "connor"
+    assert cmd["shape"] == "fox"
+    assert cmd["text"] == "记得喝水"
+    assert cmd["duration_sec"] == 7.5
+    assert cmd["strokes"] == PRESET_SHAPES["fox"]
+
+    # Missing duration uses default 12s; oversized duration is clamped to 20s.
+    desktop_ws.sent.clear()
+    defaulted = client.post(
+        "/api/desktop-presence/trigger",
+        json={"action": "doodle", "shape": "star", "text": "晚安"},
+    )
+    assert defaulted.status_code == 200
+    cmd = next(
+        m["data"] for m in desktop_ws.sent if m.get("type") == "desktop_command"
+    )
+    assert cmd["duration_sec"] == 12.0
+
+    desktop_ws.sent.clear()
+    clamped = client.post(
+        "/api/desktop-presence/trigger",
+        json={"action": "doodle", "shape": "heart", "duration_sec": 99},
+    )
+    assert clamped.status_code == 200
+    cmd = next(
+        m["data"] for m in desktop_ws.sent if m.get("type") == "desktop_command"
+    )
+    assert cmd["duration_sec"] == 20.0
+
+    # Route config persists enabled_actions.doodle.
+    updated = client.put(
+        "/api/desktop-presence/config",
+        json={"enabled_actions": {"doodle": False}},
+    )
+    assert updated.status_code == 200
+    assert updated.json()["config"]["enabled_actions"]["doodle"] is False
+    assert mgr.get_config()["enabled_actions"]["doodle"] is False
 
 
 def test_route_board_reply_forwards_and_empty_text_is_safe(
@@ -715,6 +943,8 @@ def test_tts_stream_and_search_filters_strip_desktop_commands():
 
     assert tts._strip_tags("快去喝水！[桌面互动:抢鼠标|拔河|别熬夜了]") == "快去喝水！"
     assert tts._strip_tags("给你听歌[桌面互动:弹板|去休息") == "给你听歌"
+    assert tts._strip_tags("晚安[桌面互动:涂鸦|star|早点睡]") == "晚安"
+    assert tts._strip_tags("未完[桌面互动:涂鸦|heart") == "未完"
 
     sf = safe_live_stream.KnownCommandStreamFilter()
     out = (
@@ -726,9 +956,28 @@ def test_tts_stream_and_search_filters_strip_desktop_commands():
     )
     assert out == "好的呀早点睡"
 
+    sf_doodle = safe_live_stream.KnownCommandStreamFilter()
+    out_doodle = (
+        sf_doodle.feed("画好了")
+        + sf_doodle.feed("[桌面互")
+        + sf_doodle.feed("动:涂鸦|heart]")
+        + sf_doodle.feed("看屏幕")
+        + sf_doodle.finish()[0]
+    )
+    assert out_doodle == "画好了看屏幕"
+
     wf = web_search.WebCommandStreamFilter()
     wout = wf.feed("看屏幕") + wf.feed("[桌面互") + wf.feed("动:弹板|去休息]") + wf.flush()
     assert wout == "看屏幕"
+
+    wf_doodle = web_search.WebCommandStreamFilter()
+    wout_doodle = (
+        wf_doodle.feed("找一下")
+        + wf_doodle.feed("[桌面互动:涂鸦|")
+        + wf_doodle.feed("clock]")
+        + wf_doodle.flush()
+    )
+    assert wout_doodle == "找一下"
 
     assert strip_tool_commands("你好[桌面互动:弹板|去喝水]呀") == "你好呀"
     assert strip_tool_commands("[桌面互动：弹板|全角冒号]") == ""
