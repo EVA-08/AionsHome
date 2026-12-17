@@ -6647,7 +6647,7 @@ function replaceSubPageFrame(frame) {
 function getSubPageFrame(url) {
   const path = subPagePath(url);
   if (!isPersistentSubPage(path)) {
-    transientSubPageFrame.sandbox.toggle('allow-downloads', ['/chat', '/album', '/theater'].includes(path)
+    transientSubPageFrame.sandbox.toggle('allow-downloads', ['/chat', '/album', '/theater', '/billiards'].includes(path)
       && new URL(url, location.origin).origin === location.origin);
     if (transientSubPageFrame.dataset.startupFrame === '1'
         && transientSubPageFrame.src === new URL(url, location.origin).href) {
