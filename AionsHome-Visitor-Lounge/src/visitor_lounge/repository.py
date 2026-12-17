@@ -10,6 +10,7 @@ from visitor_lounge.database import Database, utc_now
 from visitor_lounge.models import (
     DeliveryStatus,
     GenerationJobRecord,
+    HostId,
     Message,
     MessageSource,
     RuntimeResourceState,
@@ -81,6 +82,7 @@ def _message_from_row(row: sqlite3.Row | tuple[object, ...]) -> Message:
         created_at=datetime.fromisoformat(str(row[4])),
         source=str(row[5]),  # type: ignore[arg-type]
         delivery_status=str(row[6]),  # type: ignore[arg-type]
+        host_id=None if len(row) <= 7 or row[7] is None else str(row[7]),  # type: ignore[arg-type]
     )
 
 
@@ -106,6 +108,7 @@ def _insert_message(
     *,
     source: MessageSource = "web",
     delivery_status: DeliveryStatus = "accepted",
+    host_id: HostId | None = None,
 ) -> Message:
     message = Message(
         id=str(uuid4()),
@@ -115,12 +118,13 @@ def _insert_message(
         created_at=created_at,
         source=source,
         delivery_status=delivery_status,
+        host_id=host_id,
     )
     conn.execute(
         """
         INSERT INTO messages
-            (id, visitor_id, sender, content, created_at, source, delivery_status)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+            (id, visitor_id, sender, content, created_at, source, delivery_status, host_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             message.id,
@@ -130,6 +134,7 @@ def _insert_message(
             _timestamp(message.created_at),
             message.source,
             message.delivery_status,
+            message.host_id,
         ),
     )
     return message
@@ -159,6 +164,7 @@ class MessageRepository:
         created_at: datetime | None = None,
         source: MessageSource = "web",
         delivery_status: DeliveryStatus = "accepted",
+        host_id: HostId | None = None,
     ) -> Message:
         timestamp = created_at or utc_now()
         with self._database.transaction(immediate=True) as conn:
@@ -171,6 +177,7 @@ class MessageRepository:
                     timestamp,
                     source=source,
                     delivery_status=delivery_status,
+                    host_id=host_id,
                 )
             except sqlite3.IntegrityError as exc:
                 exists = conn.execute(
@@ -189,6 +196,7 @@ class MessageRepository:
         created_at: datetime | None = None,
         source: MessageSource = "web",
         delivery_status: DeliveryStatus = "accepted",
+        host_id: HostId | None = None,
     ) -> Message:
         return self.append(
             visitor_id,
@@ -197,6 +205,7 @@ class MessageRepository:
             created_at=created_at,
             source=source,
             delivery_status=delivery_status,
+            host_id=host_id,
         )
 
     def recent(self, visitor_id: str, limit: int = 10) -> list[Message]:
@@ -208,7 +217,7 @@ class MessageRepository:
             rows = conn.execute(
                 """
                 SELECT id, visitor_id, sender, content, created_at,
-                       source, delivery_status
+                       source, delivery_status, host_id
                 FROM messages
                 WHERE visitor_id = ? AND delivery_status = 'accepted'
                 ORDER BY created_at DESC, rowid DESC
@@ -243,7 +252,7 @@ class MessageRepository:
                 rows = conn.execute(
                     """
                     SELECT id, visitor_id, sender, content, created_at,
-                           source, delivery_status
+                           source, delivery_status, host_id
                     FROM messages
                     WHERE visitor_id = ? AND rowid > ?
                     ORDER BY rowid
@@ -255,7 +264,7 @@ class MessageRepository:
                 rows = conn.execute(
                     """
                     SELECT id, visitor_id, sender, content, created_at,
-                           source, delivery_status
+                           source, delivery_status, host_id
                     FROM messages
                     WHERE visitor_id = ?
                     ORDER BY rowid DESC
@@ -612,7 +621,8 @@ class VisitorRepository:
                        COALESCE(model_calls.usage_reported, 0),
                        COALESCE(model_calls.input_tokens, 0),
                        COALESCE(model_calls.output_tokens, 0),
-                       generation_jobs.created_at, generation_jobs.finished_at
+                       generation_jobs.created_at, generation_jobs.finished_at,
+                       COALESCE(generation_jobs.host_id, 'connor')
                 FROM generation_jobs
                 LEFT JOIN model_calls ON model_calls.job_id = generation_jobs.id
                 WHERE {predicate}
@@ -637,6 +647,7 @@ class VisitorRepository:
             finished_at=(
                 None if row[12] is None else datetime.fromisoformat(str(row[12]))
             ),
+            host_id=str(row[13]),  # type: ignore[arg-type]
         )
 
     def encrypted_keys_for_visitor(self, visitor_id: str) -> list[tuple[bytes, str]]:
@@ -927,7 +938,7 @@ class BackgroundRepository:
             rows = conn.execute(
                 """
                 SELECT id, visitor_id, sender, content, created_at,
-                       source, delivery_status
+                       source, delivery_status, host_id
                 FROM messages
                 WHERE visitor_id = ? AND sender = 'visitor' AND rowid > ?
                   AND delivery_status = 'accepted'
@@ -990,7 +1001,7 @@ class BackgroundRepository:
             rows = conn.execute(
                 """
                 SELECT id, visitor_id, sender, content, created_at,
-                       source, delivery_status
+                       source, delivery_status, host_id
                 FROM messages
                 WHERE visitor_id = ? AND rowid BETWEEN ? AND ?
                   AND delivery_status = 'accepted'

@@ -282,3 +282,161 @@ def test_talk_to_host_treats_blank_request_id_as_omitted():
     )
 
     assert result == {"status": "visitor_paused"}
+
+
+def test_bridge_supports_actor_id_and_streams_host_reply(tmp_path):
+    import json
+
+    import pytest
+
+    token_path = tmp_path / "bridge.key"
+    token_path.write_text("bridge-secret", encoding="utf-8")
+    seen_payloads = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        seen_payloads.append((request.url.path, body, request.headers["Authorization"]))
+        if request.url.path.endswith("/host-context"):
+            return httpx.Response(200, json={"trusted_home_context_blocks": []})
+        if request.url.path.endswith("/host-reply"):
+            if body.get("prompt") == "trigger-error":
+                return httpx.Response(
+                    200,
+                    content=b'{"kind":"error","detail":"upstream failed"}\n',
+                )
+            lines = (
+                '{"kind":"text","text":"你好，我是 Aion。"}\n'
+                '{"kind":"text","text":"<<LOUNGE_ACTION:closing>>"}\n'
+                '{"kind":"usage","usage":{"input_tokens":12,"output_tokens":7}}\n'
+                '{"kind":"done"}\n'
+            ).encode("utf-8")
+            return httpx.Response(200, content=lines)
+        return httpx.Response(200, json={"ok": True})
+
+    bridge = HomeContextBridge(token_path, transport=httpx.MockTransport(handler))
+
+    async def scenario():
+        await bridge.fetch("hello", [], actor_id="aion")
+        chunks = [
+            chunk
+            async for chunk in bridge.stream_host_reply(
+                actor_id="aion",
+                prompt="prompt-for-aion",
+            )
+        ]
+        assert [c.text for c in chunks if c.kind == "text"] == ["你好，我是 Aion。"]
+        assert [dict(c.usage) for c in chunks if c.kind == "usage"] == [
+            {"input_tokens": 12, "output_tokens": 7}
+        ]
+        assert chunks[-1].kind == "completed"
+        assert chunks[-1].action == "closing"
+
+        with pytest.raises(RuntimeError, match="upstream failed"):
+            async for _ in bridge.stream_host_reply(
+                actor_id="aion",
+                prompt="trigger-error",
+            ):
+                pass
+
+    asyncio.run(scenario())
+    assert seen_payloads[0][0] == "/api/internal/lounge/host-context"
+    assert seen_payloads[0][1]["actor_id"] == "aion"
+    assert seen_payloads[1][0] == "/api/internal/lounge/host-reply"
+    assert seen_payloads[1][1] == {
+        "actor_id": "aion",
+        "prompt": "prompt-for-aion",
+        "developer_instructions": seen_payloads[1][1]["developer_instructions"],
+    }
+    assert "Visitor Lounge" in seen_payloads[1][1]["developer_instructions"]
+    assert seen_payloads[1][2] == "Bearer bridge-secret"
+    assert seen_payloads[2][1]["prompt"] == "trigger-error"
+
+
+def test_stream_host_reply_enforces_visibility_errors_and_status(tmp_path):
+    import json
+
+    import pytest
+
+    token_path = tmp_path / "bridge.key"
+
+    async def collect(prompt, *, body=None, status=200, content=None, actor="aion"):
+        token_path.write_text("bridge-secret", encoding="utf-8")
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/host-reply"):
+                if content is not None:
+                    return httpx.Response(status, content=content)
+                return httpx.Response(status, json=body)
+            return httpx.Response(200, json={})
+
+        bridge = HomeContextBridge(token_path, transport=httpx.MockTransport(handler))
+        return [
+            chunk
+            async for chunk in bridge.stream_host_reply(
+                actor_id=actor, prompt=prompt
+            )
+        ]
+
+    async def scenario():
+        no_output = (
+            '{"kind":"text","text":"<<LOUNGE_ACTION:continue>>"}\n'
+            '{"kind":"done"}\n'
+        ).encode("utf-8")
+        with pytest.raises(RuntimeError, match="no visible output"):
+            await collect("empty", content=no_output)
+
+        suspend_only = (
+            '{"kind":"text","text":"<<LOUNGE_ACTION:suspend>>"}\n'
+            '{"kind":"done"}\n'
+        ).encode("utf-8")
+        chunks = await collect("suspend", content=suspend_only)
+        assert [c for c in chunks if c.kind == "completed"][-1].action == "suspend"
+        assert [c.text for c in chunks if c.kind == "text"] == []
+
+        with pytest.raises(RuntimeError, match="HTTP 503"):
+            await collect("down", status=503, body={"detail": "down"})
+
+        long_text = "字" * 900
+        lines = (
+            json.dumps({"kind": "text", "text": long_text}, ensure_ascii=False)
+            + "\n"
+            + '{"kind":"usage","usage":{"input_tokens":3,"output_tokens":4}}\n'
+            + '{"kind":"done"}\n'
+        ).encode("utf-8")
+        capped = await collect("long", content=lines)
+        visible = "".join(c.text for c in capped if c.kind == "text")
+        assert len(visible) == 800
+        assert visible.startswith("字" * 800)
+        assert capped[-1].kind == "completed"
+        assert all(len(c.text) <= 800 for c in capped if c.kind == "text")
+
+        marker_split = (
+            '{"kind":"text","text":"你好<"}\n'
+            '{"kind":"text","text":"<LOUNGE_ACTION:closing>>"}\n'
+            '{"kind":"done"}\n'
+        ).encode("utf-8")
+        split = await collect("split", content=marker_split)
+        assert "".join(c.text for c in split if c.kind == "text") == "你好"
+        assert split[-1].action == "closing"
+
+        token_path.unlink()
+        bridge = HomeContextBridge(token_path)
+        with pytest.raises(RuntimeError, match="token unavailable"):
+            async for _ in bridge.stream_host_reply(actor_id="aion", prompt="x"):
+                pass
+
+        token_path.write_text("", encoding="utf-8")
+        with pytest.raises(RuntimeError, match="token unavailable"):
+            async for _ in bridge.stream_host_reply(actor_id="aion", prompt="x"):
+                pass
+
+    asyncio.run(scenario())
+
+
+def test_talk_to_host_rejects_unknown_host_before_message_validation():
+    service = object.__new__(McpLoungeService)
+    result = asyncio.run(service.talk_to_host("visitor-1", "x" * 600, host="nobody"))
+    assert result == {
+        "status": "invalid_host",
+        "message": "所选接待者不存在或暂未开放。",
+    }

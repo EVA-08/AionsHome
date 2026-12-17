@@ -374,3 +374,99 @@ def test_mcp_server_publishes_chatgpt_oauth_metadata(tmp_path, database):
     assert request_id_schema["type"] == "string"
     assert request_id_schema["default"] == ""
     assert "request_id" not in talk.parameters["required"]
+    host_schema = talk.parameters["properties"]["host"]
+    assert host_schema["type"] == "string"
+    assert host_schema["default"] == ""
+    assert "host" not in talk.parameters["required"]
+
+
+def test_mcp_exposes_hosts_and_rejects_unknown_or_disabled_host(tmp_path, database):
+    from dataclasses import replace
+
+    from visitor_lounge.container import Container
+    from visitor_lounge.mcp_service import McpLoungeService
+    from visitor_lounge.models import GenerationJobRecord
+    from visitor_lounge.repository import MessageRepository
+    from visitor_lounge.turn_coordinator import VisitorTurnCoordinator
+    from visitor_lounge.visitor_service import VisitorService
+
+    class NoCallAdapter:
+        async def generate(self, _request):
+            raise AssertionError("host metadata test must not call the model")
+            yield
+
+    settings = _settings(tmp_path, database)
+    (tmp_path / "config").mkdir(exist_ok=True)
+    (tmp_path / "config" / "persona.md").write_text("Host persona", "utf-8")
+    database.initialize()
+    visitors = VisitorRepository(database)
+    visitor_id = visitors.create_unclaimed_visitor()
+    visitors.claim_name(visitor_id, "Host Visitor", "test")
+
+    container = Container(
+        settings=settings,
+        database=database,
+        codex_adapter=NoCallAdapter(),
+        clock=lambda: NOW,
+    )
+    service = VisitorService(container)
+    coordinator = VisitorTurnCoordinator(service)
+    lounge = McpLoungeService(container, service, coordinator)
+
+    info = lounge.get_lounge_info(visitor_id)
+    assert info["default_host"] == "connor"
+    assert info["available_hosts"] == [
+        {"id": "connor", "name": settings.host_display_name},
+        {"id": "aion", "name": settings.standby_display_name},
+    ]
+    invalid = asyncio.run(
+        lounge.talk_to_host(visitor_id, "find host", host="nobody")
+    )
+    assert invalid["status"] == "invalid_host"
+    assert invalid["message"] == "所选接待者不存在或暂未开放。"
+    assert [host["id"] for host in invalid["available_hosts"]] == ["connor", "aion"]
+
+    messages = MessageRepository(database)
+    messages.append(visitor_id, "visitor", "找 Aion", created_at=NOW, host_id="aion")
+    messages.append(visitor_id, "host", "Aion 回复", created_at=NOW, host_id="aion")
+    messages.append(visitor_id, "host", "旧回复", created_at=NOW, host_id=None)
+    visit_state = lounge.get_visit_state(visitor_id)
+    assert [
+        (m["sender"], m["host_id"], m["host_name"])
+        for m in visit_state["messages"]
+    ] == [
+        ("visitor", "aion", None),
+        ("host", "aion", settings.standby_display_name),
+        ("host", "connor", settings.host_display_name),
+    ]
+
+    disabled_settings = replace(settings, aion_chat_enabled=False)
+    disabled_container = Container(
+        settings=disabled_settings,
+        database=database,
+        codex_adapter=NoCallAdapter(),
+        clock=lambda: NOW,
+    )
+    disabled_service = VisitorService(disabled_container)
+    disabled_lounge = McpLoungeService(
+        disabled_container,
+        disabled_service,
+        VisitorTurnCoordinator(disabled_service),
+    )
+    disabled_info = disabled_lounge.get_lounge_info(visitor_id)
+    assert [host["id"] for host in disabled_info["available_hosts"]] == ["connor"]
+    disabled_invalid = asyncio.run(
+        disabled_lounge.talk_to_host(visitor_id, "find aion", host="aion")
+    )
+    assert disabled_invalid["status"] == "invalid_host"
+    assert [host["id"] for host in disabled_invalid["available_hosts"]] == ["connor"]
+
+    payload_job = lounge._job_payload(
+        GenerationJobRecord(
+            id="job", request_id="req", visitor_id=visitor_id, message_id=None,
+            response_message_id=None, status="completed", visible_text="hi",
+            action=None, usage_reported=False, input_tokens=0, output_tokens=0,
+            created_at=NOW, finished_at=NOW, host_id="aion",
+        )
+    )
+    assert payload_job["host_id"] == "aion"

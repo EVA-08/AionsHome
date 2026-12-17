@@ -872,7 +872,7 @@ class GenerationScheduler:
         with self.database.transaction(immediate=True) as conn:
             row = conn.execute(
                 """
-                SELECT visible_text, response_message_id
+                SELECT visible_text, response_message_id, COALESCE(host_id, 'connor')
                 FROM generation_jobs
                 WHERE id = ? AND visitor_id = ?
                 """,
@@ -890,6 +890,7 @@ class GenerationScheduler:
                     str(row[0]),
                     now,
                     source=source,
+                    host_id=str(row[2]),  # type: ignore[arg-type]
                 )
                 response_message_id = response.id
             conn.execute(

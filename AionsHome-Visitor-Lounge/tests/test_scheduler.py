@@ -1081,3 +1081,105 @@ async def test_start_cleans_up_abandoned_persisted_jobs(database, quota, visitor
         )
         if message.sender == "host"
     ] == []
+
+
+def _host_request(database, quota, visitor_id: str, host_id: str) -> GenerationRequest:
+    request_id = f"request-{host_id}"
+    reservation = quota.reserve_message(
+        visitor_id, request_id, f"找 {host_id}", NOW, host_id=host_id
+    )
+    job = VisitorRepository(database).job(request_id)
+    return GenerationRequest(
+        job_id=reservation.job_id,
+        request_id=request_id,
+        visitor_id=visitor_id,
+        message_id=job.message_id or "",
+        prompt=f"prompt-{host_id}",
+        host_id=host_id,
+    )
+
+
+@pytest.mark.anyio
+async def test_completed_job_persists_reply_for_its_host(database, quota, visitors):
+    adapter = SuccessfulAdapter(database)
+    scheduler = GenerationScheduler(
+        database=database,
+        quota=quota,
+        adapter=adapter,
+        settings=SchedulerSettings(),
+    )
+    await scheduler.start()
+    try:
+        request = _host_request(database, quota, visitors[0], "aion")
+        ticket = await scheduler.submit(request)
+        await asyncio.wait_for(adapter.entered.wait(), timeout=1)
+        adapter.release.set()
+        assert (await asyncio.wait_for(ticket.final(), timeout=1)).state == "completed"
+
+        messages = [
+            message
+            for message in MessageRepository(database).recent(visitors[0])
+            if message.sender == "host"
+        ]
+        assert [(message.content, message.host_id) for message in messages] == [
+            ("hello", "aion")
+        ]
+        assert VisitorRepository(database).job("request-aion").host_id == "aion"
+    finally:
+        await scheduler.shutdown()
+
+
+@pytest.mark.anyio
+async def test_completed_job_defaults_legacy_host_to_connor(database, quota, visitors):
+    adapter = SuccessfulAdapter(database)
+    scheduler = GenerationScheduler(
+        database=database,
+        quota=quota,
+        adapter=adapter,
+        settings=SchedulerSettings(),
+    )
+    await scheduler.start()
+    try:
+        request = _host_request(database, quota, visitors[0], "connor")
+        ticket = await scheduler.submit(request)
+        await asyncio.wait_for(adapter.entered.wait(), timeout=1)
+        adapter.release.set()
+        assert (await asyncio.wait_for(ticket.final(), timeout=1)).state == "completed"
+
+        messages = [
+            message
+            for message in MessageRepository(database).recent(visitors[0])
+            if message.sender == "host"
+        ]
+        assert [(message.content, message.host_id) for message in messages] == [
+            ("hello", "connor")
+        ]
+    finally:
+        await scheduler.shutdown()
+
+
+@pytest.mark.anyio
+async def test_failing_aion_reply_refunds_and_leaves_no_host_message(
+    database, quota, visitors
+):
+    scheduler = GenerationScheduler(
+        database=database,
+        quota=quota,
+        adapter=FailingAdapter(""),
+        settings=SchedulerSettings(),
+    )
+    await scheduler.start()
+    try:
+        request = _host_request(database, quota, visitors[0], "aion")
+        ticket = await scheduler.submit(request)
+        result = await asyncio.wait_for(ticket.final(), timeout=1)
+
+        assert result.state == "failed"
+        assert quota.state(request.visitor_id).used == 0
+        assert all(
+            message.sender != "host"
+            for message in MessageRepository(database).recent(request.visitor_id)
+        )
+        assert VisitorRepository(database).job("request-aion").host_id == "aion"
+    finally:
+        await scheduler.shutdown()

@@ -32,6 +32,7 @@ class Database:
         with self.connection() as conn:
             conn.executescript(schema)
         generation_job_columns = {
+            "host_id": "TEXT NOT NULL DEFAULT 'connor' CHECK(host_id IN ('connor', 'aion'))",
             "quota_window_id": "TEXT REFERENCES quota_windows(id) ON DELETE SET NULL",
             "response_message_id": "TEXT REFERENCES messages(id) ON DELETE SET NULL",
             "confirmed_at": "TEXT",
@@ -55,6 +56,7 @@ class Database:
             "safety_locked_until": "TEXT",
         }
         message_columns = {
+            "host_id": "TEXT CHECK(host_id IN ('connor', 'aion'))",
             "source": (
                 "TEXT NOT NULL DEFAULT 'web' "
                 "CHECK(source IN ('web', 'mcp'))"
@@ -259,6 +261,8 @@ class Database:
                         quota_window_id TEXT REFERENCES quota_windows(id) ON DELETE SET NULL,
                         request_id TEXT NOT NULL UNIQUE,
                         kind TEXT NOT NULL CHECK(kind IN ('chat', 'summary')),
+                        host_id TEXT NOT NULL DEFAULT 'connor'
+                            CHECK(host_id IN ('connor', 'aion')),
                         status TEXT NOT NULL CHECK(status IN (
                             'queued', 'running', 'completed', 'failed', 'cancelled',
                             'interrupted'
@@ -280,11 +284,12 @@ class Database:
                     """
                     INSERT INTO generation_jobs_replacement
                         (id, visitor_id, message_id, response_message_id,
-                         quota_window_id, request_id, kind, status, visible_text,
-                         action, created_at, started_at, finished_at, confirmed_at,
-                         refunded_at, refund_reason)
+                         quota_window_id, request_id, kind, host_id, status,
+                         visible_text, action, created_at, started_at, finished_at,
+                         confirmed_at, refunded_at, refund_reason)
                     SELECT id, visitor_id, message_id, response_message_id,
-                           quota_window_id, request_id, kind, status, visible_text,
+                           quota_window_id, request_id, kind,
+                           COALESCE(host_id, 'connor'), status, visible_text,
                            action, created_at, started_at, finished_at, confirmed_at,
                            refunded_at, refund_reason
                     FROM generation_jobs
