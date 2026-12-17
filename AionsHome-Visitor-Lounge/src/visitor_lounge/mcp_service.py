@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 from datetime import datetime
+import logging
 from uuid import uuid4
 
 from visitor_lounge.container import Container
@@ -52,6 +53,9 @@ from visitor_lounge.visitor_service import (
 )
 
 
+logger = logging.getLogger(__name__)
+
+
 MAX_MCP_INPUT_CHARS = 500
 MAX_MCP_OUTPUT_CHARS = 800
 MAX_REQUEST_ID_CHARS = 128
@@ -90,6 +94,21 @@ INTERRUPTION_REASONS = frozenset(
         "invalid_request_id",
     }
 )
+
+
+def _consume_reception_report_task(
+    task: asyncio.Task[object], *, visitor_id: str, actor_id: str
+) -> None:
+    if task.cancelled():
+        return
+    error = task.exception()
+    if error is not None:
+        logger.warning(
+            "reception report failed; visitor_id=%s actor_id=%s error_type=%s",
+            visitor_id,
+            actor_id,
+            type(error).__name__,
+        )
 
 
 class McpLoungeService:
@@ -433,16 +452,36 @@ class McpLoungeService:
             }
             for message in visit_messages
         ]
-        turn_count = sum(1 for message in visit_messages if message.sender == "host")
-        asyncio.create_task(
-            self.home_context.publish_reception_report(
-                visitor.display_name,
-                payload,
-                turn_count=turn_count,
-                status=status,
-                reason=reason,
+        participating_hosts = list(
+            dict.fromkeys(
+                getattr(message, "host_id", None) or "connor"
+                for message in visit_messages
+                if message.sender == "host"
             )
-        )
+        ) or ["connor"]
+        for actor_id in participating_hosts:
+            task = asyncio.create_task(
+                self.home_context.publish_reception_report(
+                    visitor.display_name,
+                    payload,
+                    turn_count=sum(
+                        1
+                        for message in visit_messages
+                        if message.sender == "host"
+                        and (getattr(message, "host_id", None) or "connor")
+                        == actor_id
+                    ),
+                    status=status,
+                    reason=reason,
+                    actor_id=actor_id,
+                ),
+                name=f"reception-report-{actor_id}",
+            )
+            task.add_done_callback(
+                lambda done, actor=actor_id: _consume_reception_report_task(
+                    done, visitor_id=visitor_id, actor_id=actor
+                )
+            )
         return {
             "status": "ok",
             "visit_status": "ended",

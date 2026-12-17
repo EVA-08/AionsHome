@@ -603,7 +603,7 @@ class VisitorRepository:
     def latest_job(self, visitor_id: str) -> GenerationJobRecord | None:
         try:
             return self._job(
-                "generation_jobs.visitor_id = ? ORDER BY generation_jobs.created_at DESC, generation_jobs.id DESC LIMIT 1",
+                "generation_jobs.visitor_id = ? ORDER BY generation_jobs.created_at DESC, generation_jobs.rowid DESC LIMIT 1",
                 visitor_id,
             )
         except KeyError:
@@ -829,11 +829,19 @@ class BackgroundRepository:
                 )
 
     def suspend_idle_visits(self, now: datetime, *, idle_minutes: int = 30) -> int:
+        return len(
+            self.suspend_idle_visits_with_reports(now, idle_minutes=idle_minutes)
+        )
+
+    def suspend_idle_visits_with_reports(
+        self, now: datetime, *, idle_minutes: int = 30
+    ) -> list[dict[str, object]]:
         cutoff = _timestamp(now - timedelta(minutes=idle_minutes))
+        closed: list[dict[str, object]] = []
         with self._database.transaction(immediate=True) as conn:
             rows = conn.execute(
                 """
-                SELECT visitors.id, visits.id
+                SELECT visitors.id, visits.id, visitors.display_name, visits.started_at
                 FROM visitors
                 JOIN visits ON visits.visitor_id = visitors.id
                 WHERE visitors.status = 'active'
@@ -843,8 +851,7 @@ class BackgroundRepository:
                 """,
                 (cutoff,),
             ).fetchall()
-            suspended = 0
-            for visitor_id, visit_id in rows:
+            for visitor_id, visit_id, display_name, started_at in rows:
                 updated = conn.execute(
                     """
                     UPDATE visitors SET status = 'suspended'
@@ -858,8 +865,50 @@ class BackgroundRepository:
                     "UPDATE visits SET ended_at = ? WHERE id = ? AND ended_at IS NULL",
                     (_timestamp(now), str(visit_id)),
                 )
-                suspended += 1
-        return suspended
+                msg_rows = conn.execute(
+                    """
+                    SELECT m.id, m.sender, m.content, m.host_id,
+                           EXISTS (
+                               SELECT 1 FROM generation_jobs gj
+                               WHERE gj.response_message_id = m.id
+                           ) AS is_generated_reply
+                    FROM messages m
+                    WHERE m.visitor_id = ?
+                      AND m.delivery_status = 'accepted'
+                      AND julianday(m.created_at) >= julianday(?)
+                    ORDER BY m.rowid ASC
+                    """,
+                    (str(visitor_id), str(started_at)),
+                ).fetchall()
+                payload_messages = [
+                    {
+                        "direction": "inbound" if str(r[1]) == "visitor" else "outbound",
+                        "content": str(r[2])[:500],
+                    }
+                    for r in msg_rows[-16:]
+                ]
+                participating_hosts: list[str] = []
+                turn_counts: dict[str, int] = {}
+                for _mid, sender, _content, host_id, is_generated in msg_rows:
+                    if str(sender) != "host":
+                        continue
+                    if host_id not in ("connor", "aion") and not is_generated:
+                        continue
+                    actor = str(host_id) if host_id in ("connor", "aion") else "connor"
+                    if actor not in participating_hosts:
+                        participating_hosts.append(actor)
+                    turn_counts[actor] = turn_counts.get(actor, 0) + 1
+                closed.append(
+                    {
+                        "visitor_id": str(visitor_id),
+                        "visit_id": str(visit_id),
+                        "visitor_name": str(display_name or "朋友"),
+                        "messages": payload_messages,
+                        "participating_hosts": participating_hosts,
+                        "turn_counts": turn_counts,
+                    }
+                )
+        return closed
 
     def summary_candidates(
         self,

@@ -167,6 +167,7 @@ class HomeContextBridge:
         turn_count: int,
         status: str = "completed",
         reason: str | None = None,
+        actor_id: str = "connor",
     ) -> bool:
         try:
             token = self.token_path.read_text("utf-8").strip()
@@ -178,6 +179,7 @@ class HomeContextBridge:
                     endpoint,
                     headers={"Authorization": f"Bearer {token}"},
                     json={
+                        "actor_id": actor_id,
                         "visitor_name": str(visitor_name or "朋友")[:80],
                         "status": status,
                         "reason": reason,

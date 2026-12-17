@@ -860,3 +860,10 @@ def test_legacy_host_messages_map_to_connor_and_disabled_aion_is_rejected(lounge
     assert chat_page.status_code == 200
     assert "reception-choice" not in chat_page.text
     assert "暂未开放" in chat_page.text
+
+
+def test_visitor_app_fallback_background_wires_idle_reports(lounge):
+    app = lounge["client"].app
+    background = app.state.background
+    assert background is app.state.container.background
+    assert background._on_idle_visit_ended is not None
