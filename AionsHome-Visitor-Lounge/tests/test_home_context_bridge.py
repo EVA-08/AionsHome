@@ -1,4 +1,6 @@
 import asyncio
+import json
+import logging
 
 import httpx
 from types import SimpleNamespace
@@ -67,9 +69,11 @@ def test_bridge_posts_reception_report(tmp_path):
     token_path = tmp_path / "bridge.key"
     token_path.write_text("bridge-secret", encoding="utf-8")
     captured = []
+    payloads = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         captured.append(request)
+        payloads.append(json.loads(request.content.decode("utf-8")))
         return httpx.Response(200, json={"ok": True})
 
     bridge = HomeContextBridge(token_path, transport=httpx.MockTransport(handler))
@@ -80,8 +84,20 @@ def test_bridge_posts_reception_report(tmp_path):
             turn_count=1,
         )
     )
+    ok_aion = asyncio.run(
+        bridge.publish_reception_report(
+            "来访朋友",
+            [{"direction": "inbound", "content": "你好"}],
+            turn_count=2,
+            actor_id="aion",
+        )
+    )
     assert ok is True
+    assert ok_aion is True
     assert captured[0].url.path.endswith("/api/internal/lounge/reception-report")
+    assert payloads[0]["actor_id"] == "connor"
+    assert payloads[1]["actor_id"] == "aion"
+    assert payloads[1]["turn_count"] == 2
 
 
 def test_bridge_defaults_to_aionshome_runtime_port(tmp_path):
@@ -440,3 +456,105 @@ def test_talk_to_host_rejects_unknown_host_before_message_validation():
         "status": "invalid_host",
         "message": "所选接待者不存在或暂未开放。",
     }
+
+
+def test_publish_idle_visit_report_isolates_failed_hosts():
+    from visitor_lounge.container import publish_idle_visit_report
+
+    published = []
+
+    async def publish(visitor_name, messages, *, turn_count, status, reason, actor_id):
+        published.append((actor_id, turn_count, status, reason))
+        if actor_id == "aion":
+            raise RuntimeError("private visit text must not leak")
+        return True
+
+    bridge = SimpleNamespace(publish_reception_report=publish)
+    item = {
+        "visitor_name": "来访朋友",
+        "messages": [{"direction": "inbound", "content": "你好"}],
+        "participating_hosts": ["aion", "connor"],
+        "turn_counts": {"aion": 1, "connor": 2},
+    }
+
+    asyncio.run(publish_idle_visit_report(bridge, item))
+
+    assert published == [
+        ("aion", 1, "completed", None),
+        ("connor", 2, "completed", None),
+    ]
+
+
+def test_end_visit_publishes_per_host_reports_and_isolates_failures(caplog):
+    async def scenario():
+        service = object.__new__(McpLoungeService)
+        visitor = SimpleNamespace(display_name="来访朋友", status="active")
+        service.visitor_service = SimpleNamespace(
+            effective_visitor=lambda _visitor_id: visitor,
+            end_visit=lambda _visitor_id: None,
+        )
+        service._unavailable = lambda _visitor: None
+        service.messages = SimpleNamespace(
+            timeline=lambda *_args, **_kwargs: [
+                SimpleNamespace(sender="visitor", content="你好", host_id="aion"),
+                SimpleNamespace(sender="host", content="Aion 回复", host_id="aion"),
+                SimpleNamespace(sender="host", content="Connor 回复", host_id="connor"),
+                SimpleNamespace(sender="host", content="Aion 再回复", host_id="aion"),
+                SimpleNamespace(sender="host", content="旧回复", host_id=None),
+            ]
+        )
+        service._visit_start_after = {"visitor-1": "start-message"}
+        reports = []
+
+        async def publish(visitor_name, payload, *, turn_count, status, reason, actor_id):
+            reports.append((actor_id, turn_count, status, reason))
+            if actor_id == "aion":
+                raise RuntimeError("private visit content 你好 must not leak")
+            return True
+
+        service.home_context = SimpleNamespace(publish_reception_report=publish)
+
+        with caplog.at_level(logging.WARNING):
+            result = await service.end_visit("visitor-1")
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+
+        assert result["visit_status"] == "ended"
+        assert reports == [
+            ("aion", 2, "completed", None),
+            ("connor", 2, "completed", None),
+        ]
+        assert "aion" in caplog.text
+        assert "RuntimeError" in caplog.text
+        assert "你好" not in caplog.text
+
+    asyncio.run(scenario())
+
+
+def test_end_visit_default_report_uses_connor_actor_and_turn_count():
+    async def scenario():
+        service = object.__new__(McpLoungeService)
+        visitor = SimpleNamespace(display_name="来访朋友", status="active")
+        service.visitor_service = SimpleNamespace(
+            effective_visitor=lambda _visitor_id: visitor,
+            end_visit=lambda _visitor_id: None,
+        )
+        service._unavailable = lambda _visitor: None
+        service.messages = SimpleNamespace(
+            timeline=lambda *_args, **_kwargs: [
+                SimpleNamespace(sender="host", content="欢迎"),
+            ]
+        )
+        service._visit_start_after = {"visitor-1": "start-message"}
+        service.home_context = SimpleNamespace(
+            publish_reception_report=AsyncMock(return_value=True)
+        )
+
+        await service.end_visit("visitor-1")
+        await asyncio.sleep(0)
+
+        report = service.home_context.publish_reception_report.await_args
+        assert report.kwargs["actor_id"] == "connor"
+        assert report.kwargs["turn_count"] == 1
+
+    asyncio.run(scenario())

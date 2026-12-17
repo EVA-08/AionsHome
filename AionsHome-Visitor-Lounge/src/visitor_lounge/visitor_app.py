@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from visitor_lounge.background import BackgroundCoordinator
 from visitor_lounge.board import BoardRepository
 from visitor_lounge.board_api import visitor_board_router
-from visitor_lounge.container import Container
+from visitor_lounge.container import Container, publish_idle_visit_report
 from visitor_lounge.hosts import InvalidHost, configured_hosts
 from visitor_lounge.mcp_app import create_mcp_server
 from visitor_lounge.oauth_routes import register_oauth_routes
@@ -192,6 +192,9 @@ def create_visitor_app(container: Container) -> FastAPI:
         prompt_builder=service.prompt_builder,
         scheduler=service.scheduler,
         clock=container.clock,
+        on_idle_visit_ended=lambda item: publish_idle_visit_report(
+            service.home_context, item
+        ),
     )
     container.visitor_service = service
     container.background = background

@@ -81,6 +81,30 @@ def test_initialize_upgrades_an_existing_generation_jobs_table(database):
     assert reservation.visitor_id == visitor_id
 
 
+def test_latest_job_breaks_same_timestamp_ties_by_insertion_order(
+    database, quota, visitor_a
+):
+    first = quota.reserve(visitor_a, "request-first", NOW)
+    _complete_job(database, first.job_id)
+    second = quota.reserve(visitor_a, "request-second", NOW)
+    _complete_job(database, second.job_id)
+    with database.transaction(immediate=True) as conn:
+        conn.execute(
+            "UPDATE generation_jobs SET id = ? WHERE id = ?",
+            ("zzzz0000-0000-4000-8000-000000000000", first.job_id),
+        )
+        conn.execute(
+            "UPDATE generation_jobs SET id = ? WHERE id = ?",
+            ("aaaa0000-0000-4000-8000-000000000000", second.job_id),
+        )
+
+    latest = VisitorRepository(database).latest_job(visitor_a)
+
+    assert latest is not None
+    assert latest.id == "aaaa0000-0000-4000-8000-000000000000"
+    assert latest.request_id == "request-second"
+
+
 def test_duplicate_request_reserves_only_once(quota, visitor_a):
     first = quota.reserve(visitor_a, "request-1", NOW)
 

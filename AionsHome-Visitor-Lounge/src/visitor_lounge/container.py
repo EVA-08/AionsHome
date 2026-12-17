@@ -3,12 +3,16 @@
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from datetime import datetime
+import logging
 import os
 from typing import Any
 
 from .database import Database, utc_now
 from .models import GenerationChunk, GenerationRequest
 from .settings import Settings
+
+
+logger = logging.getLogger(__name__)
 
 
 class RequestScopedCodexAdapter:
@@ -51,6 +55,32 @@ async def _generate_summary(
         elif chunk.kind == "usage":
             usage = {key: int(value) for key, value in chunk.usage.items()}
     return "".join(visible), usage
+
+
+async def publish_idle_visit_report(bridge: Any, item: dict[str, object]) -> None:
+    """Publish one inbound reception card per host that replied during a visit."""
+    visitor_name = str(item.get("visitor_name") or "朋友")
+    messages = list(item.get("messages") or [])  # type: ignore[arg-type]
+    turn_counts: dict[str, int] = dict(item.get("turn_counts") or {})  # type: ignore[arg-type]
+    visit_id = item.get("visit_id")
+    for actor_id in list(item.get("participating_hosts") or []):  # type: ignore[arg-type]
+        host = str(actor_id)
+        try:
+            await bridge.publish_reception_report(
+                visitor_name,
+                messages,
+                turn_count=int(turn_counts.get(host, 0)),
+                status="completed",
+                reason=None,
+                actor_id=host,
+            )
+        except Exception as error:
+            logger.warning(
+                "idle visit report failed for host; visit_id=%s actor_id=%s error_type=%s",
+                visit_id,
+                host,
+                type(error).__name__,
+            )
 
 
 class _HomeBridgeHostAdapter:
@@ -125,6 +155,9 @@ class Container:
             scheduler=service.scheduler,
             summary_generator=lambda _job, prompt: _generate_summary(adapter, prompt),
             clock=container.clock,
+            on_idle_visit_ended=lambda item: publish_idle_visit_report(
+                service.home_context, item
+            ),
         )
         container.visitor_service = service
         container.background = background

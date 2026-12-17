@@ -348,3 +348,43 @@ def test_default_aion_streamer_maps_error_prefix_and_provider_error(monkeypatch)
     assert [json.loads(line) for line in meta_reply.text.splitlines() if line.strip()] == [
         {"kind": "error", "detail": "HTTP 503: overloaded"}
     ]
+
+
+def test_reception_report_validates_actor_and_routes_to_host():
+    publisher = AsyncMock(return_value={"id": "report-message"})
+    app = FastAPI()
+    app.include_router(
+        create_router(
+            token_provider=lambda: "bridge-secret",
+            context_builder=AsyncMock(return_value=[]),
+            inbound_publisher=publisher,
+        )
+    )
+    client = TestClient(app)
+    headers = {"Authorization": "Bearer bridge-secret"}
+    payload = {
+        "visitor_name": "来访朋友",
+        "status": "completed",
+        "turn_count": 1,
+        "messages": [{"direction": "inbound", "content": "你好"}],
+    }
+
+    default_response = client.post(
+        "/api/internal/lounge/reception-report", headers=headers, json=payload
+    )
+    aion_response = client.post(
+        "/api/internal/lounge/reception-report",
+        headers=headers,
+        json={**payload, "actor_id": "aion"},
+    )
+    invalid_response = client.post(
+        "/api/internal/lounge/reception-report",
+        headers=headers,
+        json={**payload, "actor_id": "unknown"},
+    )
+
+    assert default_response.status_code == 200
+    assert aion_response.status_code == 200
+    assert invalid_response.status_code == 422
+    assert publisher.await_count == 2
+    assert [call.args[0] for call in publisher.await_args_list] == ["connor", "aion"]

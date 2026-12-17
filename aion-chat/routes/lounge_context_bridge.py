@@ -49,6 +49,7 @@ class HostReplyBody(BaseModel):
 
 class ReceptionReportBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    actor_id: Literal["connor", "aion"] = "connor"
     visitor_name: str = Field(min_length=1, max_length=80)
     status: Literal["completed", "interrupted"] = "completed"
     reason: str | None = Field(default=None, max_length=80)
@@ -177,7 +178,7 @@ def create_router(
             for item in body.messages
         ]
         message = await inbound_publisher(
-            "connor",
+            body.actor_id,
             body.visitor_name,
             messages,
             status=body.status,
