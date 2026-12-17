@@ -253,6 +253,65 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
                 methods = [json.loads(c.args[0])['method'] for c in process.stdin.write.call_args_list]
                 self.assertEqual('session/prompt' in methods, allowed)
 
+    async def test_acp_reply_skips_non_dict_and_non_text_content_events(self):
+        from antigravity_acp import _Session
+
+        options = [{'id': 'model', 'currentValue': 'gemini-4-neon'},
+                   {'id': 'thought_level', 'currentValue': 'high'}]
+        process = FakeProcess([
+            {'id': 1, 'result': {'protocolVersion': 1}},
+            {'id': 2, 'result': {'sessionId': 's', 'configOptions': options}},
+            {'method': 'session/update', 'params': {'sessionId': 's', 'update': {
+                'sessionUpdate': 'available_commands_update', 'availableCommands': []}}},
+            {'method': 'session/update', 'params': {'sessionId': 's', 'update': {
+                'sessionUpdate': 'agent_message_chunk',
+                'content': [{'type': 'audio', 'mimeType': 'audio/wav', 'data': 'AAAA'}]}}},
+            {'method': 'session/update', 'params': {'sessionId': 's', 'update': {
+                'sessionUpdate': 'agent_thought_chunk', 'content': 'voice'}}},
+            {'method': 'session/update', 'params': {'sessionId': 's', 'update': {
+                'sessionUpdate': 'agent_message_chunk',
+                'content': {'type': 'audio', 'mimeType': 'audio/wav', 'data': 'AAAA'}}}},
+            {'method': 'session/update', 'params': {'sessionId': 's', 'update': {
+                'sessionUpdate': 'agent_thought_chunk', 'content': {'type': 'text', 'text': '思考'}}}},
+            {'method': 'session/update', 'params': {'sessionId': 's', 'update': {
+                'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': '听到了'}}}},
+            {'id': 3, 'result': {'stopReason': 'end_turn', 'usage': {'inputTokens': 5}}},
+        ])
+        session = _Session(process)
+        await session.configure(Path.cwd(), 'gemini-4-neon-high', False)
+        events = [event async for event in session.reply('[User]\n听听', ())]
+        self.assertEqual(events[-1], ('usage', {'inputTokens': 5}))
+        self.assertIn(('thought', '思考'), events)
+        self.assertIn(('text', '听到了'), events)
+        self.assertNotIn(('text', 'voice'), events)
+
+    async def test_acp_reply_handles_tool_call_with_list_content(self):
+        from antigravity_acp import _Session
+
+        options = [{'id': 'model', 'currentValue': 'gemini-4-neon'},
+                   {'id': 'thought_level', 'currentValue': 'low'}]
+        staged = str((Path.cwd() / 'audio-1.wav').resolve())
+        process = FakeProcess([
+            {'id': 1, 'result': {'protocolVersion': 1}},
+            {'id': 2, 'result': {'sessionId': 's', 'configOptions': options}},
+            {'method': 'session/update', 'params': {'sessionId': 's', 'update': {
+                'sessionUpdate': 'available_commands_update', 'availableCommands': []}}},
+            {'method': 'session/update', 'params': {'sessionId': 's', 'update': {
+                'sessionUpdate': 'tool_call', 'toolCallId': 'call-1',
+                'rawInput': {'Path': staged}, 'status': 'in_progress',
+                'content': [{'type': 'content', 'content': {'type': 'text', 'text': 'Reading audio'}}]}}},
+            {'method': 'session/update', 'params': {'sessionId': 's', 'update': {
+                'sessionUpdate': 'tool_call_update', 'toolCallId': 'call-1', 'status': 'completed',
+                'content': [{'type': 'content', 'content': {'type': 'text', 'text': 'Read audio'}}]}}},
+            {'method': 'session/update', 'params': {'sessionId': 's', 'update': {
+                'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': '听到了'}}}},
+            {'id': 3, 'result': {'stopReason': 'end_turn'}},
+        ])
+        session = _Session(process, (staged,))
+        await session.configure(Path.cwd(), 'gemini-4-neon-low', False)
+        events = [event async for event in session.reply('[User]\n听听', ())]
+        self.assertIn(('text', '听到了'), events)
+
     @pytest.mark.requires_cli  # needs AGY CLI / Gemini credentials
     async def test_acp_carbon_low_enabled_and_sets_low_thought_level(self):
         import config
