@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import queue
 import sys
 from pathlib import Path
@@ -269,7 +270,8 @@ def test_companion_controller_handles_board_and_doodle_messages_and_callbacks():
     controller.handle_server_message({"type": "desktop_command", "data": {"action": "stop_active"}})
     assert clears == [True]
 
-    # Actions owned by later tickets (#151/#152) are safely ignored.
+    # NetEase actions are owned by #152 and remain safely ignored.
+    # mouse_tug is safely ignored when no MouseTugController is configured.
     shows.clear()
     doodles.clear()
     clears.clear()
@@ -515,12 +517,14 @@ def test_single_instance_mutex_uses_injected_kernel_helpers():
     )
 
 
-def test_tray_menu_exposes_board_doodle_and_history_actions_and_dispatches():
+def test_tray_menu_exposes_board_doodle_mouse_history_and_quiet_actions():
     calls: list[tuple] = []
+    quiet_calls: list[bool] = []
     tray = desktop_companion.DesktopTrayIcon(
         on_open_board=lambda: calls.append(("open",)),
         on_clear_board=lambda: calls.append(("clear",)),
         on_test_action=lambda action: calls.append(("test", action)),
+        on_toggle_quiet=lambda: quiet_calls.append(True),
         on_quit=lambda: calls.append(("quit",)),
         on_replay_latest=lambda: calls.append(("replay",)),
         on_open_history=lambda: calls.append(("history",)),
@@ -534,7 +538,13 @@ def test_tray_menu_exposes_board_doodle_and_history_actions_and_dispatches():
     assert any("涂鸦" in label for label in labels)
     assert any("重放" in label for label in labels)
     assert any("记录" in label and "3" in label for label in labels)
-    assert not any("抢鼠标" in label for label in labels)
+    assert any("抢鼠标" in label for label in labels)
+    assert any("暂停 1 小时" in label for label in labels)
+
+    tray.quiet_active = True
+    quiet_label = next(label for _cmd, label in tray.menu_items() if label and "恢复互动" in label)
+    assert "暂停" not in quiet_label
+    tray.quiet_active = False
 
     commands = {label: cmd for cmd, label in items if label}
     open_cmd = next(cmd for label, cmd in commands.items() if "打开" in label)
@@ -543,6 +553,8 @@ def test_tray_menu_exposes_board_doodle_and_history_actions_and_dispatches():
     rest_cmd = next(cmd for label, cmd in commands.items() if "休息" in label)
     netease_cmd = next(cmd for label, cmd in commands.items() if "网易云" in label)
     doodle_cmd = next(cmd for label, cmd in commands.items() if "测试" in label and "涂鸦" in label)
+    mouse_cmd = next(cmd for label, cmd in commands.items() if "测试" in label and "抢鼠标" in label)
+    quiet_cmd = next(cmd for label, cmd in commands.items() if "暂停" in label)
     replay_cmd = next(cmd for label, cmd in commands.items() if "重放" in label)
     history_cmd = next(cmd for label, cmd in commands.items() if "记录" in label)
     quit_cmd = next(cmd for label, cmd in commands.items() if "退出" in label)
@@ -553,6 +565,8 @@ def test_tray_menu_exposes_board_doodle_and_history_actions_and_dispatches():
     tray.handle_command(rest_cmd)
     tray.handle_command(netease_cmd)
     tray.handle_command(doodle_cmd)
+    tray.handle_command(mouse_cmd)
+    tray.handle_command(quiet_cmd)
     tray.handle_command(replay_cmd)
     tray.handle_command(history_cmd)
     tray.handle_command(quit_cmd)
@@ -562,6 +576,8 @@ def test_tray_menu_exposes_board_doodle_and_history_actions_and_dispatches():
     assert ("test", "rest_board") in calls
     assert ("test", "netease_play") in calls
     assert ("test", "doodle") in calls
+    assert ("test", "mouse_tug") in calls
+    assert quiet_calls == [True]
     assert ("replay",) in calls
     assert ("history",) in calls
     assert ("quit",) in calls
@@ -837,3 +853,363 @@ def test_manual_launcher_and_restart_stop_scripts_wire_companion():
     )
     assert "desktop_companion.py" in restart_qq
     assert "pythonw.exe" in restart_qq
+
+
+# ── Mouse tug / quiet / DND (#151) ──────────────────────────────────────────
+
+def test_mouse_tug_pure_helpers_pull_step_and_move_only_non_windows():
+    assert desktop_companion.compute_opposite_pull(-20.0, 0.0, 1.0, 0.0) == 20.0
+    assert desktop_companion.compute_opposite_pull(20.0, 0.0, 1.0, 0.0) == 0.0
+    assert desktop_companion.compute_opposite_pull(0.0, 0.0, 0.0, 0.0) == 0.0
+    assert desktop_companion.compute_opposite_pull(-3.0, 4.0, 1.0, 0.0) == 3.0
+
+    assert desktop_companion.interpolate_tug_step(
+        0, 0, 1000, 0, gain=0.28, max_step_px=56.0
+    ) == (56, 0)
+    assert desktop_companion.interpolate_tug_step(
+        0, 0, 10, 0, gain=0.2, max_step_px=56.0
+    ) == (2, 0)
+    assert desktop_companion.interpolate_tug_step(
+        0, 0, 3, 4, gain=1.0, max_step_px=2.0
+    ) == (1, 2)
+    assert desktop_companion.move_cursor_safely(10, 20, platform="linux") is False
+
+
+class _FakeMouseTug:
+    def __init__(self):
+        self.started: list[dict] = []
+        self.stops = 0
+        self.dnd: list[list[str]] = []
+
+    def start(self, cmd: dict) -> None:
+        self.started.append(dict(cmd))
+
+    def stop(self) -> None:
+        self.stops += 1
+
+    def set_dnd_processes(self, processes) -> None:
+        self.dnd.append(list(processes))
+
+
+def test_companion_controller_mouse_tug_quiet_sync_and_test_action():
+    clock = {"now": 1000.0}
+    mouse = _FakeMouseTug()
+    shows: list[dict] = []
+    clears: list[bool] = []
+    posts: list[tuple[str, dict]] = []
+    sent: list[dict] = []
+    quiet_states: list[bool] = []
+
+    controller = desktop_companion.CompanionController(
+        on_show_board=lambda data: shows.append(data),
+        on_clear_board=lambda: clears.append(True),
+        send_ws=lambda msg: sent.append(msg),
+        http_post=lambda url, payload: posts.append((url, payload)),
+        api_base="http://127.0.0.1:8080",
+        platform="win32",
+        mouse_tug=mouse,
+        clock=lambda: clock["now"],
+        on_quiet_state=lambda active: quiet_states.append(active),
+    )
+
+    # Server pushes persisted quiet/DND config when the desktop connects.
+    controller.handle_server_message(
+        {
+            "type": "desktop_presence_config_changed",
+            "data": {
+                "quiet_until": 2000.0,
+                "dnd_processes": ["Zoom.exe", "wemeetapp.exe"],
+            },
+        }
+    )
+    assert controller.quiet_active() is True
+    assert quiet_states[-1] is True
+    assert mouse.dnd[-1] == ["zoom.exe", "wemeetapp.exe"]
+    assert mouse.stops == 1
+    assert clears == [True]
+
+    # Quiet mode suppresses non-forced actions locally; forced manual test runs.
+    controller.handle_server_message(
+        {"type": "desktop_command", "data": {"action": "mouse_tug", "mode": "tug"}}
+    )
+    assert mouse.started == []
+    controller.handle_server_message(
+        {
+            "type": "desktop_command",
+            "data": {"action": "mouse_tug", "mode": "tug", "force": True},
+        }
+    )
+    assert len(mouse.started) == 1
+    assert mouse.started[0]["mode"] == "tug"
+
+    # Expiry re-enables commands using the injected clock.
+    clock["now"] = 2001.0
+    assert controller.quiet_active() is False
+    controller.handle_server_message(
+        {
+            "type": "desktop_command",
+            "data": {"action": "mouse_tug", "mode": "tug_of_war", "actor": "aion"},
+        }
+    )
+    assert len(mouse.started) == 2
+    assert mouse.started[-1]["mode"] == "tug_of_war"
+
+    # Tray pause/resume posts /quiet and updates local state/overlay immediately.
+    mouse.stops = 0
+    clears.clear()
+    quiet_states.clear()
+    controller.toggle_quiet()
+    assert posts[-1] == (
+        "http://127.0.0.1:8080/api/desktop-presence/quiet",
+        {"minutes": 60},
+    )
+    assert controller.quiet_active() is True
+    assert quiet_states == [True]
+    assert mouse.stops == 1
+    assert clears == [True]
+
+    controller.toggle_quiet()
+    assert posts[-1] == (
+        "http://127.0.0.1:8080/api/desktop-presence/quiet",
+        {"minutes": 0},
+    )
+    assert controller.quiet_active() is False
+    assert quiet_states[-1] is False
+
+    # Tray mouse test button posts a forced manual trigger payload.
+    controller.trigger_test_action("mouse_tug")
+    url, payload = posts[-1]
+    assert url.endswith("/api/desktop-presence/trigger")
+    assert payload["action"] == "mouse_tug"
+    assert payload["mode"] == "tug_of_war"
+
+    # stop_active and capability toggle-off stop mouse and clear overlay.
+    mouse.stops = 0
+    clears.clear()
+    controller.handle_server_message(
+        {"type": "desktop_command", "data": {"action": "stop_active"}}
+    )
+    assert mouse.stops == 1
+    assert clears == [True]
+    mouse.stops = 0
+    clears.clear()
+    controller.handle_server_message(
+        {"type": "desktop_presence_toggled", "data": {"enabled": False}}
+    )
+    assert mouse.stops == 1
+    assert clears == [True]
+
+
+def _tug_harness(*, sensor=None, escape=None, thread_factory=None):
+    clock = {"now": 0.0}
+    pos = {"x": 1000, "y": 500}
+    moves: list[tuple[int, int]] = []
+    bubbles: list[tuple] = []
+    cleared: list[bool] = []
+    events: list[str] = []
+
+    def get_cursor():
+        return (pos["x"], pos["y"])
+
+    def set_cursor(x, y):
+        moves.append((int(x), int(y)))
+        pos["x"], pos["y"] = int(x), int(y)
+
+    def sleep(_dt):
+        clock["now"] += 0.25
+
+    controller = desktop_companion.MouseTugController(
+        on_bubble=lambda *args: bubbles.append(args),
+        on_clear_bubble=lambda: cleared.append(True),
+        on_event=lambda kind: events.append(kind),
+        sensor=sensor,
+        get_cursor=get_cursor,
+        set_cursor=set_cursor,
+        monitor_rect=lambda _x, _y: (0, 0, 1920, 1080),
+        is_escape=escape or (lambda: False),
+        clock=lambda: clock["now"],
+        sleep=sleep,
+        thread_factory=thread_factory,
+    )
+    return controller, clock, moves, bubbles, cleared, events
+
+
+def test_mouse_tug_controller_tug_of_war_timing_bubbles_and_bounds():
+    controller, clock, moves, bubbles, cleared, events = _tug_harness()
+    controller.run(
+        {
+            "action": "mouse_tug",
+            "mode": "tug_of_war",
+            "duration_sec": 3.0,
+            "actor": "aion",
+            "actor_name": "Aion",
+            "partner": "connor",
+            "partner_name": "Connor",
+            "message": "别盯屏幕了",
+            "partner_message": "再让她五分钟",
+        }
+    )
+    assert clock["now"] == pytest.approx(3.0)
+    assert cleared == [True]
+    assert events == []
+    speakers = {bubble[0] for bubble in bubbles}
+    assert {"Aion", "Connor"} <= speakers
+    texts = [bubble[1] for bubble in bubbles]
+    assert any("别盯屏幕了" in text for text in texts)
+    assert any("再让她五分钟" in text for text in texts)
+    assert any("Esc" in text for text in texts)
+    assert len(moves) == 12
+
+    # Every step is bounded in size and clamped inside the monitor margins.
+    prev = (1000, 500)
+    for x, y in moves:
+        assert 32 <= x <= 1920 - 32
+        assert 32 <= y <= 1080 - 32
+        assert math.hypot(x - prev[0], y - prev[1]) <= 56.5
+        prev = (x, y)
+
+
+def test_mouse_tug_controller_single_tug_mode_and_escape_abort():
+    controller, clock, moves, bubbles, cleared, events = _tug_harness()
+    controller.run(
+        {
+            "mode": "tug",
+            "duration_sec": 3.0,
+            "actor": "connor",
+            "actor_name": "Connor",
+            "partner": "aion",
+            "partner_name": "Aion",
+            "message": "歇两分钟",
+        }
+    )
+    assert cleared == [True]
+    assert {bubble[0] for bubble in bubbles} == {"Connor"}
+    assert any("歇两分钟" in bubble[1] for bubble in bubbles)
+    assert moves
+
+    calls = {"n": 0}
+
+    def escape_after_two():
+        calls["n"] += 1
+        return calls["n"] >= 3
+
+    controller2, clock2, moves2, bubbles2, cleared2, events2 = _tug_harness(
+        escape=escape_after_two
+    )
+    controller2.run(
+        {
+            "mode": "tug_of_war",
+            "duration_sec": 3.0,
+            "actor": "aion",
+            "actor_name": "Aion",
+            "partner": "connor",
+            "partner_name": "Connor",
+            "message": "拉一下",
+            "partner_message": "拉住",
+        }
+    )
+    assert events2 == ["mouse_escaped"]
+    assert len(moves2) == 2
+    assert clock2["now"] == pytest.approx(0.5)
+    assert cleared2 == []
+    assert bubbles2[-1][0] == "Aion"
+    assert "Esc" in bubbles2[-1][1]
+
+
+def test_mouse_tug_controller_dnd_skip_and_stop_event():
+    fullscreen_sensor = type(
+        "_Sensor",
+        (),
+        {"get_foreground_info": staticmethod(lambda: {"process": "game.exe", "is_fullscreen": True})},
+    )()
+    controller, clock, moves, bubbles, cleared, events = _tug_harness(
+        sensor=fullscreen_sensor
+    )
+    controller.run({"mode": "tug_of_war", "duration_sec": 3.0})
+    assert moves == []
+    assert events == []
+    assert clock["now"] == 0.0
+
+    meeting_sensor = type(
+        "_Sensor",
+        (),
+        {"get_foreground_info": staticmethod(lambda: {"process": "WeMeetApp.EXE", "is_fullscreen": False})},
+    )()
+    controller2, clock2, moves2, bubbles2, cleared2, events2 = _tug_harness(
+        sensor=meeting_sensor
+    )
+    controller2.set_dnd_processes(["wemeetapp.exe", "zoom.exe"])
+    controller2.run({"mode": "tug_of_war", "duration_sec": 3.0})
+    assert moves2 == []
+    assert clock2["now"] == 0.0
+
+    code_sensor = type(
+        "_Sensor",
+        (),
+        {"get_foreground_info": staticmethod(lambda: {"process": "Code.exe", "is_fullscreen": False})},
+    )()
+    controller3, clock3, moves3, bubbles3, cleared3, events3 = _tug_harness(
+        sensor=code_sensor
+    )
+    controller3.set_dnd_processes(["wemeetapp.exe"])
+    controller3.run({"mode": "tug", "duration_sec": 3.0})
+    assert moves3
+    assert cleared3 == [True]
+
+    stopped_controller, _clock, stopped_moves, _bubbles, _cleared, _events = _tug_harness()
+    stopped_controller.stop()
+    stopped_controller.run({"mode": "tug", "duration_sec": 3.0})
+    assert stopped_moves == []
+
+
+def test_mouse_tug_controller_start_uses_injected_thread_factory():
+    spawned: list[tuple] = []
+
+    class _FakeThread:
+        def __init__(self, target, args, daemon):
+            self.target = target
+            self.args = args
+            self.daemon = daemon
+            self.started = False
+
+        def start(self):
+            self.started = True
+
+        def join(self, timeout=None):
+            return None
+
+        def is_alive(self):
+            return False
+
+    def factory(target, args, daemon):
+        thread = _FakeThread(target, args, daemon)
+        spawned.append(thread)
+        return thread
+
+    controller, _clock, moves, _bubbles, _cleared, _events = _tug_harness(
+        thread_factory=factory
+    )
+    controller.start({"mode": "tug", "duration_sec": 3.0})
+    assert len(spawned) == 1
+    assert spawned[0].started is True
+    assert spawned[0].daemon is True
+    assert spawned[0].args[0]["mode"] == "tug"
+    controller.stop()
+    # After stop, running the spawned target performs no cursor movement.
+    spawned[0].target(*spawned[0].args)
+    assert moves == []
+
+
+def test_desktop_graffiti_has_bubble_helpers_and_no_click_api():
+    source = (
+        Path(__file__).resolve().parent.parent / "desktop_companion.py"
+    ).read_text(encoding="utf-8")
+    assert "def show_bubble(" in source
+    assert "def compute_opposite_pull(" in source
+    assert "def interpolate_tug_step(" in source
+    assert "def move_cursor_safely(" in source
+    assert "def set_dnd_processes(" in source
+    assert "class MouseTugController" in source
+    assert "MOUSEEVENTF_LEFTDOWN" not in source
+    assert "MOUSEEVENTF_RIGHTDOWN" not in source
+    assert "mouse_event" not in source

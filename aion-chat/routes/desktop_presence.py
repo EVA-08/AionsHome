@@ -1,4 +1,4 @@
-"""HTTP API routes for Windows desktop interactive presence (#148 base, #150 doodle)."""
+"""HTTP API routes for Windows desktop interactive presence (#148 base, #150 doodle, #151 mouse/quiet)."""
 
 from __future__ import annotations
 
@@ -20,6 +20,10 @@ class DesktopConfigPatch(BaseModel):
     dnd_processes: Optional[list[str]] = None
 
 
+class QuietRequest(BaseModel):
+    minutes: int = Field(default=60, ge=0, le=720)
+
+
 class MusicYieldRequest(BaseModel):
     source: str = Field(default="web", max_length=40)
 
@@ -36,6 +40,7 @@ class DesktopTriggerRequest(BaseModel):
     shape: str = ""
     keyword: str = ""
     duration_sec: Optional[float] = None
+    mode: str = "tug_of_war"
     rest_mode: bool = False
     rest_message: str = ""
     duo_text: str = ""
@@ -53,6 +58,12 @@ async def update_desktop_presence_config(body: DesktopConfigPatch):
     await manager.send_to_desktop(
         {"type": "desktop_presence_config_changed", "data": cfg}
     )
+    return {"ok": True, "config": cfg}
+
+
+@router.post("/quiet")
+async def set_desktop_quiet(body: QuietRequest):
+    cfg = await desktop_presence_mgr.set_quiet_mode(body.minutes)
     return {"ok": True, "config": cfg}
 
 
@@ -80,6 +91,7 @@ async def trigger_desktop_action(body: DesktopTriggerRequest):
         "shape": body.shape,
         "keyword": body.keyword,
         "duration_sec": body.duration_sec,
+        "mode": body.mode,
         "rest_mode": body.rest_mode,
         "rest_message": body.rest_message,
     }

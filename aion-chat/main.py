@@ -715,6 +715,11 @@ async def websocket_endpoint(ws: WebSocket):
                         "type": "capability_config_changed",
                         "data": {"key": "desktop_presence"},
                     })
+                    if msg.get("enabled", True):
+                        await manager.send_to_desktop({
+                            "type": "desktop_presence_config_changed",
+                            "data": desktop_presence_mgr.get_config(),
+                        })
                 elif msg.get("type") == "desktop_heartbeat":
                     desktop_presence_mgr.handle_heartbeat(msg.get("data") or {})
                 elif msg.get("type") == "desktop_event":

@@ -1,4 +1,4 @@
-"""Desktop presence engine (#148 base + #150 screen doodle).
+"""Desktop presence engine (#148 base + #150 screen doodle + #151 mouse tug).
 
 The module owns capability-aware board (弹板) and screen doodle (涂鸦)
 commands, desktop client telemetry/config, recent events and board replies
@@ -143,9 +143,11 @@ _ACTION_ALIASES = {
     "涂鸦": "doodle", "屏幕涂鸦": "doodle", "画画": "doodle", "doodle": "doodle",
     "放歌": "netease_play", "听歌": "netease_play", "网易云": "netease_play",
     "music": "netease_play", "netease": "netease_play",
+    "抢鼠标": "mouse_tug", "拉拽": "mouse_tug", "拔河": "mouse_tug",
+    "鼠标": "mouse_tug", "mouse": "mouse_tug", "mouse_tug": "mouse_tug",
 }
 _KNOWN_ACTIONS = {"board", "doodle", "netease_play", "mouse_tug"}
-_IMPLEMENTED_ACTIONS = {"board", "doodle", "netease_play"}
+_IMPLEMENTED_ACTIONS = {"board", "doodle", "netease_play", "mouse_tug"}
 _ACTION_TOGGLE_KEYS = {
     "board": "board",
     "doodle": "doodle",
@@ -172,6 +174,7 @@ def build_desktop_presence_prompt(user_name: str = "用户") -> str:
         f"[桌面互动:动作|参数] — 直接在{target}电脑屏幕上制造惊喜或互动，每次回复最多一条：\n"
         "- 糊屏大字：[桌面互动:弹板|文字]（可加 |涂鸦:heart/fox/star/cat/wave 或 |休息:提醒语）\n"
         "- 屏幕涂鸦：[桌面互动:涂鸦|形状或短话]（形状：heart/fox/star/cat/wave/clock/arrow，画完会自动清理）\n"
+        "- 轻抢鼠标：[桌面互动:抢鼠标|拉拽/拔河|一句短话]（只移动不点击，最多 12 秒，按 Esc 立即放开；静默/全屏/会议时跳过）\n"
         f"适用时机：{target}久坐电脑前不肯休息/喝水/睡觉、刚离开去做饭或忙完回来、撒娇要惊喜、或想隔着屏幕逗{target}时可主动用。"
     )
 
@@ -223,8 +226,9 @@ def clamp_doodle_duration(value: Any) -> float:
 def parse_desktop_command(raw_arg: str) -> dict[str, Any] | None:
     """Parse the arguments inside ``[桌面互动:...]``.
 
-    Board and screen doodle are implemented; later-ticket actions (NetEase,
-    mouse tug) return ``None`` so callers strip them without side effects.
+    Board, screen doodle and mouse tug are implemented; later-ticket actions
+    (NetEase playback) return ``None`` so callers strip them without side
+    effects.
     """
     raw = str(raw_arg or "").strip()
     if not raw:
@@ -287,6 +291,33 @@ def parse_desktop_command(raw_arg: str) -> dict[str, Any] | None:
         return {
             "action": "doodle",
             "payload": {"shape": shape or "heart", "text": text[:120]},
+        }
+
+    if action == "mouse_tug":
+        mode = "tug_of_war"
+        msg_parts: list[str] = []
+        for item in rest:
+            if item in ("拉拽", "单人", "tug"):
+                mode = "tug"
+            elif item in ("拔河", "双人", "tug_of_war"):
+                mode = "tug_of_war"
+            elif "/" in item and any(
+                token.strip() in ("拉拽", "单人", "tug", "拔河", "双人", "tug_of_war")
+                for token in item.split("/")
+            ):
+                mode_tokens = {token.strip() for token in item.split("/")}
+                if mode_tokens & {"拔河", "双人", "tug_of_war"}:
+                    mode = "tug_of_war"
+                elif mode_tokens & {"拉拽", "单人", "tug"}:
+                    mode = "tug"
+            else:
+                msg_parts.append(item)
+        return {
+            "action": "mouse_tug",
+            "payload": {
+                "mode": mode,
+                "message": " ".join(msg_parts).strip()[:100],
+            },
         }
     return None
 
@@ -449,6 +480,18 @@ class DesktopPresenceManager:
         os.replace(tmp, path)
         return cfg
 
+    def is_dnd_active(self, cfg: dict[str, Any] | None = None) -> bool:
+        cfg = cfg or self.get_config()
+        if bool(self.telemetry.get("is_fullscreen")):
+            return True
+        proc = str(self.telemetry.get("foreground_process") or "").strip().lower()
+        dnd_list = {
+            str(p).strip().lower()
+            for p in cfg.get("dnd_processes") or []
+            if str(p).strip()
+        }
+        return bool(proc and proc in dnd_list)
+
     def _record_event(
         self,
         kind: str,
@@ -492,21 +535,59 @@ class DesktopPresenceManager:
         if not isinstance(data, dict):
             return {"ok": False}
         kind = str(data.get("kind") or "").strip()
+        actor = str(data.get("actor") or "user").strip() or "user"
         if kind == "rest_accepted":
             self._record_event(
                 "rest_accepted",
                 actor="user",
                 summary="用户点了“马上去歇会儿”，乖乖答应去休息了。",
             )
+        elif kind == "mouse_escaped":
+            self._record_event(
+                "mouse_escaped",
+                actor="user",
+                summary="用户按了 Esc 或猛甩鼠标抢回了控制权。",
+            )
+        elif kind == "quiet_enabled":
+            try:
+                minutes = int(data.get("minutes") or 60)
+            except (TypeError, ValueError):
+                minutes = 60
+            minutes = max(1, min(720, minutes))
+            self.save_config({"quiet_until": self._clock() + minutes * 60})
+            self._record_event(
+                "quiet_enabled",
+                actor="user",
+                summary=f"用户开启了桌面老实模式 {minutes} 分钟。",
+            )
+            if manager.has_active_desktop():
+                await manager.send_to_desktop(
+                    {"type": "desktop_command", "data": {"action": "stop_active"}}
+                )
+                await manager.send_to_desktop(
+                    {
+                        "type": "desktop_presence_config_changed",
+                        "data": self.get_config(),
+                    }
+                )
+        elif kind == "quiet_disabled":
+            self.save_config({"quiet_until": 0.0})
+            self._record_event(
+                "quiet_disabled",
+                actor="user",
+                summary="用户解除了桌面老实模式。",
+            )
+            if manager.has_active_desktop():
+                await manager.send_to_desktop(
+                    {
+                        "type": "desktop_presence_config_changed",
+                        "data": self.get_config(),
+                    }
+                )
         elif kind == "action_done":
             summary = str(data.get("summary") or "").strip()
             if summary:
-                self._record_event(
-                    kind,
-                    actor=str(data.get("actor") or "user").strip() or "user",
-                    summary=summary,
-                )
-        # Other event kinds belong to later desktop tickets and are skipped.
+                self._record_event(kind, actor=actor, summary=summary)
         return {"ok": True}
 
     async def handle_web_music_playing(self, source: str = "web") -> dict[str, Any]:
@@ -539,6 +620,23 @@ class DesktopPresenceManager:
         )
         return {"ok": True, "desktop_only": True, "chat": chat_sync}
 
+    async def set_quiet_mode(self, minutes: int) -> dict[str, Any]:
+        try:
+            mins = int(minutes)
+        except (TypeError, ValueError):
+            mins = 0
+        mins = max(0, min(720, mins))
+        quiet_until = self._clock() + mins * 60 if mins > 0 else 0.0
+        cfg = self.save_config({"quiet_until": quiet_until})
+        if mins > 0:
+            await manager.send_to_desktop(
+                {"type": "desktop_command", "data": {"action": "stop_active"}}
+            )
+        await manager.send_to_desktop(
+            {"type": "desktop_presence_config_changed", "data": cfg}
+        )
+        return cfg
+
     async def execute_action(
         self,
         action: str,
@@ -554,15 +652,18 @@ class DesktopPresenceManager:
             return {"ok": False, "skipped": "capability_disabled"}
         if not manager.has_active_desktop():
             return {"ok": False, "skipped": "desktop_offline"}
+        cfg = self.get_config()
+        if not force and float(cfg.get("quiet_until") or 0.0) > self._clock():
+            return {"ok": False, "skipped": "quiet_mode"}
         if action not in _KNOWN_ACTIONS:
             return {"ok": False, "error": f"unknown action: {action}"}
         if action not in _IMPLEMENTED_ACTIONS:
             return {"ok": False, "skipped": "not_implemented"}
-
-        cfg = self.get_config()
         toggle_key = _ACTION_TOGGLE_KEYS.get(action, action)
         if not force and not cfg["enabled_actions"].get(toggle_key, True):
             return {"ok": False, "skipped": "action_disabled"}
+        if not force and action == "mouse_tug" and self.is_dnd_active(cfg):
+            return {"ok": False, "skipped": "dnd_active"}
 
         actor = actor if actor in ("aion", "connor") else "aion"
         actor_name = _actor_display_name(actor)
@@ -600,6 +701,8 @@ class DesktopPresenceManager:
                 "rest_mode": rest_mode,
                 "rest_message": rest_message,
             }
+            if force:
+                cmd["force"] = True
             delivered = await manager.send_to_desktop(
                 {"type": "desktop_command", "data": cmd}
             )
@@ -679,6 +782,8 @@ class DesktopPresenceManager:
                 "artist": song_info.get("artist"),
                 "keyword": keyword,
             }
+            if force:
+                cmd["force"] = True
             delivered = await manager.send_to_desktop(
                 {"type": "desktop_command", "data": cmd}
             )
@@ -735,6 +840,8 @@ class DesktopPresenceManager:
                 "color": ACTOR_COLORS.get(actor, "#4CE09B"),
                 "duration_sec": duration_sec,
             }
+            if force:
+                cmd["force"] = True
             delivered = await manager.send_to_desktop(
                 {"type": "desktop_command", "data": cmd}
             )
@@ -752,6 +859,74 @@ class DesktopPresenceManager:
                 "ok": delivered > 0,
                 "delivered": delivered,
                 "action": "doodle",
+                "duration_sec": duration_sec,
+                "notice": notice if delivered > 0 else "",
+            }
+
+        if action == "mouse_tug":
+            mode = str(payload.get("mode") or "tug_of_war").strip()
+            if mode not in ("tug", "tug_of_war"):
+                mode = "tug_of_war"
+            try:
+                duration_sec = float(payload.get("duration_sec") or 8.5)
+            except (TypeError, ValueError):
+                duration_sec = 8.5
+            if not math.isfinite(duration_sec):
+                duration_sec = 8.5
+            duration_sec = max(3.0, min(12.0, duration_sec))
+            raw_msg = str(
+                payload.get("message") or payload.get("text") or ""
+            ).strip()
+            message = raw_msg[:100]
+            partner_message = str(payload.get("partner_message") or "").strip()[:100]
+            if not message:
+                message = (
+                    "别盯屏幕了，鼠标借我三秒钟，去喝口水。"
+                    if actor == "aion"
+                    else "先歇会儿再写嘛，走两步我替你看着。"
+                )
+            if not partner_message:
+                partner_message = (
+                    "再让她敲完这一小段嘛，别扯太狠。"
+                    if actor == "aion"
+                    else "别惯着她，连肝这么久了。"
+                )
+            partner = "connor" if actor == "aion" else "aion"
+            partner_name = _actor_display_name(partner)
+            cmd = {
+                "action": "mouse_tug",
+                "mode": mode,
+                "actor": actor,
+                "actor_name": actor_name,
+                "partner": partner,
+                "partner_name": partner_name,
+                "message": message,
+                "partner_message": partner_message,
+                "duration_sec": duration_sec,
+            }
+            if force:
+                cmd["force"] = True
+            delivered = await manager.send_to_desktop(
+                {"type": "desktop_command", "data": cmd}
+            )
+            notice = (
+                f"🖱️ {actor_name}发起了桌面鼠标拔河"
+                if mode == "tug_of_war"
+                else f"🖱️ {actor_name}轻轻拉走了你的桌面鼠标"
+            ) + (f"：「{raw_msg[:60]}」" if raw_msg else "")
+            self._record_event(
+                "mouse_tug",
+                actor=actor,
+                summary=(
+                    f"{actor_name}发起了一次桌面鼠标"
+                    f"{'拔河' if mode == 'tug_of_war' else '轻拉'}"
+                ),
+            )
+            return {
+                "ok": delivered > 0,
+                "delivered": delivered,
+                "action": "mouse_tug",
+                "mode": mode,
                 "duration_sec": duration_sec,
                 "notice": notice if delivered > 0 else "",
             }
@@ -840,6 +1015,8 @@ class DesktopPresenceManager:
             "client": manager.desktop_client_info(),
             "config": cfg,
             "telemetry": dict(self.telemetry),
+            "dnd_active": self.is_dnd_active(cfg),
+            "quiet_active": float(cfg.get("quiet_until") or 0.0) > self._clock(),
             "desktop_music_active": self.desktop_music_active,
             "last_desktop_song": self.last_desktop_song,
             "recent_events": list(self.recent_events)[-10:],
