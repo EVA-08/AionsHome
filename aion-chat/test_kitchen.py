@@ -697,7 +697,8 @@ class JointSentinelTests(KitchenFixture):
         await self.k.upsert_item({'name':'鸡蛋','amount':6,'unit':'颗'})
 
     def answer(self):
-        return {'life':{'updates':[],'state':{'text':'早饭吃完了','phase':'finished','ttl_minutes':30,'sources':['U1']}},
+        # The joint-call probe needs a state that survives analysis; finished states are cleared immediately.
+        return {'life':{'updates':[],'state':{'text':'早饭吃完了','phase':'ongoing','ttl_minutes':30,'sources':['U1']}},
                 'kitchen':{'changes':[{'op':'consume','name':'鸡蛋','amount':2,'unit':'颗','evidence':'吃了两颗鸡蛋'}]}}
 
     async def test_shared_call_handles_concurrent_workers_lookup_and_duplicate_delivery(self):
