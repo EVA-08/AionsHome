@@ -1,4 +1,4 @@
-"""HTTP API routes for Windows desktop interactive presence (#148 base)."""
+"""HTTP API routes for Windows desktop interactive presence (#148 base, #150 doodle)."""
 
 from __future__ import annotations
 
@@ -30,6 +30,7 @@ class DesktopTriggerRequest(BaseModel):
     actor: str = "aion"
     text: str = ""
     shape: str = ""
+    duration_sec: Optional[float] = None
     rest_mode: bool = False
     rest_message: str = ""
     duo_text: str = ""
@@ -67,6 +68,7 @@ async def trigger_desktop_action(body: DesktopTriggerRequest):
     payload: dict[str, Any] = {
         "text": body.text,
         "shape": body.shape,
+        "duration_sec": body.duration_sec,
         "rest_mode": body.rest_mode,
         "rest_message": body.rest_message,
     }
