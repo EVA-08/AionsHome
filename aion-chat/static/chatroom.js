@@ -3653,9 +3653,22 @@ function crMsgSenderLineHtml(sender, name, msgId, msg = null, opts = {}) {
     ? `<button class="tts-replay-btn" onclick="crReplayTTS('${msgId}', this)" title="重听语音">🔊</button>`
     : '';
   const dbg = (msgId && typeof crMsgDebugData !== 'undefined') ? crMsgDebugData?.[msgId] : null;
-  const modelLabel = (sender !== 'user' && !replyFailed)
+  const formatBadge = v => {
+    const text = String(v || '').trim();
+    const match = text.match(/^(?:(?:AGY\s+)?ACP|AGY)\s*·\s*(.*)$/i);
+    if (!match) return text;
+    let body = match[1].trim();
+    if (/^Gemini\s+/i.test(body)) {
+      body = body.replace(/^Gemini\s+/i, '')
+        .replace(/^(\d+(?:\.\d+)?)\s+([A-Za-z])/, '$1$2')
+        .replace(/\s+\(/g, '(');
+    }
+    return `ACP · ${body}`;
+  };
+  const rawModelLabel = (sender !== 'user' && !replyFailed)
     ? String(msg?.model_key || dbg?.model_key || dbg?.model || '').trim()
     : '';
+  const modelLabel = rawModelLabel ? formatBadge(rawModelLabel) : '';
   const modelHtml = modelLabel ? `<span class="msg-model-badge" title="本次调用模型">${esc(modelLabel)}</span>` : '';
   const memoryHtml = opts.memory && msgId
     ? `<button class="memory-record-hint" onclick="event.stopPropagation();crShowMemoryRecordCard('${msgId}')" title="已记录到记忆库">💡</button>`
@@ -3674,7 +3687,20 @@ function crSyncMsgModelBadge(msgId, explicitLabel = '') {
   if (!line) return;
   const msg = typeof crMessagesById !== 'undefined' ? crMessagesById?.[msgId] : null;
   const dbg = typeof crMsgDebugData !== 'undefined' ? crMsgDebugData?.[msgId] : null;
-  const label = String(explicitLabel || msg?.model_key || dbg?.model_key || dbg?.model || '').trim();
+  const formatBadge = v => {
+    const text = String(v || '').trim();
+    const match = text.match(/^(?:(?:AGY\s+)?ACP|AGY)\s*·\s*(.*)$/i);
+    if (!match) return text;
+    let body = match[1].trim();
+    if (/^Gemini\s+/i.test(body)) {
+      body = body.replace(/^Gemini\s+/i, '')
+        .replace(/^(\d+(?:\.\d+)?)\s+([A-Za-z])/, '$1$2')
+        .replace(/\s+\(/g, '(');
+    }
+    return `ACP · ${body}`;
+  };
+  const rawLabel = String(explicitLabel || msg?.model_key || dbg?.model_key || dbg?.model || '').trim();
+  const label = rawLabel ? formatBadge(rawLabel) : '';
   if (!label) return;
   const existing = line.querySelector('.msg-model-badge');
   if (existing) {

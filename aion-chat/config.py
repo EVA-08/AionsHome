@@ -819,9 +819,25 @@ def normalize_custom_model_routes(value, *, hydrate_keys: bool = True) -> list[d
     return routes
 
 
+_ANTIGRAVITY_KEY_PREFIXES = ("AGY ACP · ", "AGY · ", "ACP · ")
+
+
+def format_antigravity_acp_key(key: str) -> str:
+    cleaned = _clean_text(key)
+    for prefix in _ANTIGRAVITY_KEY_PREFIXES:
+        if cleaned.startswith(prefix):
+            body = cleaned[len(prefix):].strip()
+            if re.match(r"^Gemini\s+", body, flags=re.IGNORECASE):
+                body = re.sub(r"^Gemini\s+", "", body, count=1, flags=re.IGNORECASE)
+                body = re.sub(r"^(\d+(?:\.\d+)?)\s+([A-Za-z])", r"\1\2", body)
+                body = re.sub(r"\s+\(", "(", body)
+            return f"ACP · {body}"
+    return cleaned
+
+
 def _antigravity_routes() -> dict:
     return {
-        key.replace("AGY · ", "ACP · ", 1): {**cfg, "provider": "antigravity_acp"}
+        format_antigravity_acp_key(key): {**cfg, "provider": "antigravity_acp"}
         for key, cfg in ANTIGRAVITY_MODELS.items()
         if cfg["model"] in ANTIGRAVITY_ACP_ENABLED_MODELS
     }
@@ -943,9 +959,9 @@ def default_model_key() -> str:
 
 def resolve_model_key(model_key: str | None) -> str:
     key = _clean_text(model_key)
-    if key.startswith("AGY · "):  # Saved choices of the removed AGY CLI routes use ACP.
-        key = key.replace("AGY · ", "AGY ACP · ", 1)
     models = _effective_models()
+    if key and key not in models and key.startswith(_ANTIGRAVITY_KEY_PREFIXES):
+        key = format_antigravity_acp_key(key)
     # ``models.defaults.chat`` is an operator override for an absent/unknown
     # saved key; an explicit visible key still wins.
     configured = configured_default("chat")
