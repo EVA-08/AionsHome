@@ -937,6 +937,8 @@ async def _call_core_location(
     inject_proactive_ability(messages, "aion")
     from autonomy.state import inject_autonomy_ability
     await inject_autonomy_ability(messages, "aion")
+    from desktop_presence import inject_desktop_presence_ability
+    inject_desktop_presence_ability(messages, user_name)
 
     # 预生成 msg_id + TTS
     core_msg_id = f"msg_{int(time.time() * 1000)}_lr"

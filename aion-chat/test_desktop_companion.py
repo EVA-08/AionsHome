@@ -1,0 +1,554 @@
+"""Pure/controller tests for the Windows desktop companion (#148 base slice).
+
+No test here creates a Tk window, touches real win32 APIs, opens a network
+connection or spawns a process.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import queue
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+import desktop_companion
+
+
+def _run(coro):
+    return asyncio.run(coro)
+
+
+# ── Pure board helpers ───────────────────────────────────────────────────────
+
+def test_board_geometry_centering_and_font_sizes():
+    w, h, x, y = desktop_companion.compute_board_geometry(3440, 1440, 1.25)
+    assert (w, h) == (925, 806)
+    assert (x, y) == ((3440 - 925) // 2, (1440 - 806) // 2)
+
+    w2, h2, x2, y2 = desktop_companion.compute_board_geometry(1920, 1080, 1.0)
+    assert (w2, h2) == (740, 640)
+    assert (x2, y2) == ((1920 - 740) // 2, (1080 - 640) // 2)
+
+    assert desktop_companion.pick_graffiti_font_size("去喝水！", 1440) >= 48
+    assert (
+        desktop_companion.pick_graffiti_font_size("这是一句中等长度的提醒文案哦", 1440)
+        >= 38
+    )
+
+
+def test_preset_shapes_densify_to_polyline_points():
+    heart = desktop_companion.PRESET_SHAPES["heart"]
+    wave = desktop_companion.PRESET_SHAPES["wave"]
+    assert len(heart[0]) >= 12
+    assert len(wave[0]) >= 12
+    dense = desktop_companion.interpolate_polyline_points(
+        heart,
+        left=10.0,
+        top=20.0,
+        width=100.0,
+        height=100.0,
+        step_px=10.0,
+    )
+    assert len(dense) == 1
+    assert len(dense[0]) > 15
+    first_x, first_y = dense[0][0]
+    assert 10.0 <= first_x <= 110.0
+    assert 20.0 <= first_y <= 120.0
+
+
+def test_board_entry_geometry_and_non_overlapping_stroke_box():
+    for sw, sh in ((3440, 1440), (1920, 1080)):
+        duo = desktop_companion.compute_graffiti_entry_centers(
+            sw, sh, 2, has_strokes=True
+        )
+        assert len(duo) == 2
+        for _cx, cy in duo:
+            assert int(sh * 0.30) <= cy <= int(sh * 0.75)
+        assert duo[1][1] > duo[0][1] + 150
+
+        single_stroke = desktop_companion.compute_graffiti_entry_centers(
+            sw, sh, 1, has_strokes=True
+        )
+        single_plain = desktop_companion.compute_graffiti_entry_centers(
+            sw, sh, 1, has_strokes=False
+        )
+        single_rest = desktop_companion.compute_graffiti_entry_centers(
+            sw, sh, 1, has_strokes=True, rest_mode=True
+        )
+        assert single_stroke[0][1] > single_plain[0][1]
+        assert single_rest[0][1] > int(sh * 0.40)
+
+    left, top, size = desktop_companion.compute_non_overlapping_doodle_box(
+        3440,
+        1440,
+        content_top=680.0,
+        content_bottom=820.0,
+        bottom_limit=1300.0,
+        preferred="above",
+    )
+    assert top + size <= 680.0 - 20.0 + 0.1
+    assert top >= 48.0
+    assert left == pytest.approx((3440 - size) / 2.0)
+
+    _left2, top2, size2 = desktop_companion.compute_non_overlapping_doodle_box(
+        1920,
+        1080,
+        content_top=140.0,
+        content_bottom=300.0,
+        bottom_limit=940.0,
+        preferred="above",
+    )
+    assert top2 >= 300.0 + 20.0 - 0.1
+    assert top2 + size2 <= 940.0 + 0.1
+
+
+def test_board_entries_and_duo_board_merge():
+    entries = desktop_companion._extract_board_entries(
+        {"actor": "aion", "actor_name": "Aion", "text": "去喝水"}
+    )
+    assert entries == [{"actor": "aion", "name": "Aion", "text": "去喝水"}]
+    assert desktop_companion._extract_board_entries(
+        {"entries": [{"actor": "aion", "name": "Aion", "text": " "}, "bad"]}
+    ) == []
+
+    aion_cmd = {
+        "action": "board",
+        "actor": "aion",
+        "actor_name": "Aion",
+        "entries": [{"actor": "aion", "name": "Aion", "text": "少熬夜"}],
+        "shape": "fox",
+        "strokes": desktop_companion.PRESET_SHAPES["fox"],
+        "rest_mode": False,
+    }
+    connor_text_only = {
+        "action": "board",
+        "actor": "connor",
+        "actor_name": "Connor",
+        "entries": [{"actor": "connor", "name": "Connor", "text": "喝口水再写"}],
+        "shape": "",
+        "strokes": [],
+        "rest_mode": False,
+    }
+    merged = desktop_companion.merge_duo_board_cmd(aion_cmd, connor_text_only)
+    assert merged is not None
+    assert len(merged["entries"]) == 2
+    assert merged["actor_name"] == "Aion & Connor"
+    assert merged["shape"] == "fox"
+    assert merged["stroke_actor"] == "aion"
+
+    connor_with_heart = {
+        **connor_text_only,
+        "shape": "heart",
+        "strokes": desktop_companion.PRESET_SHAPES["heart"],
+    }
+    merged_heart = desktop_companion.merge_duo_board_cmd(aion_cmd, connor_with_heart)
+    assert merged_heart is not None
+    assert merged_heart["shape"] == "heart"
+    assert merged_heart["stroke_actor"] == "connor"
+
+    assert desktop_companion.merge_duo_board_cmd(aion_cmd, aion_cmd) is None
+    assert desktop_companion.merge_duo_board_cmd(merged, connor_text_only) is None
+    assert (
+        desktop_companion.merge_duo_board_cmd(
+            aion_cmd, {**connor_text_only, "rest_mode": True}
+        )
+        is None
+    )
+
+
+# ── Sensor heartbeat ─────────────────────────────────────────────────────────
+
+def test_desktop_sensor_accumulates_active_work_and_reports_return():
+    clock = {"now": 0.0}
+    idle = {"value": 1.0}
+    foreground = {
+        "value": {"process": "Code.exe", "title": "repo", "is_fullscreen": False}
+    }
+    sensor = desktop_companion.DesktopSensor(
+        platform="test",
+        idle_fn=lambda: idle["value"],
+        foreground_fn=lambda: foreground["value"],
+        clock=lambda: clock["now"],
+    )
+
+    payload, returned = sensor.sample()
+    assert returned is False
+    assert payload["active_work_seconds"] == 0.0
+    assert payload["foreground_process"] == "Code.exe"
+
+    clock["now"] = 10.0
+    payload, returned = sensor.sample()
+    assert returned is False
+    assert payload["active_work_seconds"] == 10.0
+
+    # Fullscreen pauses active-work accumulation.
+    clock["now"] = 20.0
+    foreground["value"] = {"process": "game.exe", "title": "Game", "is_fullscreen": True}
+    payload, _ = sensor.sample()
+    assert payload["is_fullscreen"] is True
+    assert payload["active_work_seconds"] == 10.0
+
+    # Idle away resets active work and marks the next return once.
+    foreground["value"] = {"process": "Code.exe", "title": "repo", "is_fullscreen": False}
+    clock["now"] = 30.0
+    idle["value"] = 200.0
+    payload, returned = sensor.sample()
+    assert returned is False
+    assert payload["active_work_seconds"] == 0.0
+
+    clock["now"] = 35.0
+    idle["value"] = 2.0
+    payload, returned = sensor.sample()
+    assert returned is True
+    assert payload["active_work_seconds"] == 5.0
+
+    clock["now"] = 40.0
+    payload, returned = sensor.sample()
+    assert returned is False
+    assert payload["active_work_seconds"] == 10.0
+
+
+# ── Server message controller ────────────────────────────────────────────────
+
+def test_companion_controller_handles_board_messages_and_callbacks():
+    shows: list[dict] = []
+    clears: list[bool] = []
+    sent: list[dict] = []
+    posted: list[tuple[str, dict]] = []
+
+    controller = desktop_companion.CompanionController(
+        on_show_board=lambda data: shows.append(data),
+        on_clear_board=lambda: clears.append(True),
+        send_ws=lambda msg: sent.append(msg),
+        http_post=lambda url, payload: posted.append((url, payload)),
+        api_base="http://127.0.0.1:8080",
+        platform="win32",
+    )
+    assert controller.state_payload() == {"platform": "win32"}
+
+    controller.handle_server_message(
+        {
+            "type": "desktop_command",
+            "data": {
+                "action": "board",
+                "actor": "aion",
+                "entries": [{"actor": "aion", "name": "Aion", "text": "去喝水"}],
+            },
+        }
+    )
+    assert len(shows) == 1
+    assert shows[0]["entries"][0]["text"] == "去喝水"
+
+    controller.handle_server_message({"type": "desktop_command", "data": {"action": "stop_active"}})
+    assert clears == [True]
+
+    # Unimplemented actions for later tickets are safely ignored.
+    shows.clear()
+    clears.clear()
+    for action in ("doodle", "mouse_tug", "netease_play", "netease_pause"):
+        controller.handle_server_message(
+            {"type": "desktop_command", "data": {"action": action}}
+        )
+    assert shows == []
+    assert clears == []
+
+    controller.handle_server_message(
+        {"type": "desktop_presence_toggled", "data": {"enabled": False}}
+    )
+    assert clears == [True]
+    clears.clear()
+    controller.handle_server_message(
+        {"type": "desktop_presence_toggled", "data": {"enabled": True}}
+    )
+    assert clears == []
+
+    controller.submit_board_reply("回来啦")
+    assert posted[-1] == (
+        "http://127.0.0.1:8080/api/desktop-presence/board-reply",
+        {"text": "回来啦", "strokes": []},
+    )
+
+    controller.rest_accepted()
+    assert sent[-1] == {"type": "desktop_event", "data": {"kind": "rest_accepted"}}
+
+    controller.trigger_test_action("board")
+    url, payload = posted[-1]
+    assert url.endswith("/api/desktop-presence/trigger")
+    assert payload["action"] == "board"
+    assert payload["shape"] == "fox"
+    assert "text" in payload and "duo_text" in payload
+
+    controller.trigger_test_action("rest_board")
+    url, payload = posted[-1]
+    assert payload["action"] == "board"
+    assert payload["rest_mode"] is True
+    assert payload["rest_message"]
+    assert "text" in payload
+
+    before = len(posted)
+    controller.trigger_test_action("doodle")
+    assert len(posted) == before
+
+
+# ── WebSocket connect, reconnect, outbox and heartbeat ───────────────────────
+
+class _FakeSensor:
+    def __init__(self, payloads):
+        self.payloads = list(payloads)
+
+    def sample(self):
+        if len(self.payloads) > 1:
+            return self.payloads.pop(0)
+        return self.payloads[0]
+
+
+class _FakeCompanionWs:
+    def __init__(
+        self,
+        *,
+        stop_event: asyncio.Event,
+        fail_after_sends: int | None = None,
+        stop_on_heartbeat: bool = True,
+    ):
+        self.stop_event = stop_event
+        self.fail_after_sends = fail_after_sends
+        self.stop_on_heartbeat = stop_on_heartbeat
+        self.sent: list[dict] = []
+        self.closed = asyncio.Event()
+
+    async def send(self, text: str):
+        if self.fail_after_sends is not None and len(self.sent) >= self.fail_after_sends:
+            raise ConnectionError("socket closed")
+        message = json.loads(text)
+        self.sent.append(message)
+        if self.stop_on_heartbeat and message.get("type") == "desktop_heartbeat":
+            self.stop_event.set()
+
+    def __aiter__(self):
+        async def gen():
+            await self.closed.wait()
+            if False:  # pragma: no cover - keeps this an async generator
+                yield ""
+
+        return gen()
+
+    async def close(self):
+        self.closed.set()
+
+
+class _FakeConnect:
+    def __init__(self, ws):
+        self.ws = ws
+        self.entered = False
+        self.exited = False
+
+    async def __aenter__(self):
+        self.entered = True
+        return self.ws
+
+    async def __aexit__(self, *exc):
+        self.exited = True
+        return False
+
+
+def test_websocket_client_reconnects_sends_state_outbox_and_heartbeat():
+    stop_event = asyncio.Event()
+    sleep_calls: list[float] = []
+
+    async def fake_sleep(delay: float):
+        sleep_calls.append(delay)
+        await asyncio.sleep(0)
+
+    first_ws = _FakeCompanionWs(
+        stop_event=stop_event, fail_after_sends=1, stop_on_heartbeat=False
+    )
+    second_ws = _FakeCompanionWs(stop_event=stop_event)
+    connections = [_FakeConnect(first_ws), _FakeConnect(second_ws)]
+    connect_calls: list[tuple] = []
+
+    def fake_connect(url, **kwargs):
+        connect_calls.append((url, kwargs))
+        return connections.pop(0)
+
+    outbox: queue.Queue = queue.Queue()
+    outbox.put({"type": "desktop_event", "data": {"kind": "action_done", "summary": "x"}})
+    received: list[dict] = []
+    clock = {"now": 100.0}
+    sensor = _FakeSensor(
+        [
+            ({"idle_seconds": 0, "active_work_seconds": 3}, True),
+        ]
+    )
+
+    client = desktop_companion.DesktopWebSocketClient(
+        url="ws://127.0.0.1:8080/ws",
+        outbox=outbox,
+        on_message=received.append,
+        sensor=sensor,
+        state_payload=lambda: {"platform": "win32"},
+        connect=fake_connect,
+        clock=lambda: clock["now"],
+        sleep=fake_sleep,
+        heartbeat_interval=10.0,
+        reconnect_delay=4.0,
+        poll_interval=0.2,
+    )
+    _run(client.run(stop_event))
+
+    assert len(connect_calls) == 2
+    assert connect_calls[0][0] == "ws://127.0.0.1:8080/ws"
+    assert connections == []
+    assert first_ws.sent and first_ws.sent[0]["type"] == "desktop_state"
+    assert first_ws.sent[0]["data"] == {"platform": "win32"}
+    assert first_ws.sent[0]["enabled"] is True
+
+    # Second session sends state, drains the outbox, then handles return event.
+    kinds = [message["type"] for message in second_ws.sent]
+    assert kinds[:2] == ["desktop_state", "desktop_event"]
+    assert second_ws.sent[1]["data"]["summary"] == "x"
+    assert "desktop_heartbeat" in kinds
+    assert second_ws.sent[-1] == {
+        "type": "desktop_event",
+        "data": {"kind": "user_returned"},
+    }
+    assert 4.0 in sleep_calls
+
+
+def test_websocket_client_dispatches_incoming_server_messages():
+    stop_event = asyncio.Event()
+    received: list[dict] = []
+
+    class _IncomingWs(_FakeCompanionWs):
+        def __aiter__(self):
+            async def gen():
+                yield json.dumps(
+                    {
+                        "type": "desktop_command",
+                        "data": {"action": "board", "text": "去喝水"},
+                    }
+                )
+                await self.closed.wait()
+
+            return gen()
+
+    ws = _IncomingWs(stop_event=stop_event, stop_on_heartbeat=False)
+
+    async def fake_sleep(delay: float):
+        if received:
+            stop_event.set()
+        await asyncio.sleep(0)
+
+    client = desktop_companion.DesktopWebSocketClient(
+        url="ws://127.0.0.1:8080/ws",
+        on_message=received.append,
+        sensor=_FakeSensor([({}, False)]),
+        state_payload=lambda: {"platform": "win32"},
+        connect=lambda url, **kwargs: _FakeConnect(ws),
+        sleep=fake_sleep,
+    )
+    _run(asyncio.wait_for(client.run(stop_event), timeout=2.0))
+    assert received == [
+        {"type": "desktop_command", "data": {"action": "board", "text": "去喝水"}}
+    ]
+
+
+# ── Single instance mutex / tray ─────────────────────────────────────────────
+
+def test_single_instance_mutex_uses_injected_kernel_helpers():
+    class _Kernel:
+        def __init__(self, last_error: int):
+            self.last_error = last_error
+            self.calls: list[str] = []
+
+        def CreateMutexW(self, _attrs, _owner, name):
+            self.calls.append(name)
+            return 4242
+
+        def GetLastError(self):
+            return self.last_error
+
+    assert desktop_companion.acquire_single_instance_mutex(platform="linux") is None
+
+    first = _Kernel(0)
+    assert desktop_companion.acquire_single_instance_mutex(
+        kernel32=first, platform="win32"
+    ) == 4242
+    assert first.calls and "AionsHome-DesktopCompanion" in first.calls[0]
+
+    duplicate = _Kernel(183)
+    assert (
+        desktop_companion.acquire_single_instance_mutex(
+            kernel32=duplicate, platform="win32"
+        )
+        is False
+    )
+
+
+def test_tray_menu_exposes_board_base_actions_and_dispatches():
+    calls: list[tuple] = []
+    tray = desktop_companion.DesktopTrayIcon(
+        on_open_board=lambda: calls.append(("open",)),
+        on_clear_board=lambda: calls.append(("clear",)),
+        on_test_action=lambda action: calls.append(("test", action)),
+        on_quit=lambda: calls.append(("quit",)),
+    )
+    items = tray.menu_items()
+    labels = [label for _cmd, label in items if label]
+    assert any("留言板" in label for label in labels)
+    assert any("退出" in label for label in labels)
+    assert not any("网易云" in label for label in labels)
+    assert not any("抢鼠标" in label for label in labels)
+    assert not any("涂鸦" in label for label in labels)
+
+    commands = {label: cmd for cmd, label in items if label}
+    open_cmd = next(cmd for label, cmd in commands.items() if "打开" in label)
+    clear_cmd = next(cmd for label, cmd in commands.items() if "擦除" in label)
+    test_cmd = next(cmd for label, cmd in commands.items() if "测试" in label and "留言板" in label)
+    rest_cmd = next(cmd for label, cmd in commands.items() if "休息" in label)
+    quit_cmd = next(cmd for label, cmd in commands.items() if "退出" in label)
+
+    tray.handle_command(open_cmd)
+    tray.handle_command(clear_cmd)
+    tray.handle_command(test_cmd)
+    tray.handle_command(rest_cmd)
+    tray.handle_command(quit_cmd)
+    assert ("open",) in calls
+    assert ("clear",) in calls
+    assert ("test", "board") in calls
+    assert ("test", "rest_board") in calls
+    assert ("quit",) in calls
+
+
+# ── Launcher / scripts ───────────────────────────────────────────────────────
+
+def test_manual_launcher_and_restart_stop_scripts_wire_companion():
+    repo_root = Path(__file__).resolve().parent.parent
+
+    launcher = (repo_root / "启动桌面互动.bat").read_text(encoding="utf-8")
+    assert 'cd /d "%~dp0"' in launcher
+    assert "desktop_companion.py" in launcher
+    assert ".venv\\Scripts\\activate.bat" in launcher
+
+    restart = (repo_root / "scripts" / "restart-aionshome.ps1").read_text(
+        encoding="utf-8"
+    )
+    assert "desktop_companion.py" in restart
+    assert "pythonw.exe" in restart
+    assert "-WindowStyle Hidden" in restart
+
+    stop = (repo_root / "scripts" / "stop-aionshome.ps1").read_text(encoding="utf-8")
+    assert "desktop_companion\\.py" in stop
+    assert "if (-not $ServersOnly)" in stop
+
+    restart_qq = (repo_root / "aion-chat" / "restart-home-qq.ps1").read_text(
+        encoding="utf-8"
+    )
+    assert "desktop_companion.py" in restart_qq
+    assert "pythonw.exe" in restart_qq

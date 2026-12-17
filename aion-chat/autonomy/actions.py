@@ -116,6 +116,15 @@ async def _save_aion_private_message(
         content, source_type="private", source_id=conv_id,
         sender="aion", source_msg_id=msg_id,
     )
+    from desktop_presence import process_desktop_commands
+    from services.chat_commands import desktop_presence_sys_msg
+    content = await process_desktop_commands(
+        content,
+        sender="aion",
+        save_system_message=lambda text: desktop_presence_sys_msg(
+            conv_id, text, after_msg_id=msg_id
+        ),
+    )
     from message_reactions import strip_reaction_commands
     content = strip_reaction_commands(content or "")
     if not (content or "").strip() and not att_list:
@@ -274,6 +283,19 @@ async def _save_autonomy_chatroom_message(room_id, sender, content, **kwargs):
             content, source_type="chatroom", source_id=room_id,
             sender=sender, source_msg_id=msg_id,
         )
+    from desktop_presence import DESKTOP_PRESENCE_CMD_PATTERN, process_desktop_commands
+    if DESKTOP_PRESENCE_CMD_PATTERN.search(content or ""):
+        msg_id = kwargs.setdefault("msg_id", f"cm_{time.time_ns()}_{sender[:1]}")
+        from schedule import _chatroom_sys_msg
+        content = await process_desktop_commands(
+            content,
+            sender=sender,
+            save_system_message=lambda text: _chatroom_sys_msg(
+                room_id, text, after_msg_id=msg_id
+            ),
+        )
+    else:
+        content = await process_desktop_commands(content, sender=sender)
     from message_reactions import strip_reaction_commands
     content = strip_reaction_commands(content or "")
     if not (content or "").strip() and not kwargs.get("attachments"):
@@ -355,7 +377,9 @@ async def _run_role_chat(actor: str, selected: dict | None = None) -> dict:
     notice_args = {"reading_notice": selected["reading_notice"]} if selected.get("reading_notice") else {}
     await _save_autonomy_chatroom_message(room_id, actor, message, **notice_args)
     from chat_web_cards import strip_drawings
+    from desktop_presence import DESKTOP_PRESENCE_CMD_PATTERN
     message = strip_drawings(message).strip()
+    message = DESKTOP_PRESENCE_CMD_PATTERN.sub("", message).strip()
     room, msgs = await _load_room_and_messages(room_id, 50)
     queue: asyncio.Queue = asyncio.Queue()
     context_limit = room.get("context_minutes", 30) if room else 30

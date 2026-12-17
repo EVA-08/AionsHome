@@ -430,6 +430,31 @@ async def hug_pillow_sys_msg(conv_id: str, text: str, after_msg_id: str = None):
     await manager.broadcast({"type": "msg_created", "data": msg})
 
 
+async def desktop_presence_sys_msg(conv_id: str, text: str, after_msg_id: str = None):
+    """Insert a desktop interaction notice that remains visible to later models."""
+    now = time.time()
+    msg_id = f"msg_{time.time_ns()}_dp"
+    order_atts = [{"type": "system_model_context"}]
+    if after_msg_id:
+        order_atts.append({"type": "system_notice_order", "after_msg_id": after_msg_id})
+    att_json = json.dumps(order_atts, ensure_ascii=False)
+    async with get_db() as db:
+        await db.execute(
+            "INSERT INTO messages (id, conv_id, role, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
+            (msg_id, conv_id, "system", text, now, att_json),
+        )
+        await db.commit()
+    msg = {
+        "id": msg_id,
+        "conv_id": conv_id,
+        "role": "system",
+        "content": text,
+        "created_at": now,
+        "attachments": order_atts,
+    }
+    await manager.broadcast({"type": "msg_created", "data": msg})
+
+
 async def process_private_wechat_commands(full_text: str, conv_id: str, ai_msg_id: str) -> str:
     async def _save_system(system_text: str):
         await wechat_sys_msg(conv_id, system_text, after_msg_id=ai_msg_id)
