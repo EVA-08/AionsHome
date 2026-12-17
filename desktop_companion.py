@@ -1,10 +1,11 @@
-"""AionsHome Windows Desktop Interactive Companion (#148 base + #150 doodle).
+"""AionsHome Windows Desktop Interactive Companion (#148 base + #150 doodle + #151 mouse).
 
 Implements the single-instance system tray companion, WebSocket
 connect/reconnect + state/heartbeat reporting, the frosted on-screen board
-(糊屏留言板), and the click-through screen doodle overlay with bounded
-auto-clearing history. Mouse tug, quiet mode/DND and NetEase playback are
-owned by later desktop tickets and are intentionally skipped here.
+(糊屏留言板), the click-through screen doodle overlay with bounded
+auto-clearing history, and the move-only mouse tug / quiet-mode / DND-aware
+controller. NetEase playback is owned by #152 and is intentionally skipped
+here.
 """
 
 from __future__ import annotations
@@ -682,6 +683,351 @@ def interpolate_polyline_points(
     return result
 
 
+# ── Mouse tug helpers & controller (#151) ────────────────────────────────────
+
+def get_monitor_rect_at(
+    x: int, y: int, *, platform: str | None = None
+) -> tuple[int, int, int, int]:
+    plat = platform or sys.platform
+    if plat != "win32" or win32api is None or win32con is None:
+        return (0, 0, 1920, 1080)
+    try:
+        mon = win32api.MonitorFromPoint(
+            (int(x), int(y)), win32con.MONITOR_DEFAULTTONEAREST
+        )
+        rect = win32api.GetMonitorInfo(mon)["Monitor"]
+        return (int(rect[0]), int(rect[1]), int(rect[2]), int(rect[3]))
+    except Exception:
+        try:
+            sw = win32api.GetSystemMetrics(0) or 1920
+            sh = win32api.GetSystemMetrics(1) or 1080
+        except Exception:
+            sw, sh = 1920, 1080
+        return (0, 0, int(sw), int(sh))
+
+
+def move_cursor_safely(x: int, y: int, *, platform: str | None = None) -> bool:
+    """Move the cursor only; this module never synthesizes mouse clicks."""
+    plat = platform or sys.platform
+    if plat != "win32":
+        return False
+    try:
+        if ctypes.windll.user32.SetCursorPos(int(x), int(y)):
+            return True
+    except Exception:
+        pass
+    try:
+        if wintypes is None:
+            return False
+        v_left = ctypes.windll.user32.GetSystemMetrics(76)
+        v_top = ctypes.windll.user32.GetSystemMetrics(77)
+        v_w = max(1, ctypes.windll.user32.GetSystemMetrics(78))
+        v_h = max(1, ctypes.windll.user32.GetSystemMetrics(79))
+        norm_x = max(
+            0, min(65535, int((int(x) - v_left) * 65535 / max(1, v_w - 1)))
+        )
+        norm_y = max(
+            0, min(65535, int((int(y) - v_top) * 65535 / max(1, v_h - 1)))
+        )
+
+        class _MOUSEINPUT(ctypes.Structure):
+            _fields_ = [
+                ("dx", wintypes.LONG),
+                ("dy", wintypes.LONG),
+                ("mouseData", wintypes.DWORD),
+                ("dwFlags", wintypes.DWORD),
+                ("time", wintypes.DWORD),
+                ("dwExtraInfo", ctypes.c_size_t),
+            ]
+
+        class _INPUT_UNION(ctypes.Union):
+            _fields_ = [("mi", _MOUSEINPUT)]
+
+        class _INPUT(ctypes.Structure):
+            _fields_ = [("type", wintypes.DWORD), ("union", _INPUT_UNION)]
+
+        inp = _INPUT()
+        inp.type = 0  # INPUT_MOUSE
+        inp.union.mi = _MOUSEINPUT(
+            norm_x, norm_y, 0, 0x0001 | 0x8000 | 0x4000, 0, 0
+        )
+        return bool(
+            ctypes.windll.user32.SendInput(
+                1, ctypes.byref(inp), ctypes.sizeof(_INPUT)
+            )
+        )
+    except Exception:
+        return False
+
+
+def compute_opposite_pull(
+    user_dx: float, user_dy: float, dir_x: float, dir_y: float
+) -> float:
+    mag = math.hypot(dir_x, dir_y)
+    if mag <= 1e-6:
+        return 0.0
+    ux = dir_x / mag
+    uy = dir_y / mag
+    return max(0.0, -(float(user_dx) * ux + float(user_dy) * uy))
+
+
+def interpolate_tug_step(
+    cur_x: int,
+    cur_y: int,
+    target_x: int,
+    target_y: int,
+    *,
+    gain: float = 0.22,
+    max_step_px: float = 28.0,
+) -> tuple[int, int]:
+    dx = (target_x - cur_x) * gain
+    dy = (target_y - cur_y) * gain
+    dist = math.hypot(dx, dy)
+    if dist > max_step_px and dist > 0:
+        scale = max_step_px / dist
+        dx *= scale
+        dy *= scale
+    return int(round(cur_x + dx)), int(round(cur_y + dy))
+
+
+class MouseTugController:
+    """Light cursor tug / duo tug-of-war with injectable OS seams.
+
+    ``run(cmd)`` is synchronous and used directly by unit tests; ``start(cmd)``
+    spawns a daemon thread via the injectable ``thread_factory``.
+    """
+
+    def __init__(
+        self,
+        *,
+        on_bubble: Callable[[str, str, int, int, str], None] | None = None,
+        on_clear_bubble: Callable[[], None] | None = None,
+        on_event: Callable[[str], None] | None = None,
+        sensor: Any = None,
+        get_cursor: Callable[[], tuple[int, int]] | None = None,
+        set_cursor: Callable[[int, int], None] | None = None,
+        monitor_rect: Callable[[int, int], tuple[int, int, int, int]] | None = None,
+        is_escape: Callable[[], bool] | None = None,
+        clock: Callable[[], float] | None = None,
+        sleep: Callable[[float], Any] | None = None,
+        thread_factory: Callable[..., Any] | None = None,
+    ):
+        self.on_bubble = on_bubble
+        self.on_clear_bubble = on_clear_bubble
+        self.on_event = on_event
+        self.sensor = sensor
+        self._get_cursor = get_cursor or self.get_cursor_pos
+        self._set_cursor = set_cursor or self.set_cursor_pos
+        self._monitor_rect = monitor_rect or self.monitor_rect_at
+        self._is_escape = is_escape or self.is_escape_pressed
+        self._clock = clock or time.monotonic
+        self._sleep = sleep or time.sleep
+        self._thread_factory = thread_factory
+        self._stop_event = threading.Event()
+        self._thread: Any = None
+        self.dnd_processes: set[str] = set()
+
+    @staticmethod
+    def is_escape_pressed() -> bool:
+        if sys.platform != "win32" or win32api is None:
+            return False
+        try:
+            return bool(win32api.GetAsyncKeyState(0x1B) & 0x8000)
+        except Exception:
+            return False
+
+    @staticmethod
+    def get_cursor_pos() -> tuple[int, int]:
+        if sys.platform != "win32" or win32api is None:
+            return (0, 0)
+        try:
+            return tuple(win32api.GetCursorPos())
+        except Exception:
+            return (0, 0)
+
+    @staticmethod
+    def set_cursor_pos(x: int, y: int) -> None:
+        move_cursor_safely(int(x), int(y))
+
+    @staticmethod
+    def monitor_rect_at(x: int, y: int) -> tuple[int, int, int, int]:
+        return get_monitor_rect_at(x, y)
+
+    def set_dnd_processes(self, processes: Any) -> None:
+        cleaned: list[str] = []
+        for item in processes or []:
+            name = str(item).strip().lower()
+            if name and name not in cleaned:
+                cleaned.append(name)
+        self.dnd_processes = set(cleaned)
+
+    def _dnd_blocked(self) -> bool:
+        if self.sensor is None:
+            return False
+        try:
+            fg = self.sensor.get_foreground_info() or {}
+        except Exception:
+            return False
+        if fg.get("is_fullscreen"):
+            return True
+        proc = str(fg.get("process") or "").strip().lower()
+        return bool(proc and proc in self.dnd_processes)
+
+    def stop(self) -> None:
+        self._stop_event.set()
+
+    def start(self, cmd: dict[str, Any]) -> None:
+        self.stop()
+        if self._thread is not None:
+            try:
+                if self._thread.is_alive():
+                    self._thread.join(timeout=0.3)
+            except Exception:
+                pass
+        self._stop_event.clear()
+        factory = self._thread_factory or (
+            lambda target, args, daemon: threading.Thread(
+                target=target, args=args, daemon=daemon
+            )
+        )
+        self._thread = factory(self.run, (dict(cmd or {}),), True)
+        self._thread.start()
+
+    def run(self, cmd: dict[str, Any]) -> None:
+        cmd = dict(cmd or {})
+        if self._dnd_blocked():
+            return
+        try:
+            duration = float(cmd.get("duration_sec") or 8.5)
+        except (TypeError, ValueError):
+            duration = 8.5
+        if not math.isfinite(duration):
+            duration = 8.5
+        duration = max(3.0, min(12.0, duration))
+        mode = str(cmd.get("mode") or "tug_of_war")
+        if mode not in ("tug", "tug_of_war"):
+            mode = "tug_of_war"
+        actor_name = str(cmd.get("actor_name") or "Aion")
+        partner_name = str(cmd.get("partner_name") or "Connor")
+        msg_a = str(cmd.get("message") or "别碰键盘了，先歇会儿！")
+        msg_b = str(cmd.get("partner_message") or "等等！再给她五分钟嘛！")
+        actor_color = ACTOR_ACCENTS.get(str(cmd.get("actor") or "aion"), ACTOR_ACCENTS["aion"])
+        partner_color = ACTOR_ACCENTS.get(
+            str(cmd.get("partner") or "connor"), ACTOR_ACCENTS["connor"]
+        )
+
+        try:
+            cx, cy = self._get_cursor()
+        except Exception:
+            cx, cy = 0, 0
+        try:
+            ml, mt, mr, mb = self._monitor_rect(cx, cy)
+        except Exception:
+            ml, mt, mr, mb = 0, 0, 1920, 1080
+        mw = max(320, mr - ml)
+        mh = max(240, mb - mt)
+        left_target = (ml + int(mw * 0.18), mt + int(mh * 0.46))
+        right_target = (ml + int(mw * 0.82), mt + int(mh * 0.54))
+        rest_target = (ml + int(mw * 0.76), mt + int(mh * 0.26))
+
+        start_ts = self._clock()
+        last_set = (cx, cy)
+        last_stage = -1
+        resist_until = 0.0
+        resist_text = ""
+        tick = 0
+        escaped = False
+
+        try:
+            while not self._stop_event.is_set():
+                elapsed = self._clock() - start_ts
+                if elapsed >= duration:
+                    break
+                if tick > 0 and tick % 30 == 0 and self._dnd_blocked():
+                    break
+                if self._is_escape():
+                    escaped = True
+                    if self.on_event:
+                        self.on_event("mouse_escaped")
+                    break
+
+                cur_x, cur_y = self._get_cursor()
+                user_dx = cur_x - last_set[0]
+                user_dy = cur_y - last_set[1]
+                progress = elapsed / max(0.1, duration)
+
+                if mode == "tug_of_war":
+                    if progress < 0.28:
+                        stage = 0
+                        target = left_target
+                        speaker, bubble_msg, bubble_color = actor_name, msg_a, actor_color
+                    elif progress < 0.56:
+                        stage = 1
+                        target = right_target
+                        speaker, bubble_msg, bubble_color = partner_name, msg_b, partner_color
+                    elif progress < 0.82:
+                        stage = 2 + int(elapsed / 0.9) % 2
+                        target = (
+                            ml + int(mw * 0.50 + math.sin(elapsed * 7.5) * mw * 0.26),
+                            mt + int(mh * 0.48 + math.cos(elapsed * 5.0) * mh * 0.12),
+                        )
+                        if stage % 2 == 0:
+                            speaker, bubble_msg, bubble_color = actor_name, "别惯着她！按 Esc 才还！", actor_color
+                        else:
+                            speaker, bubble_msg, bubble_color = partner_name, "鼠标要被扯散架了哈哈！", partner_color
+                    else:
+                        stage = 4
+                        target = rest_target
+                        speaker, bubble_msg, bubble_color = actor_name, "听话歇两分钟（按 Esc 随时抢回）", actor_color
+                else:
+                    stage = 0
+                    target = (
+                        rest_target[0] + int(math.cos(elapsed * 3.0) * 75),
+                        rest_target[1] + int(math.sin(elapsed * 3.0) * 75),
+                    )
+                    speaker = actor_name
+                    bubble_msg = msg_a or "鼠标先没收几秒，去喝口水（按 Esc 投降）"
+                    bubble_color = actor_color
+
+                dir_x = target[0] - cur_x
+                dir_y = target[1] - cur_y
+                if compute_opposite_pull(user_dx, user_dy, dir_x, dir_y) > 18.0:
+                    resist_until = self._clock() + 1.1
+                    resist_text = (
+                        "还敢跟我抢？按 Esc 才还你！"
+                        if speaker == actor_name
+                        else "哈哈她劲儿挺大，拉住别放！"
+                    )
+                if self._clock() < resist_until and resist_text:
+                    bubble_msg = resist_text
+
+                nx, ny = interpolate_tug_step(
+                    cur_x, cur_y, target[0], target[1], gain=0.28, max_step_px=56.0
+                )
+                nx = max(ml + 32, min(mr - 32, nx))
+                ny = max(mt + 32, min(mb - 32, ny))
+                self._set_cursor(nx, ny)
+                last_set = (nx, ny)
+
+                if self.on_bubble and (stage != last_stage or tick % 3 == 0):
+                    last_stage = stage
+                    self.on_bubble(speaker, bubble_msg, nx, ny, bubble_color)
+
+                tick += 1
+                if tick > 2000:
+                    break
+                self._sleep(0.016)
+        finally:
+            if escaped:
+                if self.on_bubble:
+                    ex, ey = self._get_cursor()
+                    self.on_bubble(
+                        actor_name, "行行行，按 Esc 了还你。", ex, ey, actor_color
+                    )
+            elif self.on_clear_bubble:
+                self.on_clear_bubble()
+
+
 # ── System sensing ───────────────────────────────────────────────────────────
 
 class _LASTINPUTINFO(ctypes.Structure):
@@ -1182,6 +1528,50 @@ class DirectScreenGraffiti:
                 pass
             self._bubble_after = None
         self.canvas.delete("bubble")
+
+    def show_bubble(
+        self,
+        speaker: str,
+        text: str,
+        x: int,
+        y: int,
+        accent: str = ACTOR_ACCENTS["aion"],
+        duration_ms: int = 3800,
+    ) -> None:
+        self.art_win.deiconify()
+        make_clickthrough_topmost(self.art_win)
+        self.art_win.lift()
+        self.canvas.delete("bubble")
+        if self._bubble_after:
+            try:
+                self.root.after_cancel(self._bubble_after)
+            except Exception:
+                pass
+            self._bubble_after = None
+        bx = max(80, min(self.sw - 540, int(x) + 32))
+        by = max(90, min(self.sh - 110, int(y) - 56))
+        self._draw_outlined_text(
+            bx,
+            by - 34,
+            f"{speaker} ✦",
+            font=("Microsoft YaHei UI", 16, "bold"),
+            fill=accent,
+            radius=3,
+            anchor="w",
+            tag="bubble",
+        )
+        self._draw_outlined_text(
+            bx,
+            by,
+            str(text or "")[:34],
+            font=("Microsoft YaHei UI", 24, "bold"),
+            fill="#FFFFFF",
+            accent_glow=accent,
+            radius=3,
+            anchor="w",
+            tag="bubble",
+        )
+        self._bubble_after = self.root.after(duration_ms, self.clear_bubble)
 
     def _draw_outlined_text(
         self,
@@ -1750,6 +2140,7 @@ class DesktopTrayIcon:
         on_open_board: Callable[[], None],
         on_clear_board: Callable[[], None] | None = None,
         on_test_action: Callable[[str], None],
+        on_toggle_quiet: Callable[[], None] | None = None,
         on_quit: Callable[[], None],
         on_clear_doodle: Callable[[], None] | None = None,
         on_replay_latest: Callable[[], None] | None = None,
@@ -1760,10 +2151,12 @@ class DesktopTrayIcon:
         self.on_clear_board = on_clear_board or on_clear_doodle or (lambda: None)
         self.on_clear_doodle = on_clear_doodle or on_clear_board or (lambda: None)
         self.on_test_action = on_test_action
+        self.on_toggle_quiet = on_toggle_quiet or (lambda: None)
         self.on_quit = on_quit
         self.on_replay_latest = on_replay_latest or on_open_board
         self.on_open_history = on_open_history or on_open_board
         self.get_history_count = get_history_count or (lambda: 0)
+        self.quiet_active = False
         self._hwnd = None
         self._hicon = None
         self._ico_path: str | None = None
@@ -1780,7 +2173,9 @@ class DesktopTrayIcon:
             (1003, "测试：糊屏留言板"),
             (1004, "测试：提醒休息"),
             (1011, "测试：屏幕涂鸦"),
+            (1006, "测试：抢鼠标拔河"),
             (0, None),
+            (1007, "恢复互动" if self.quiet_active else "暂停 1 小时（老实模式）"),
             (1008, "退出桌面互动"),
         ]
 
@@ -1799,6 +2194,10 @@ class DesktopTrayIcon:
             self.on_test_action("rest_board")
         elif cmd == 1011:
             self.on_test_action("doodle")
+        elif cmd == 1006:
+            self.on_test_action("mouse_tug")
+        elif cmd == 1007:
+            self.on_toggle_quiet()
         elif cmd == 1008:
             self.on_quit()
 
@@ -1915,6 +2314,9 @@ class CompanionController:
         api_base: str = API_BASE,
         platform: str | None = None,
         on_show_doodle: Callable[[dict[str, Any]], None] | None = None,
+        mouse_tug: Any = None,
+        clock: Callable[[], float] | None = None,
+        on_quiet_state: Callable[[bool], None] | None = None,
     ):
         self._on_show_board = on_show_board
         self._on_show_doodle = on_show_doodle or on_show_board
@@ -1923,9 +2325,59 @@ class CompanionController:
         self._http_post = http_post
         self.api_base = api_base.rstrip("/")
         self.platform = platform or sys.platform
+        self.mouse_tug = mouse_tug
+        self._clock = clock or time.time
+        self._on_quiet_state = on_quiet_state
+        self.quiet_until = 0.0
+        self.dnd_processes: list[str] = []
 
     def state_payload(self) -> dict[str, Any]:
         return {"platform": self.platform}
+
+    def quiet_active(self) -> bool:
+        return float(self.quiet_until or 0.0) > float(self._clock())
+
+    def stop_active(self) -> None:
+        if self.mouse_tug is not None and hasattr(self.mouse_tug, "stop"):
+            self.mouse_tug.stop()
+        self._on_clear_board()
+
+    def _apply_config(self, data: dict[str, Any]) -> None:
+        try:
+            self.quiet_until = max(0.0, float(data.get("quiet_until") or 0.0))
+        except (TypeError, ValueError):
+            self.quiet_until = 0.0
+        processes = data.get("dnd_processes")
+        if isinstance(processes, list):
+            cleaned: list[str] = []
+            for item in processes:
+                name = str(item).strip().lower()
+                if name and name not in cleaned:
+                    cleaned.append(name)
+            self.dnd_processes = cleaned
+            if self.mouse_tug is not None and hasattr(
+                self.mouse_tug, "set_dnd_processes"
+            ):
+                self.mouse_tug.set_dnd_processes(cleaned)
+        active = self.quiet_active()
+        if self._on_quiet_state is not None:
+            self._on_quiet_state(active)
+        if active:
+            self.stop_active()
+
+    def toggle_quiet(self) -> None:
+        minutes = 0 if self.quiet_active() else 60
+        if minutes > 0:
+            self.quiet_until = self._clock() + minutes * 60
+            self.stop_active()
+        else:
+            self.quiet_until = 0.0
+        if self._on_quiet_state is not None:
+            self._on_quiet_state(self.quiet_active())
+        self._http_post(
+            f"{self.api_base}/api/desktop-presence/quiet",
+            {"minutes": minutes},
+        )
 
     def handle_server_message(self, msg: dict[str, Any]) -> None:
         if not isinstance(msg, dict):
@@ -1934,18 +2386,28 @@ class CompanionController:
         data = msg.get("data") if isinstance(msg.get("data"), dict) else {}
         if mtype == "desktop_presence_toggled":
             if not data.get("enabled", True):
-                self._on_clear_board()
+                self.stop_active()
+            return
+        if mtype == "desktop_presence_config_changed":
+            self._apply_config(data)
             return
         if mtype != "desktop_command":
             return
         action = data.get("action")
         if action == "stop_active":
-            self._on_clear_board()
-        elif action == "board":
+            self.stop_active()
+            return
+        if action in ("board", "doodle", "mouse_tug"):
+            if self.quiet_active() and not data.get("force"):
+                return
+        if action == "board":
             self._on_show_board(dict(data))
         elif action == "doodle":
             self._on_show_doodle(dict(data))
-        # Mouse tug and NetEase actions belong to later tickets (#151/#152).
+        elif action == "mouse_tug":
+            if self.mouse_tug is not None and hasattr(self.mouse_tug, "start"):
+                self.mouse_tug.start(dict(data))
+        # NetEase actions belong to #152.
 
     def submit_board_reply(self, text: str) -> None:
         clean = str(text or "").strip()
@@ -1979,6 +2441,11 @@ class CompanionController:
                 "action": "doodle",
                 "shape": "heart",
                 "text": "记得喝水呀",
+            })
+        elif action == "mouse_tug":
+            payload.update({
+                "action": "mouse_tug",
+                "mode": "tug_of_war",
             })
         else:
             return
@@ -2152,6 +2619,18 @@ class DesktopCompanionApp:
             get_idle_seconds=self.sensor.get_idle_seconds,
             history=self.graffiti_history,
         )
+        self.mouse_tug = MouseTugController(
+            sensor=self.sensor,
+            on_bubble=lambda speaker, text, x, y, color: self._enqueue_ui(
+                lambda s=speaker, t=text, px=x, py=y, c=color: self.graffiti.show_bubble(
+                    s, t, px, py, c
+                )
+            ),
+            on_clear_bubble=lambda: self._enqueue_ui(self.graffiti.clear_bubble),
+            on_event=lambda kind: self._send_ws(
+                {"type": "desktop_event", "data": {"kind": kind}}
+            ),
+        )
         self.controller = CompanionController(
             on_show_board=lambda data: self._enqueue_ui(
                 lambda d=data: self.graffiti.present(d)
@@ -2164,12 +2643,17 @@ class DesktopCompanionApp:
             http_post=self._post_async,
             api_base=API_BASE,
             platform=sys.platform,
+            mouse_tug=self.mouse_tug,
+            on_quiet_state=lambda active: setattr(
+                self.tray, "quiet_active", bool(active)
+            ),
         )
         self.tray = DesktopTrayIcon(
             on_open_board=lambda: self.controller.trigger_test_action("rest_board"),
             on_clear_board=lambda: self._enqueue_ui(self.graffiti.clear),
             on_clear_doodle=lambda: self._enqueue_ui(self.graffiti.clear),
             on_test_action=self.controller.trigger_test_action,
+            on_toggle_quiet=lambda: self.controller.toggle_quiet(),
             on_quit=lambda: self._enqueue_ui(self.quit),
             on_replay_latest=lambda: self._enqueue_ui(self._replay_latest_or_history),
             on_open_history=lambda: self._enqueue_ui(self.graffiti.open_history_window),
@@ -2247,6 +2731,7 @@ class DesktopCompanionApp:
 
     def quit(self) -> None:
         self._stop.set()
+        self.mouse_tug.stop()
         self.tray.stop()
         try:
             self.root.quit()

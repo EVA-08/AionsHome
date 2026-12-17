@@ -90,9 +90,12 @@ def test_desktop_presence_capability_is_default_enabled_and_board_prompt(
     assert "涂鸦:" in prompt
     assert "[桌面互动:涂鸦|" in prompt
     assert "形状或短话" in prompt
-    # Actions owned by later tickets must not be advertised yet.
+    assert "[桌面互动:抢鼠标|" in prompt
+    assert "拉拽/拔河" in prompt
+    assert "只移动不点击" in prompt
+    assert "Esc" in prompt
+    # NetEase action owned by #152 must not be advertised yet.
     assert "[桌面互动:放歌" not in prompt
-    assert "[桌面互动:抢鼠标" not in prompt
 
     excluded = _run(
         capabilities.build_capability_prompt_items(
@@ -171,7 +174,11 @@ def test_board_command_parser_supports_text_shape_and_rest_mode():
     assert parse_desktop_command("") is None
     assert parse_desktop_command("弹板") is None
     assert parse_desktop_command("放歌|稻香 周杰伦") is None
-    assert parse_desktop_command("抢鼠标|拔河|别熬夜") is None
+    tug = parse_desktop_command("抢鼠标|拔河|别熬夜")
+    assert tug == {
+        "action": "mouse_tug",
+        "payload": {"mode": "tug_of_war", "message": "别熬夜"},
+    }
     assert resolve_shape_name("狐狸") == "fox"
     assert resolve_shape_name("不存在的形状") == ""
 
@@ -422,7 +429,7 @@ def test_manager_safely_skips_unimplemented_offline_disabled_and_wrong_sender(
     desktop_ws.sent.clear()
     cleaned = _run(
         mgr.process_commands(
-            "前文[桌面互动:抢鼠标|拔河|别熬夜][桌面互动:弹板|去喝水]",
+            "前文[桌面互动:放歌|稻香][桌面互动:弹板|去喝水]",
             sender="aion",
             save_system_message=save_notice,
         )
@@ -643,11 +650,13 @@ def test_handle_heartbeat_and_rest_event_are_ignored_when_offline_or_invalid(
     assert mgr.recent_events[-1]["kind"] == "rest_accepted"
     assert "马上去歇会儿" in mgr.recent_events[-1]["summary"]
 
-    # Unimplemented event kinds are safely ignored without crashing or recording.
+    # Mouse escape events are recorded as user reclaiming control.
     before = len(mgr.recent_events)
     res = _run(mgr.handle_desktop_event({"kind": "mouse_escaped"}))
     assert res["ok"] is True
-    assert len(mgr.recent_events) == before
+    assert len(mgr.recent_events) == before + 1
+    assert mgr.recent_events[-1]["kind"] == "mouse_escaped"
+    assert "Esc" in mgr.recent_events[-1]["summary"]
 
 
 # ── ConnectionManager desktop registry ────────────────────────────────────────
@@ -921,6 +930,16 @@ def test_main_websocket_wires_desktop_state_heartbeat_event_and_capability_broad
     assert any(event["kind"] == "rest_accepted" for event in mgr.recent_events)
     assert socket not in main.manager.desktop_clients
     assert socket not in main.manager.active
+
+    # Connecting desktop receives the persisted quiet/DND config for tray sync.
+    config_pushes = [
+        event
+        for event in socket.sent
+        if event.get("type") == "desktop_presence_config_changed"
+    ]
+    assert len(config_pushes) == 1
+    assert "quiet_until" in config_pushes[0]["data"]
+    assert "dnd_processes" in config_pushes[0]["data"]
 
     capability_events = [
         call.args[0]
@@ -1550,3 +1569,371 @@ def test_background_prompt_wiring_mentions_desktop_ability():
     assert "build_desktop_presence_wakeup_block" in planner_source
     assert "process_desktop_commands" in actions_source
     assert "DESKTOP_PRESENCE_CMD_PATTERN" in actions_source
+
+
+# ── #151 mouse tug / quiet mode / DND protection ─────────────────────────────
+
+def test_mouse_tug_parser_aliases_modes_and_message():
+    parsed = parse_desktop_command("抢鼠标|拔河|别熬夜了")
+    assert parsed == {
+        "action": "mouse_tug",
+        "payload": {"mode": "tug_of_war", "message": "别熬夜了"},
+    }
+    parsed = parse_desktop_command("抢鼠标|拉拽|休息一下")
+    assert parsed == {
+        "action": "mouse_tug",
+        "payload": {"mode": "tug", "message": "休息一下"},
+    }
+    parsed = parse_desktop_command("mouse_tug|tug|stop")
+    assert parsed["action"] == "mouse_tug"
+    assert parsed["payload"]["mode"] == "tug"
+    assert parsed["payload"]["message"] == "stop"
+
+    # Mode tokens are not treated as message text; default mode is tug-of-war.
+    parsed = parse_desktop_command("抢鼠标|一句短话")
+    assert parsed["payload"] == {"mode": "tug_of_war", "message": "一句短话"}
+    parsed = parse_desktop_command("拔河")
+    assert parsed["action"] == "mouse_tug"
+    assert parsed["payload"]["mode"] == "tug_of_war"
+    assert parsed["payload"]["message"] == ""
+
+    # Literal prompt notation "拉拽/拔河" is treated as the mode token.
+    parsed = parse_desktop_command("抢鼠标|拉拽/拔河|短话")
+    assert parsed["payload"] == {"mode": "tug_of_war", "message": "短话"}
+
+
+def test_manager_mouse_tug_dispatch_notice_event_and_action_toggle(
+    desktop_ws, tmp_path, isolated_data_dir
+):
+    async def _run_case():
+        mgr = DesktopPresenceManager(state_path=tmp_path / "desktop_presence.json")
+        mgr.handle_heartbeat(
+            {
+                "idle_seconds": 5,
+                "active_work_seconds": 120,
+                "foreground_process": "Code.exe",
+                "is_fullscreen": False,
+            }
+        )
+        notices: list[str] = []
+
+        async def record_notice(text: str):
+            notices.append(text)
+
+        cleaned = await mgr.process_commands(
+            "快去喝水[桌面互动:抢鼠标|拉拽|站起来活动两分钟]",
+            sender="connor",
+            save_system_message=record_notice,
+        )
+        assert cleaned == "快去喝水"
+        cmd = next(
+            m["data"]
+            for m in desktop_ws.sent
+            if m.get("type") == "desktop_command"
+        )
+        assert cmd["action"] == "mouse_tug"
+        assert cmd["mode"] == "tug"
+        assert cmd["actor"] == "connor"
+        assert cmd["partner"] == "aion"
+        assert cmd["message"] == "站起来活动两分钟"
+        assert cmd["partner_message"]
+        assert cmd["duration_sec"] == 8.5
+        assert "轻轻拉走了" in notices[-1]
+        assert "站起来活动两分钟" in notices[-1]
+        assert mgr.recent_events[-1]["kind"] == "mouse_tug"
+
+        # Duo tug-of-war defaults and duration clamp.
+        desktop_ws.sent.clear()
+        res = await mgr.execute_action(
+            "mouse_tug",
+            actor="aion",
+            payload={"mode": "tug_of_war", "duration_sec": 99},
+        )
+        assert res["ok"] is True
+        assert res["action"] == "mouse_tug"
+        cmd = next(
+            m["data"]
+            for m in desktop_ws.sent
+            if m.get("type") == "desktop_command"
+        )
+        assert cmd["mode"] == "tug_of_war"
+        assert cmd["duration_sec"] == 12.0
+        assert cmd["message"]
+        res_short = await mgr.execute_action(
+            "mouse_tug", payload={"mode": "bogus", "duration_sec": 0.1}
+        )
+        assert res_short["ok"] is True
+        cmd = next(
+            m["data"]
+            for m in desktop_ws.sent[-1:]
+            if m.get("type") == "desktop_command"
+        )
+        assert cmd["mode"] == "tug_of_war"
+        assert cmd["duration_sec"] == 3.0
+
+        # Per-action toggle disables mouse_tug without affecting board.
+        mgr.save_config({"enabled_actions": {"mouse_tug": False}})
+        desktop_ws.sent.clear()
+        blocked = await mgr.execute_action("mouse_tug", payload={"mode": "tug"})
+        assert blocked == {"ok": False, "skipped": "action_disabled"}
+        board = await mgr.execute_action("board", payload={"text": "喝水"})
+        assert board["ok"] is True
+
+    _run(_run_case())
+
+
+def test_manager_quiet_mode_suppression_expiry_events_and_status(
+    desktop_ws, tmp_path, isolated_data_dir
+):
+    async def _run_case():
+        now = {"value": 1000.0}
+        mgr = DesktopPresenceManager(
+            state_path=tmp_path / "desktop_presence.json",
+            clock=lambda: now["value"],
+        )
+        capabilities.set_capability_enabled("desktop_presence", True)
+
+        cfg = await mgr.set_quiet_mode(60)
+        assert cfg["quiet_until"] == 4600.0
+        assert mgr.get_config()["quiet_until"] == 4600.0
+        assert any(
+            m.get("type") == "desktop_command"
+            and m["data"].get("action") == "stop_active"
+            for m in desktop_ws.sent
+        )
+        assert any(
+            m.get("type") == "desktop_presence_config_changed"
+            for m in desktop_ws.sent
+        )
+        status = mgr.status_payload()
+        assert status["quiet_active"] is True
+        assert status["dnd_active"] is False
+        assert status["config"]["quiet_until"] == 4600.0
+
+        desktop_ws.sent.clear()
+        blocked = await mgr.execute_action("board", payload={"text": "被压住"})
+        assert blocked == {"ok": False, "skipped": "quiet_mode"}
+        notices: list[str] = []
+
+        async def record_notice(text: str):
+            notices.append(text)
+
+        cleaned = await mgr.process_commands(
+            "你好[桌面互动:抢鼠标|拔河|别熬夜]",
+            sender="aion",
+            save_system_message=record_notice,
+        )
+        assert cleaned == "你好"
+        assert desktop_ws.sent == []
+        assert notices == []
+
+        # Manual force trigger bypasses quiet mode for testing.
+        forced = await mgr.execute_action(
+            "board", payload={"text": "测试"}, source="manual", force=True
+        )
+        assert forced["ok"] is True
+
+        # Expiry re-enables actions automatically using the injected clock.
+        now["value"] = 4601.0
+        status = mgr.status_payload()
+        assert status["quiet_active"] is False
+        desktop_ws.sent.clear()
+        resumed = await mgr.execute_action("board", payload={"text": "恢复了"})
+        assert resumed["ok"] is True
+
+        # Desktop events enable/disable quiet and persist the config.
+        desktop_ws.sent.clear()
+        res = await mgr.handle_desktop_event({"kind": "quiet_enabled", "minutes": 30})
+        assert res["ok"] is True
+        assert mgr.get_config()["quiet_until"] == 4601.0 + 1800.0
+        assert mgr.recent_events[-1]["kind"] == "quiet_enabled"
+        assert mgr.status_payload()["quiet_active"] is True
+
+        res = await mgr.handle_desktop_event({"kind": "quiet_disabled"})
+        assert res["ok"] is True
+        assert mgr.get_config()["quiet_until"] == 0.0
+        assert mgr.recent_events[-1]["kind"] == "quiet_disabled"
+        assert mgr.status_payload()["quiet_active"] is False
+
+        # Clearing via API (0 minutes) persists and syncs config without stop_active.
+        desktop_ws.sent.clear()
+        cleared = await mgr.set_quiet_mode(0)
+        assert cleared["quiet_until"] == 0.0
+        assert not any(
+            m.get("type") == "desktop_command"
+            and m["data"].get("action") == "stop_active"
+            for m in desktop_ws.sent
+        )
+        assert any(
+            m.get("type") == "desktop_presence_config_changed"
+            for m in desktop_ws.sent
+        )
+
+    _run(_run_case())
+
+
+def test_manager_dnd_blocks_mouse_tug_only_and_reports_status(
+    desktop_ws, tmp_path, isolated_data_dir
+):
+    async def _run_case():
+        mgr = DesktopPresenceManager(state_path=tmp_path / "desktop_presence.json")
+
+        # Configured meeting process blocks mouse tug but not board.
+        mgr.handle_heartbeat(
+            {
+                "idle_seconds": 3,
+                "active_work_seconds": 100,
+                "foreground_process": "WeMeetApp.exe",
+                "is_fullscreen": False,
+            }
+        )
+        assert mgr.is_dnd_active() is True
+        assert mgr.status_payload()["dnd_active"] is True
+        desktop_ws.sent.clear()
+        res_mouse = await mgr.execute_action(
+            "mouse_tug", payload={"mode": "tug_of_war"}
+        )
+        assert res_mouse == {"ok": False, "skipped": "dnd_active"}
+        assert desktop_ws.sent == []
+        res_board = await mgr.execute_action("board", payload={"text": "开完会喝水"})
+        assert res_board["ok"] is True
+
+        # Fullscreen blocks mouse tug too.
+        mgr.handle_heartbeat(
+            {
+                "idle_seconds": 3,
+                "active_work_seconds": 100,
+                "foreground_process": "game.exe",
+                "is_fullscreen": True,
+            }
+        )
+        assert mgr.is_dnd_active() is True
+        res_mouse = await mgr.execute_action("mouse_tug")
+        assert res_mouse["skipped"] == "dnd_active"
+
+        # Custom DND list is normalized and case-insensitive.
+        mgr.save_config({"dnd_processes": [" CustomMeet.EXE "]})
+        mgr.handle_heartbeat(
+            {
+                "idle_seconds": 3,
+                "active_work_seconds": 100,
+                "foreground_process": "custommeet.exe",
+                "is_fullscreen": False,
+            }
+        )
+        assert mgr.is_dnd_active() is True
+        assert (await mgr.execute_action("mouse_tug"))["skipped"] == "dnd_active"
+
+        # Normal foreground process unblocks mouse tug.
+        mgr.handle_heartbeat(
+            {
+                "idle_seconds": 3,
+                "active_work_seconds": 100,
+                "foreground_process": "Code.exe",
+                "is_fullscreen": False,
+            }
+        )
+        assert mgr.is_dnd_active() is False
+        assert mgr.status_payload()["dnd_active"] is False
+        res_mouse = await mgr.execute_action("mouse_tug", payload={"mode": "tug"})
+        assert res_mouse["ok"] is True
+
+    _run(_run_case())
+
+
+def test_routes_quiet_endpoint_validation_clear_and_mouse_trigger(
+    route_client, desktop_ws, isolated_data_dir
+):
+    import time
+
+    client, mgr = route_client
+    before = time.time()
+    response = client.post("/api/desktop-presence/quiet", json={"minutes": 60})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ok"] is True
+    cfg = body["config"]
+    assert cfg["quiet_until"] >= before + 60 * 60 - 5
+    assert mgr.get_config()["quiet_until"] == cfg["quiet_until"]
+    assert any(
+        m.get("type") == "desktop_command"
+        and m["data"].get("action") == "stop_active"
+        for m in desktop_ws.sent
+    )
+    status = client.get("/api/desktop-presence/status").json()
+    assert status["quiet_active"] is True
+    assert status["config"]["quiet_until"] == cfg["quiet_until"]
+    assert status["dnd_active"] is False
+
+    # Validation rejects out-of-range minutes.
+    assert (
+        client.post("/api/desktop-presence/quiet", json={"minutes": 721}).status_code
+        == 422
+    )
+    assert (
+        client.post("/api/desktop-presence/quiet", json={"minutes": -1}).status_code
+        == 422
+    )
+
+    # Quiet suppresses chat actions (no dispatch/notice) until cleared.
+    desktop_ws.sent.clear()
+    notices: list[str] = []
+
+    async def record_notice(text: str):
+        notices.append(text)
+
+    cleaned = _run(
+        mgr.process_commands(
+            "在吗[桌面互动:弹板|该喝水了]",
+            sender="aion",
+            save_system_message=record_notice,
+        )
+    )
+    assert cleaned == "在吗"
+    assert desktop_ws.sent == []
+    assert notices == []
+
+    cleared = client.post("/api/desktop-presence/quiet", json={"minutes": 0})
+    assert cleared.status_code == 200
+    assert cleared.json()["config"]["quiet_until"] == 0.0
+    assert client.get("/api/desktop-presence/status").json()["quiet_active"] is False
+
+    # Manual trigger can still exercise mouse tug (force=True, online required).
+    desktop_ws.sent.clear()
+    triggered = client.post(
+        "/api/desktop-presence/trigger",
+        json={
+            "action": "mouse_tug",
+            "actor": "connor",
+            "mode": "tug",
+            "text": "先歇两分钟",
+        },
+    )
+    assert triggered.status_code == 200
+    result = triggered.json()
+    assert result["ok"] is True
+    assert result["delivered"] == 1
+    cmd = next(
+        m["data"]
+        for m in desktop_ws.sent
+        if m.get("type") == "desktop_command"
+    )
+    assert cmd["action"] == "mouse_tug"
+    assert cmd["mode"] == "tug"
+    assert cmd["message"] == "先歇两分钟"
+    assert cmd["force"] is True
+
+    # Config patch persists quiet_until / dnd_processes and syncs desktop.
+    desktop_ws.sent.clear()
+    patched = client.put(
+        "/api/desktop-presence/config",
+        json={"quiet_until": 12345.0, "dnd_processes": [" Meet.exe "]},
+    )
+    assert patched.status_code == 200
+    cfg = patched.json()["config"]
+    assert cfg["quiet_until"] == 12345.0
+    assert cfg["dnd_processes"] == ["meet.exe"]
+    assert any(
+        m.get("type") == "desktop_presence_config_changed"
+        for m in desktop_ws.sent
+    )
