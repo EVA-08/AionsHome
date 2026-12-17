@@ -44,6 +44,71 @@ def _isolated(settings: dict):
     return stack
 
 
+def test_format_antigravity_acp_key_normalizes_legacy_keys_and_whitespace():
+    assert config.format_antigravity_acp_key("AGY · Gemini 4 Neon (Low)") == "ACP · 4Neon(Low)"
+    assert config.format_antigravity_acp_key("AGY ACP · Gemini 4 Neon (Low)") == "ACP · 4Neon(Low)"
+    assert config.format_antigravity_acp_key("ACP · Gemini 4 Neon (Low)") == "ACP · 4Neon(Low)"
+    assert config.format_antigravity_acp_key("  ACP · Gemini  4  Neon  (Low)  ") == "ACP · 4Neon(Low)"
+    assert config.format_antigravity_acp_key("AGY · Claude Opus 5.5 (Medium)") == "ACP · Claude Opus 5.5 (Medium)"
+    assert config.format_antigravity_acp_key("ACP · 4Neon(Low)") == "ACP · 4Neon(Low)"
+    assert config.format_antigravity_acp_key("Custom-Model") == "Custom-Model"
+    assert config.format_antigravity_acp_key("") == ""
+
+
+def _acp_settings(visible_providers=()):
+    return {
+        "models_visible_providers": list(visible_providers),
+        "custom_model_routes": [GROK_ROUTE],
+    }
+
+
+def _acp_catalog():
+    return {
+        "AGY · Gemini 4 Neon (Low)": {
+            "provider": "antigravity_cli",
+            "model": "gemini-4-neon-low",
+            "vision": True,
+            "audio": True,
+        },
+    }
+
+
+def _patched_acp_config(stack, settings):
+    stack.enter_context(patch.object(config, "SETTINGS", settings))
+    stack.enter_context(patch.object(config, "BUILTIN_MODELS", BUILTINS))
+    stack.enter_context(patch.object(config, "ANTIGRAVITY_MODELS", _acp_catalog()))
+    stack.enter_context(patch.object(config, "get_secret", return_value=""))
+    stack.enter_context(
+        patch.object(config, "config_snapshot", return_value={"models": {"defaults": {}}})
+    )
+
+
+def test_antigravity_catalog_and_resolution_use_canonical_short_keys():
+    with ExitStack() as stack:
+        _patched_acp_config(stack, _acp_settings())
+        entries = config.model_catalog_entries()
+        assert "ACP · 4Neon(Low)" in entries
+        assert "AGY · Gemini 4 Neon (Low)" not in entries
+        assert "AGY ACP · Gemini 4 Neon (Low)" not in entries
+        for legacy in (
+            "AGY · Gemini 4 Neon (Low)",
+            "AGY ACP · Gemini 4 Neon (Low)",
+            "ACP · Gemini 4 Neon (Low)",
+        ):
+            assert config.resolve_model_key(legacy) == "ACP · 4Neon(Low)"
+        assert config.resolve_model_key("ACP · 4Neon(Low)") == "ACP · 4Neon(Low)"
+        assert config.resolve_model_key("AGY · Missing (Low)") != "ACP · Missing(Low)"
+
+
+def test_antigravity_canonical_keys_respect_visible_providers():
+    with ExitStack() as stack:
+        _patched_acp_config(stack, _acp_settings(["custom_openai"]))
+        entries = config.model_catalog_entries()
+        assert set(entries) == {"Grok-4.7"}
+        assert config.resolve_model_key("AGY · Gemini 4 Neon (Low)") == "Grok-4.7"
+        assert config.resolve_model_key("ACP · 4Neon(Low)") == "Grok-4.7"
+
+
 def test_default_model_key_honors_configured_chat_default():
     settings = {
         "models_defaults": {"chat": "Grok-4.7"},

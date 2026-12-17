@@ -2668,7 +2668,20 @@ function renderPrivateMessageHTML(m) {
   const avatarSrc = isUser ? '/public/UserIcon.png' : '/public/AIIcon.png';
   const ttsBtn = !isUser ? `<button class="tts-replay-btn" onclick="replayTTS('${m.id}')" title="重听语音">🔊</button>` : '';
   const dbg = (m?.id && typeof msgDebugData !== 'undefined') ? msgDebugData?.[m.id] : null;
-  const modelLabel = isAssistant ? String(m?.model_key || dbg?.model_key || dbg?.model || '').trim() : '';
+  const formatBadge = v => {
+    const text = String(v || '').trim();
+    const match = text.match(/^(?:(?:AGY\s+)?ACP|AGY)\s*·\s*(.*)$/i);
+    if (!match) return text;
+    let body = match[1].trim();
+    if (/^Gemini\s+/i.test(body)) {
+      body = body.replace(/^Gemini\s+/i, '')
+        .replace(/^(\d+(?:\.\d+)?)\s+([A-Za-z])/, '$1$2')
+        .replace(/\s+\(/g, '(');
+    }
+    return `ACP · ${body}`;
+  };
+  const rawModelLabel = isAssistant ? String(m?.model_key || dbg?.model_key || dbg?.model || '').trim() : '';
+  const modelLabel = rawModelLabel ? formatBadge(rawModelLabel) : '';
   const modelBadgeHtml = modelLabel ? `<span class="msg-model-badge" title="本次调用模型">${escHtml(modelLabel)}</span>` : '';
   const roleRow = `<div class="msg-role-row">${dotsLeft}<span class="msg-role-name">${escHtml(roleLabel)}</span><span class="msg-time">${time}</span>${dotsRight}${feedbackHtml}${ttsBtn}${modelBadgeHtml}${starBadge}<div class="msg-menu" id="menu_${m.id}">${actionsHtml}</div></div>`;
   const avatar = `<div class="msg-avatar-col"><img class="msg-avatar" src="${avatarSrc}" alt="" data-pat-target="${isUser ? 'user' : 'aion'}" role="button" tabindex="0" title="双击拍拍" aria-label="双击拍拍" draggable="false"></div>`;
@@ -2826,7 +2839,20 @@ function syncPrivateMsgModelBadge(msgId, explicitLabel = '') {
   if (!roleRow) return;
   const msgObj = typeof currentMessages !== 'undefined' ? currentMessages.find(item => item.id === msgId) : null;
   const dbg = typeof msgDebugData !== 'undefined' ? msgDebugData?.[msgId] : null;
-  const label = String(explicitLabel || msgObj?.model_key || dbg?.model_key || dbg?.model || '').trim();
+  const formatBadge = v => {
+    const text = String(v || '').trim();
+    const match = text.match(/^(?:(?:AGY\s+)?ACP|AGY)\s*·\s*(.*)$/i);
+    if (!match) return text;
+    let body = match[1].trim();
+    if (/^Gemini\s+/i.test(body)) {
+      body = body.replace(/^Gemini\s+/i, '')
+        .replace(/^(\d+(?:\.\d+)?)\s+([A-Za-z])/, '$1$2')
+        .replace(/\s+\(/g, '(');
+    }
+    return `ACP · ${body}`;
+  };
+  const rawLabel = String(explicitLabel || msgObj?.model_key || dbg?.model_key || dbg?.model || '').trim();
+  const label = rawLabel ? formatBadge(rawLabel) : '';
   if (!label) return;
   const existing = roleRow.querySelector('.msg-model-badge');
   if (existing) {
