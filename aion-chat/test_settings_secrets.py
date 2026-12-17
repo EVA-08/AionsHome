@@ -807,10 +807,15 @@ def test_core_endpoints_persist_through_the_store(store_settings, app_client):
     assert config.config_snapshot()["core"]["song_gen_enabled"] is True
 
     layout = {"version": 2, "positions": {"app.weather": 3}}
+    expected_layout = {
+        "version": 3,
+        "positions": {"app.weather": 3},
+        "folders": {},
+    }
     response = app_client.put("/api/home/layout", json=layout)
     assert response.status_code == 200
-    assert response.json() == {"ok": True, "layout": layout}
-    assert config.config_snapshot()["core"]["home_layout"] == layout
+    assert response.json() == {"ok": True, "layout": expected_layout}
+    assert config.config_snapshot()["core"]["home_layout"] == expected_layout
 
     disk = json.loads((Path(config.DATA_DIR) / "config.json").read_text("utf-8"))
     assert disk["core"]["temperature"] == 0.55

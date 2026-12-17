@@ -18,3 +18,25 @@ test('home app grid links to lounge friends with the supplied icon', () => {
   );
   assert.equal(fs.existsSync(ICON_PATH), true);
 });
+
+
+test('home app grid also keeps a separate lounge-board icon', () => {
+  const html = fs.readFileSync(HOME_PATH, 'utf8');
+  const boardIconPath = path.join(ROOT, '..', 'public', 'funIcon_0036_留言板.png');
+
+  assert.match(
+    html,
+    /\{\s*id:\s*['"]lounge-board['"],\s*name:\s*['"]留言板['"],\s*icon:\s*['"]\/public\/funIcon_0036_留言板\.png['"],\s*url:\s*['"]\/lounge-board['"]\s*\}/,
+  );
+  assert.equal(fs.existsSync(boardIconPath), true);
+});
+
+
+test('home app grid keeps the repair room retired and drops dynamic board swap', () => {
+  const html = fs.readFileSync(HOME_PATH, 'utf8');
+
+  assert.doesNotMatch(html, /id:\s*['"]repair['"]/);
+  assert.doesNotMatch(html, /维修室/);
+  assert.doesNotMatch(html, /\/api\/lounge-board\/features/);
+  assert.doesNotMatch(html, /board:\s*\{\s*name:\s*['"]会客室['"]/);
+});
