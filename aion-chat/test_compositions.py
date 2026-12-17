@@ -54,9 +54,133 @@ class CompositionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({piece['actor_name'] for piece in pieces}, {'星星', '小熊'})
         piece = await self.music.get_composition(pieces[0]['id'])
         self.assertEqual(piece['bpm'], 76)
+        self.assertEqual(piece['format'], 'strudel')
         self.assertIn('setcpm', piece['code'])
         await self.music.set_favorite(piece['id'], True)
         self.assertTrue((await self.music.get_composition(piece['id']))['favorite'])
+
+    async def test_nocturne_json_score_saves_via_compose_and_manual_api(self):
+        score = {
+            'format': 'nocturne-v1',
+            'title': '月色私藏',
+            'subtitle': 'Nocturne in D♭',
+            'key': 'Db',
+            'bpm': 74,
+            'meter': '4/4',
+            'timbre': 'ensemble',
+            'sections': [
+                {'name': '序曲', 'bars': [{'c': 'Dbmaj9', 'm': [[0, 'Ab4', 2]]}, {'c': 'Bbm9'}]},
+            ],
+        }
+        block = '[COMPOSE]' + json.dumps(score, ensure_ascii=False) + '[/COMPOSE]'
+        saved = AsyncMock()
+        cleaned = await self.music.process_compositions(
+            '送你。' + block,
+            source_type='private',
+            source_id='private',
+            sender='aion',
+            source_msg_id='noc1',
+            on_saved=saved,
+        )
+        self.assertEqual(cleaned, '送你。')
+        saved.assert_awaited_once()
+        attachment = saved.call_args.args[0]['attachments'][0]
+        self.assertEqual(attachment['format'], 'nocturne-v1')
+        self.assertEqual(attachment['cycles'], 2)
+        self.assertNotIn('code', attachment)
+
+        pieces = await self.music.list_compositions()
+        self.assertEqual(pieces[0]['format'], 'nocturne-v1')
+        self.assertEqual(pieces[0]['subtitle'], 'Nocturne in D♭')
+
+        manual = await self.music.save_composition(score, actor='user')
+        self.assertEqual(manual['format'], 'nocturne-v1')
+        self.assertEqual(manual['actor'], 'user')
+        self.assertTrue(await self.music.delete_composition(manual['id']))
+        self.assertIsNone(await self.music.get_composition(manual['id']))
+
+    async def test_nocturne_validation_rejects_invalid_scores_without_saving(self):
+        import copy
+        base = {
+            'format': 'nocturne-v1',
+            'title': '校验',
+            'bpm': 74,
+            'meter': '4/4',
+            'timbre': 'ensemble',
+            'sections': [{'name': 'A', 'bars': [{'c': 'C', 'm': [[0, 'C5', 2]]}]}],
+        }
+        cases = []
+        for key, value in (('bpm', 29), ('bpm', 241), ('bpm', float('nan')),
+                           ('meter', '5/4'), ('timbre', 'synth')):
+            bad = copy.deepcopy(base)
+            bad[key] = value
+            cases.append(bad)
+        empty_sections = copy.deepcopy(base)
+        empty_sections['sections'] = []
+        cases.append(empty_sections)
+        many_sections = copy.deepcopy(base)
+        many_sections['sections'] = [{'bars': [{'c': 'C'}]} for _ in range(17)]
+        cases.append(many_sections)
+        long_section = copy.deepcopy(base)
+        long_section['sections'] = [{'bars': [{'c': 'C'} for _ in range(129)]}]
+        cases.append(long_section)
+        empty_bar = copy.deepcopy(base)
+        empty_bar['sections'] = [{'bars': [{}]}]
+        cases.append(empty_bar)
+        blank_bar = copy.deepcopy(base)
+        blank_bar['sections'] = [{'bars': ['   ']}]
+        cases.append(blank_bar)
+        oversized = copy.deepcopy(base)
+        oversized['sections'] = [{'bars': ['C' * 12100]}]
+        cases.append(oversized)
+        for bad in cases:
+            with self.assertRaises(ValueError):
+                await self.music.save_composition(bad)
+        self.assertEqual(await self.music.list_compositions(), [])
+
+    async def test_invalid_nocturne_block_is_hidden_and_not_saved(self):
+        bad = {'format': 'nocturne-v1', 'bpm': 10, 'sections': [{'bars': [{'c': 'C'}]}]}
+        block = '[COMPOSE]' + json.dumps(bad, ensure_ascii=False) + '[/COMPOSE]'
+        saved = AsyncMock()
+        cleaned = await self.music.process_compositions(
+            '前文' + block,
+            source_type='private',
+            source_id='private',
+            sender='aion',
+            source_msg_id='badn',
+            on_saved=saved,
+        )
+        self.assertEqual(cleaned, '前文')
+        saved.assert_not_awaited()
+        self.assertEqual(await self.music.list_compositions(), [])
+
+    async def test_save_composition_dedupes_by_content_and_delete_missing(self):
+        score = {
+            'format': 'nocturne-v1',
+            'title': '重复',
+            'bpm': 90,
+            'sections': [{'bars': [{'c': 'Cmaj7', 'm': [[0, 'E5', 2]]}]}],
+        }
+        first = await self.music.save_composition(score, actor='connor')
+        second = await self.music.save_composition(score, actor='connor')
+        self.assertEqual(first['id'], second['id'])
+        self.assertEqual(len(await self.music.list_compositions()), 1)
+        self.assertTrue(await self.music.delete_composition(first['id']))
+        self.assertFalse(await self.music.delete_composition(first['id']))
+
+    async def test_nocturne_accepts_alias_wrapped_json_and_raw_bar_strings(self):
+        wrapped = {
+            'format': 'score-v1',
+            'title': '别名',
+            'bpm': 88,
+            'sections': [{'bars': ['Cmaj7', 'Fmaj7']}],
+        }
+        saved = await self.music.save_composition({'code': json.dumps(wrapped, ensure_ascii=False)})
+        self.assertEqual(saved['format'], 'nocturne-v1')
+        self.assertEqual(saved['cycles'], 2)
+        parsed = json.loads(saved['code'])
+        self.assertEqual(parsed['format'], 'nocturne-v1')
+        self.assertEqual(parsed['sections'][0]['name'], '段落 1')
 
     async def test_invalid_and_incomplete_scores_are_hidden_without_saving(self):
         for block in ('[COMPOSE]{broken}[/COMPOSE]', '[COMPOSE]{"title":"未完成"',
@@ -139,6 +263,45 @@ class CompositionHttpCacheTests(unittest.TestCase):
             self.assertEqual(changed.status_code, 200)
             self.assertNotEqual(changed.headers['etag'], etag)
             self.assertTrue(changed.json()['compositions'][0]['favorite'])
+
+    def test_create_and_delete_composition_endpoints(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from routes import compositions as routes
+        app = FastAPI()
+        app.include_router(routes.router)
+        fake_piece = {'id': 'composition_abc', 'title': '测试夜曲', 'format': 'nocturne-v1', 'favorite': False}
+        save_mock = AsyncMock(return_value=fake_piece)
+        with patch.object(routes, 'save_composition', save_mock), \
+             patch.object(routes, 'delete_composition', AsyncMock(side_effect=[True, False])), \
+             TestClient(app) as client:
+            created = client.post('/api/compositions', json={'actor': 'aion', 'score': {'format': 'nocturne-v1', 'sections': [{'bars': ['C']}]}})
+            self.assertEqual(created.status_code, 201)
+            self.assertEqual(created.json()['id'], 'composition_abc')
+            self.assertEqual(save_mock.call_args.kwargs['actor'], 'aion')
+
+            body_score = {'format': 'nocturne-v1', 'sections': [{'bars': ['C']}]}
+            direct = client.post('/api/compositions', json=body_score)
+            self.assertEqual(direct.status_code, 201)
+            self.assertEqual(save_mock.call_args.args[0], body_score)
+            self.assertEqual(save_mock.call_args.kwargs['actor'], 'aion')
+
+            removed = client.delete('/api/compositions/composition_abc')
+            self.assertEqual(removed.status_code, 200)
+            self.assertEqual(removed.json()['ok'], True)
+
+            missing = client.delete('/api/compositions/nope')
+            self.assertEqual(missing.status_code, 404)
+
+            bad_json = client.post('/api/compositions', content='{broken', headers={'content-type': 'application/json'})
+            self.assertEqual(bad_json.status_code, 400)
+            non_object = client.post('/api/compositions', json=['not', 'object'])
+            self.assertEqual(non_object.status_code, 400)
+
+        with patch.object(routes, 'save_composition', AsyncMock(side_effect=ValueError('格式有误'))), \
+             TestClient(app) as client:
+            bad = client.post('/api/compositions', json={'score': {}})
+            self.assertEqual(bad.status_code, 400)
 
 
 if __name__ == '__main__':
