@@ -349,7 +349,12 @@ async def _build_relay_request(messages, cfg, model_key, options):
 
 
 async def _build_cli_request(messages, cfg, model_key, options):
-    return _cli_chat_request(messages, cfg.get("model") or "", options["meta"])
+    return _cli_chat_request(
+        messages,
+        cfg.get("model") or "",
+        options["meta"],
+        audio_supported=bool(cfg.get("audio", False)),
+    )
 
 
 # Provider id -> neutral request builder name. Choosing the request shape is

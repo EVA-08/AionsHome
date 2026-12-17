@@ -586,6 +586,85 @@ class PlanARandomPoolAndBadgeTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(seen, ["Pool-A1", "Pool-C1", "Pool-A1", "Pool-C1", "Pool-A1", "Pool-C1"])
 
+    def test_migrates_legacy_agy_acp_keys_in_pool_and_config(self):
+        models = {
+            "ACP · 4Neon(Low)": {
+                "provider": "antigravity_acp",
+                "model": "gemini-4-neon-low",
+                "vision": True,
+            }
+        }
+        valid = chatroom.filter_valid_random_models(
+            "aion",
+            [
+                "AGY · Gemini 4 Neon (Low)",
+                "AGY ACP · Gemini 4 Neon (Low)",
+                "ACP · Gemini 4 Neon (Low)",
+                "ACP · 4Neon(Low)",
+                "AGY · Missing Model (Low)",
+            ],
+            available_models=models,
+        )
+        self.assertEqual(valid, ["ACP · 4Neon(Low)"])
+
+        with patch.object(chatroom, "model_catalog_entries", return_value=models):
+            normalized = chatroom._normalize_chatroom_config({
+                "aion_model": "ACP · Gemini 4 Neon (Low)",
+                "connor_model": "AGY ACP · Gemini 4 Neon (Low)",
+                "aion_random_models": [
+                    "AGY · Gemini 4 Neon (Low)",
+                    "ACP · 4Neon(Low)",
+                ],
+                "connor_random_models": [
+                    "AGY ACP · Gemini 4 Neon (Low)",
+                    "AGY · Missing Model (Low)",
+                ],
+            })
+        self.assertEqual(normalized["aion_model"], "ACP · 4Neon(Low)")
+        self.assertEqual(normalized["connor_model"], "ACP · 4Neon(Low)")
+        self.assertEqual(normalized["aion_random_models"], ["ACP · 4Neon(Low)"])
+        self.assertEqual(
+            normalized["connor_random_models"],
+            ["ACP · 4Neon(Low)", "AGY · Missing Model (Low)"],
+        )
+        self.assertEqual(
+            chatroom.filter_valid_random_models(
+                "connor",
+                normalized["connor_random_models"],
+                available_models=models,
+            ),
+            ["ACP · 4Neon(Low)"],
+        )
+
+    def test_load_chatroom_config_migrates_legacy_model_keys(self):
+        import json
+
+        models = {
+            "ACP · 4Neon(Low)": {
+                "provider": "antigravity_acp",
+                "model": "gemini-4-neon-low",
+                "vision": True,
+            }
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "chatroom_config.json"
+            path.write_text(
+                json.dumps({
+                    "aion_model": "AGY · Gemini 4 Neon (Low)",
+                    "connor_model": "ACP · Gemini 4 Neon (Low)",
+                    "aion_random_models": ["AGY ACP · Gemini 4 Neon (Low)"],
+                }),
+                encoding="utf-8",
+            )
+            with (
+                patch.object(chatroom, "CHATROOM_CONFIG_PATH", path),
+                patch.object(chatroom, "model_catalog_entries", return_value=models),
+            ):
+                cfg = chatroom.load_chatroom_config()
+        self.assertEqual(cfg["aion_model"], "ACP · 4Neon(Low)")
+        self.assertEqual(cfg["connor_model"], "ACP · 4Neon(Low)")
+        self.assertEqual(cfg["aion_random_models"], ["ACP · 4Neon(Low)"])
+
 
 if __name__ == "__main__":
     unittest.main()

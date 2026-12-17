@@ -62,7 +62,7 @@ CAPABILITY_DEFS: list[CapabilityDef] = [
     CapabilityDef("expressive_voice", "主动语音", "media", "", default_enabled=False),
     CapabilityDef("web_cards", "即兴互动动画", "media", "在私聊、群聊和主动消息中提示两位 AI 即兴画能点着玩的 SVG 小动画。关闭后停发创作提示，已有作品仍可查看。"),
     CapabilityDef("music", "点歌", "media", "注入 [MUSIC:歌曲名 歌手名]，让模型可以点歌或推荐音乐。"),
-    CapabilityDef("compose_music", "作曲 · 小音乐盒", "media", "开启后向两位 AI 提示 Strudel 作曲能力，可点曲或偶尔收到赠曲。关闭只停止提示，已保存的小曲仍可播放。", default_enabled=False),
+    CapabilityDef("compose_music", "作曲 · 小音乐盒", "media", "开启后向两位 AI 提示 JSON 编曲能力（柔音钢琴/弦乐/钢片琴/低音合成演奏），可点曲或收到赠曲。关闭只停止提示，已保存的新旧小曲仍可播放。", default_enabled=False),
     CapabilityDef("cam_check", "查看监控/状态", "core", "注入 [CAM_CHECK]，让模型可以主动请求查看当前画面。"),
     CapabilityDef("schedule", "闹铃/日程/监督", "core", "注入闹铃、日程、定时监督和删除日程指令；关闭后也不注入当前日程列表。"),
     CapabilityDef("app_supervision", "应用监管", "core", "注入应用使用缓存、唤回聊天、整机专注和应用锁定/解锁指令；关闭后手机计时、上报和检查点唤醒全部静默。"),
