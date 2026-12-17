@@ -21,3 +21,35 @@ class AssetTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(len(urls), 13)
         self.assertTrue(all('?v=' in url for url in urls))
 
+    async def test_transcript_assets_are_served_with_revalidation(self):
+        assets = BilliardsAssets(directory=str(STATIC))
+        for path in ('transcript.js', 'transcript.css'):
+            scope = {'type': 'http', 'method': 'GET', 'headers': []}
+            response = await assets.get_response(path, scope)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.headers.get('cache-control'), 'no-cache')
+
+    def test_lobby_wires_transcript_module_and_controls(self):
+        html = (STATIC / 'index.html').read_text(encoding='utf-8')
+        for asset in ('transcript.css', 'transcript.js'):
+            self.assertRegex(
+                html,
+                rf'/billiards-assets/{re.escape(asset)}\?v=[0-9a-f]{{12}}',
+            )
+        for element_id in (
+            'chatTranscriptBtn',
+            'endTranscriptBtn',
+            'transcriptView',
+            'transcriptBack',
+            'transcriptThemeBtn',
+            'transcriptExportBtn',
+            'transcriptRacks',
+            'transcriptStatus',
+            'transcriptPoster',
+        ):
+            self.assertIn(f'id="{element_id}"', html)
+        room_js = (STATIC / 'room.js').read_text(encoding='utf-8')
+        self.assertIn("Billiards.Transcript.mount(transcriptId", room_js)
+        self.assertIn('/billiards?transcript=', room_js)
+        self.assertIn('loadHistory(true)', room_js)
+
