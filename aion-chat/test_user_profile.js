@@ -34,3 +34,46 @@ test('profile groups sort by update time and collapse ended entries without chan
   assert.doesNotMatch(html, /<details[^>]*\bopen\b/);
   assert.ok(html.indexOf('未完成事项') < html.indexOf('<details'));
 });
+
+test('profile page shows active count, budget, retirement days and max 10 entries', () => {
+  const elements = {
+    budget: { textContent: '' },
+    promptPreview: { textContent: '' },
+    entries: { innerHTML: '' },
+    save: { disabled: false },
+    saveHint: { textContent: '' },
+  };
+  const context = vm.createContext({
+    document: { getElementById: id => elements[id] },
+    Date,
+  });
+  const source = fs.readFileSync(path.join(__dirname, 'static/user-profile.js'), 'utf8');
+  const helper = source.slice(0, source.indexOf("profileEl('entries').addEventListener"));
+  vm.runInContext(helper, context);
+  vm.runInContext(`
+    profileData = {
+      revision: 1, enabled: true, categories: {recent: '近期生活与待办'},
+      subcategories: {recent: {plans: '待办与安排'}}, statuses: {active: '当前关注'},
+      prompt_tokens: 120, prompt_limit: 800, max_entries: 10, prompt_preview: '清单预览',
+      entries: [
+        {key: 'a', category: 'recent', subcategory: 'plans', kind: 'task', status: 'active',
+         view_status: 'active', content: '明天取药', source_ts: Date.now()/1000,
+         retires_at: Date.now()/1000 + 2*86400, included: true},
+        {key: 'b', category: 'recent', subcategory: 'plans', kind: 'task', status: 'done',
+         view_status: 'done', content: '已结束', source_ts: Date.now()/1000, included: false},
+      ],
+    };
+    draftEntries = profileData.entries.map(e => ({...e}));
+    renderProfileBudget();
+    renderProfileEntries();
+  `, context);
+  assert.match(elements.budget.textContent, /1 \/ 10 项/);
+  assert.match(elements.budget.textContent, /120 \/ 800 tokens/);
+  assert.match(elements.entries.innerHTML, /2天后自动清理/);
+  const html = fs.readFileSync(path.join(__dirname, 'static/user-profile.html'), 'utf8');
+  assert.ok(html.includes('近期专注与短期状态'));
+  assert.ok(html.includes('过期或结束后自动清理'));
+  assert.ok(html.includes('不再重复发给聊天'));
+  const js = fs.readFileSync(path.join(__dirname, 'static/user-profile.js'), 'utf8');
+  assert.ok(!js.includes('data.version !== 5 || data.prompt_limit !== 2000'));
+});
