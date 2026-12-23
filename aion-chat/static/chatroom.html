@@ -51,13 +51,13 @@ if (navigator.userAgent.includes('AionChatApp')) document.documentElement.classL
         <button id="crSysLogBtn" onclick="crOpenSystemLog()">📋 系统日志</button>
       </div>
       <div class="sidebar-mem-btn">
-        <button onclick="crOpenPersona()">🎭 人设</button>
+        <button id="personaBtn" onclick="crOpenPersona()">🎭 人设</button>
       </div>
       <div class="sidebar-mem-btn">
         <button onclick="crOpenToyControls()">💗 密语时刻</button>
       </div>
       <div class="sidebar-mem-btn">
-        <button onclick="crOpenWalletPanel()">💰 钱包</button>
+        <button id="walletBtn" onclick="crOpenWalletPanel()">💰 钱包</button>
       </div>
       <div class="sidebar-mem-btn">
         <button onclick="crOpenDiary()">📔 日记本</button>
@@ -259,7 +259,7 @@ if (navigator.userAgent.includes('AionChatApp')) document.documentElement.classL
             <label>AI 音色</label>
             <select id="setTtsAionVoice"></select>
           </div>
-          <div class="field">
+          <div class="field" id="fieldConnorVoice">
             <label>第二位 AI 音色</label>
             <select id="setTtsConnorVoice"></select>
           </div>
@@ -499,6 +499,7 @@ if (navigator.userAgent.includes('AionChatApp')) document.documentElement.classL
         <span class="cr-transfer-target-label">转给</span>
         <div class="cr-transfer-target-btns">
           <button class="cr-transfer-target-btn active" id="crTransferTargetConnor" onclick="crSwitchTransferTarget('connor')"></button>
+            <!-- Aion target stays; the Connor target is hidden in single-AI mode. -->
           <button class="cr-transfer-target-btn" id="crTransferTargetAion" onclick="crSwitchTransferTarget('aion')"></button>
         </div>
       </div>

@@ -27,7 +27,7 @@ from message_reactions import (
 )
 from repositories import chatroom_repository as repository
 from services.chat_attachments import decode_message_attachments
-from services.chatroom_ai_turns import _is_manual_group_reply_mode
+from services.chatroom_ai_turns import _connor_enabled, _is_manual_group_reply_mode
 from services.chatroom_messages import load_room_and_messages as _load_room_and_messages
 from services.chatroom_replies import (
     _generate_connor_reply,
@@ -83,6 +83,8 @@ async def edit_resend_message(msg_id: str, body):
         return {"error": "房间不存在"}
 
     room_type = room["type"]
+    if room_type == "connor_1v1" and not _connor_enabled():
+        return {"error": "第二 AI 已关闭"}
     await record_chatroom_active(room_id, room_type)
     model_key, aion_from_pool = _resolve_aion_chat_model(body.model, allow_random=True)
     connor_model_key, connor_from_pool = _resolve_connor_chat_model(body.connor_model, allow_random=True)
@@ -95,6 +97,8 @@ async def edit_resend_message(msg_id: str, body):
     async def _bg_generate():
         try:
             if room_type == "connor_1v1":
+                if not _connor_enabled():
+                    return
                 await _generate_connor_reply(
                     room_id, room, msgs, _q, context_limit,
                     connor_model_key=connor_model_key,
@@ -135,6 +139,8 @@ async def regenerate_message(msg_id: str, body):
             return {"error": "message not found"}
         if target["sender"] not in ("aion", "connor"):
             return {"error": "only AI messages can be regenerated"}
+        if target["sender"] == "connor" and not _connor_enabled():
+            return {"error": "第二 AI 已关闭"}
         room_id = target["room_id"]
         msg_created_at = target["created_at"]
         later_ids = await repository.message_ids_after(

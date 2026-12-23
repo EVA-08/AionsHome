@@ -10,7 +10,7 @@ from __future__ import annotations
 import random
 import time
 
-from chat_runtime import CLI_STATUS_PREFIX, stream_ai
+from chat_runtime import CLI_STATUS_PREFIX, StreamActivity, stream_ai
 from capabilities import is_capability_enabled
 from chat_web_cards import chat_stream as kitchen_stream, finish_reply as finish_kitchen_reply
 from chatroom import (
@@ -71,9 +71,15 @@ from tts import TTSStreamer
 from ws import manager
 
 
+def _connor_enabled() -> bool:
+    return bool(load_chatroom_config().get("connor_enabled", True))
+
+
 @_chatroom_reply_guard("connor")
 async def _generate_connor_reply(room_id, room, msgs, _q, context_limit, *, connor_model_key="Codex", tts_enabled=False, tts_connor_voice="", whisper_mode=False, reading_context: str = "", stamp_context: str = "", random_pool=False, allow_no_reply_override: bool | None = None):
     """Connor 单聊回复（Codex CLI 流式调用）"""
+    if not _connor_enabled():
+        return None
     connor_label = _name_for_identity("connor")
     query_text = stamp_context or (msgs[-1]["content"] if msgs else "")
     target_user_msg_id = "" if stamp_context else latest_user_msg_id(msgs)
@@ -281,8 +287,17 @@ async def _generate_connor_reply(room_id, room, msgs, _q, context_limit, *, conn
 
 @intimacy_generation_guard("room", "group")
 async def _generate_group_replies(room_id, room, msgs, model_key, connor_model_key, _q, context_limit, *, tts_enabled=False, tts_aion_voice="", tts_connor_voice="", whisper_mode=False, aion_reading_context: str = "", connor_reading_context: str = "", aion_from_pool=False, connor_from_pool=False):
-    """群聊回复：顺序执行，第二个 AI 能看到第一个的回复和工具执行结果"""
+    """群聊回复：顺序执行；单 AI 模式下只由 Aion 回复"""
     query_text = msgs[-1]["content"] if msgs else ""
+
+    if not _connor_enabled():
+        await _reply_aion(
+            room_id, msgs, context_limit, query_text, model_key, _q,
+            tts_enabled=tts_enabled, tts_voice=tts_aion_voice,
+            whisper_mode=whisper_mode, random_pool=aion_from_pool,
+            **({"reading_context": aion_reading_context} if aion_reading_context else {}),
+        )
+        return
 
     reply_order = load_chatroom_config().get("reply_order", "random")
     digest = {
@@ -560,6 +575,8 @@ async def _reply_aion(room_id, msgs, context_limit, query_text, model_key, _q, *
 
 @_chatroom_reply_guard("connor")
 async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_model_key="Codex", tts_enabled=False, tts_voice="", digest_result=None, whisper_mode=False, ambient_context: str = "", reading_context: str = "", stamp_context: str = "", random_pool: bool = False, allow_no_reply_override: bool | None = None):
+    if not _connor_enabled():
+        return None
     connor_label = _name_for_identity("connor")
     target_user_msg_id = "" if stamp_context else latest_user_msg_id(msgs)
     allow_emoji = False if stamp_context else is_capability_enabled(EMOJI_REACTION_CAPABILITY_KEY)

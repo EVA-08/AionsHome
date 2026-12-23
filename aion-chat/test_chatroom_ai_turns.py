@@ -154,6 +154,26 @@ def test_group_send_streams_actors_in_order_and_persists_both_replies(app_client
     assert [message["content"] for message in persisted] == ["在吗", "Aion 回复", "Connor 回复"]
 
 
+def test_group_send_in_single_ai_mode_only_aion_replies(app_client):
+    from services import chatroom_replies
+
+    room_id = _room(app_client)
+    with ExitStack() as stack:
+        for item in _turn_patches():
+            stack.enter_context(item)
+        stack.enter_context(patch.object(
+            chatroom_replies, "load_chatroom_config",
+            return_value={"reply_order": "random", "connor_enabled": False},
+        ))
+        body = _post_send(app_client, room_id, {"content": "在吗"})
+
+    kinds = [event["type"] for event in _sse_events(body)]
+    assert "aion_start" in kinds and "aion_done" in kinds, kinds
+    assert "connor_start" not in kinds and "connor_done" not in kinds
+    persisted = _messages(app_client, room_id)
+    assert [message["sender"] for message in persisted] == ["user", "aion"]
+
+
 def test_duplicate_send_does_not_create_or_answer_a_second_message(app_client):
     room_id = _room(app_client)
     body = {"content": "重复的话"}
@@ -219,6 +239,33 @@ def test_ai_chat_emits_round_boundary_then_both_actors(app_client):
     assert round_event["round"] == 1 and round_event["total"] == 1
     persisted = _messages(app_client, room_id)
     assert [message["sender"] for message in persisted] == ["user", "aion", "connor"]
+
+
+def test_group_send_forwards_cli_status_chunks_without_saving_them(app_client):
+    from chat_runtime import CLI_STATUS_PREFIX
+    from services import chatroom_replies
+
+    room_id = _room(app_client)
+
+    async def stream_with_status(*args, **kwargs):
+        yield CLI_STATUS_PREFIX + "正在思考..."
+        yield "Aion 回复"
+
+    with ExitStack() as stack:
+        for item in _turn_patches():
+            stack.enter_context(item)
+        stack.enter_context(patch.object(chatroom_replies, "stream_ai", stream_with_status))
+        body = _post_send(app_client, room_id, {"content": "在吗"})
+
+    events = _sse_events(body)
+    status_events = [
+        event for event in events
+        if event["type"] == "aion_status" and event.get("text") == "正在思考..."
+    ]
+    assert len(status_events) == 1, events
+    persisted = _messages(app_client, room_id)
+    assert [message["sender"] for message in persisted] == ["user", "aion", "connor"]
+    assert [message["content"] for message in persisted] == ["在吗", "Aion 回复", "Connor 回复"]
 
 
 def test_generation_status_reports_known_and_unknown_ids(app_client):

@@ -249,9 +249,14 @@ async def save_pat(
         parent = await cursor.fetchone()
         if not parent:
             raise HTTPException(404, "聊天不存在")
-        allowed = {"user", "aion"} if private else (
-            {"user", "connor"} if parent[0] == "connor_1v1" else {"user", "aion", "connor"}
-        )
+        from chatroom import load_chatroom_config
+        connor_on = bool(load_chatroom_config().get("connor_enabled", True))
+        if private:
+            allowed = {"user", "aion"}
+        elif parent[0] == "connor_1v1":
+            allowed = {"user", "connor"} if connor_on else set()
+        else:
+            allowed = {"user", "aion", "connor"} if connor_on else {"user", "aion"}
         if actor not in allowed or (isinstance(body, PatRequest) and body.target not in allowed):
             raise HTTPException(400, "这个人不在当前聊天里")
         if actor != "user" and not is_capability_enabled("pat"):

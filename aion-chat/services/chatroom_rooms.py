@@ -23,16 +23,28 @@ def _room_dict(row) -> dict:
     return room
 
 
+def _connor_enabled() -> bool:
+    return bool(load_chatroom_config().get("connor_enabled", True))
+
+
 async def list_rooms() -> list[dict]:
     async with get_db() as db:
         rows = await repository.list_rooms(db)
-    return [_room_dict(row) for row in rows]
+    rooms = [_room_dict(row) for row in rows]
+    if not _connor_enabled():
+        rooms = [room for room in rooms if room.get("type") == "group"]
+    return rooms
 
 
 async def get_room(room_id: str) -> dict | None:
     async with get_db() as db:
         row = await repository.get_room(db, room_id)
-    return _room_dict(row) if row else None
+    if not row:
+        return None
+    room = _room_dict(row)
+    if not _connor_enabled() and room.get("type") != "group":
+        return None
+    return room
 
 
 async def get_room_settings(room_id: str) -> dict | None:
@@ -41,8 +53,11 @@ async def get_room_settings(room_id: str) -> dict | None:
         row = await repository.get_room(db, room_id)
     if not row:
         return None
+    room = _room_dict(row)
+    if not _connor_enabled() and room.get("type") != "group":
+        return None
     return {
-        "room": _room_dict(row),
+        "room": room,
         "config": chatroom_settings.public_config(load_chatroom_config()),
     }
 

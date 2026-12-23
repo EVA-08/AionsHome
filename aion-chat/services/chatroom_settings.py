@@ -24,6 +24,7 @@ def _clamp_int(value, default: int, min_value: int, max_value: int) -> int:
 def apply_config_update(cfg: dict, values: dict) -> dict:
     non_none = {key: value for key, value in values.items() if value is not None}
     allowed = {
+        "connor_enabled",
         "connor_url", "connor_poll_interval", "connor_poll_timeout", "connor_name",
         "connor_persona", "connor_persona_sections", "connor_persona_evolution_enabled",
         "connor_persona_extra", "connor_persona_extra_enabled", "tts_enabled",
@@ -34,7 +35,7 @@ def apply_config_update(cfg: dict, values: dict) -> dict:
     }
     for key in allowed:
         if key in non_none:
-            cfg[key] = non_none[key]
+            cfg[key] = bool(non_none[key]) if key == "connor_enabled" else non_none[key]
     if values.get("connor_persona") is not None and values.get("connor_persona_sections") is None:
         cfg["connor_persona_sections"] = {}
     if values.get("reply_order") in ("aion", "connor", "random", "manual"):

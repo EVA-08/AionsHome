@@ -95,6 +95,13 @@ async def cam_close():
         await loop.run_in_executor(None, cam.close_camera)
     return {"ok": True}
 
+@router.post("/api/cam/release")
+async def cam_release():
+    """Release the preview camera when the camera page is closed or hidden."""
+    loop = asyncio.get_event_loop()
+    released = await loop.run_in_executor(None, cam.release_preview_camera)
+    return {"ok": True, "released": bool(released)}
+
 @router.post("/api/cam/monitor/start")
 async def cam_monitor_start():
     # start_monitoring 可能调用 open_camera（阻塞），需要在线程中执行

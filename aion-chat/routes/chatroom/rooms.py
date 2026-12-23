@@ -53,6 +53,10 @@ async def patch_room_settings(room_id: str, body: ChatroomSettingsUpdate):
 async def create_room(body: RoomCreate):
     if body.type not in ("group", "connor_1v1"):
         raise HTTPException(status_code=422, detail="不支持的房间类型")
+    if body.type == "connor_1v1":
+        from chatroom import load_chatroom_config
+        if not load_chatroom_config().get("connor_enabled", True):
+            raise HTTPException(status_code=400, detail="第二 AI 已关闭")
     return await chatroom_rooms.create_room(body.title, body.type)
 
 

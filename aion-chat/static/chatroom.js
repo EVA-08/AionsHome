@@ -158,6 +158,36 @@ const AVATARS = {
 let crUserName = '我';
 let crAiName = 'AI';
 let crConnorName = '第二AI';
+let crConnorEnabled = true;
+
+function crFilterRooms(list) {
+  const roomsList = Array.isArray(list) ? list : [];
+  return (typeof crConnorEnabled === 'undefined' || crConnorEnabled)
+    ? roomsList : roomsList.filter(room => room && room.type === 'group');
+}
+
+function crApplyConnorAvailability() {
+  const single = !crConnorEnabled;
+  const toggle = (selector, show) => {
+    document.querySelectorAll(selector).forEach(el => { el.style.display = show ? '' : 'none'; });
+  };
+  toggle('.connor-btn', !single);
+  toggle('.room-tab[data-tab="connor_1v1"], #peerRoomTab', !single);
+  for (const id of ['optConnor', 'fieldConnorModel', 'fieldConnorRandomPool', 'fieldConnorVoice', 'personaBtn', 'walletBtn', 'crTransferTargetConnor']) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    el.style.display = single ? 'none' : '';
+    if (id === 'optConnor') el.disabled = single;
+  }
+  const connorOrb = document.querySelector('[data-proactive-orb="connor"]');
+  if (connorOrb && single) connorOrb.hidden = true;
+  if (single && activeTab !== 'group') {
+    activeTab = 'group';
+    document.querySelectorAll('.room-tab').forEach(el => el.classList.toggle('active', el.dataset.tab === 'group'));
+  }
+  updateHeaderActions();
+  renderRoomList();
+}
 
 function crName(sender) {
   return { user: crUserName || '我', aion: crAiName || 'AI', connor: crConnorName || '第二AI' }[sender] || sender;
@@ -172,7 +202,9 @@ window.AionRps?.bind({
   composer: document.getElementById('rpsComposer'),
   getContext: () => currentRoom?.type === 'peer_dm' ? null : ({ scope: 'chatroom', source_id: currentRoom?.id,
     names: { user: crName('user'), aion: crName('aion'), connor: crName('connor') },
-    actors: currentRoom?.type === 'connor_1v1' ? ['connor'] : ['aion', 'connor'] }),
+    actors: currentRoom?.type === 'connor_1v1' && crConnorEnabled
+      ? ['connor']
+      : (crConnorEnabled ? ['aion', 'connor'] : ['aion']) }),
   getOptions: () => ({ model: chatroomModel, connor_model: chatroomConnorModel,
     tts_enabled: crTtsEnabled, tts_aion_voice: crTtsAionVoice,
     tts_connor_voice: crTtsConnorVoice, whisper_mode: crWhisperMode }),
@@ -187,6 +219,13 @@ window.AionPat?.bind({
   onSent: message => {
     if (message.room_id !== currentRoom?.id) return;
     if (!messagesEl.querySelector(`[data-msg-id="${message.id}"]`)) appendMessage(message);
+    // 用户拍 AI 时，让被拍的那位立刻接一句，而不是只留一条系统提示。
+    const pat = Array.isArray(message.attachments)
+      ? message.attachments.find(item => item && item.type === 'pat') : null;
+    const target = pat?.actor === 'user' ? pat.target : '';
+    if ((target === 'aion' || (target === 'connor' && (typeof crConnorEnabled === 'undefined' || crConnorEnabled))) && currentRoom?.type === 'group') {
+      setTimeout(() => { triggerReplyOnce(target); }, 0);
+    }
   },
 });
 window.FamilyDynamicsInline?.attach({
@@ -2674,10 +2713,11 @@ function renderModelOptions(selected) {
 
 function updateHeaderActions() {
   const isGroup = currentRoom && currentRoom.type === 'group';
+  const connorOn = typeof crConnorEnabled === 'undefined' || crConnorEnabled;
   const manualMode = isGroup && chatroomReplyOrder === 'manual';
-  if (aiChatBtn) aiChatBtn.style.display = isGroup ? '' : 'none';
+  if (aiChatBtn) aiChatBtn.style.display = isGroup && connorOn ? '' : 'none';
   if (replyAionBtn) replyAionBtn.style.display = manualMode ? '' : 'none';
-  if (replyConnorBtn) replyConnorBtn.style.display = manualMode ? '' : 'none';
+  if (replyConnorBtn) replyConnorBtn.style.display = manualMode && connorOn ? '' : 'none';
 }
 
 function crNormalizeModelList(list) {
@@ -2804,7 +2844,7 @@ function crClearRandomPool(actor) {
 // ══════════════════════════════════════════════════
 
 async function loadRooms() {
-  rooms = await api('/rooms');
+  rooms = crFilterRooms(await api('/rooms'));
   renderRoomList();
 }
 
@@ -2831,6 +2871,7 @@ function crMarkPeerRead(timestamp) {
 }
 
 function switchTab(tab) {
+  if (!crConnorEnabled && tab !== 'group') tab = 'group';
   activeTab = tab;
   document.querySelectorAll('.room-tab').forEach(el => {
     el.classList.toggle('active', el.dataset.tab === tab);
@@ -2839,6 +2880,7 @@ function switchTab(tab) {
 }
 
 async function openPeerRoom() {
+  if (!crConnorEnabled) return;
   if (!rooms.some(room => room.type === 'peer_dm')) {
     try { await loadRooms(); } catch (_) { toast('暂时读不到房间列表'); return; }
   }
@@ -2848,7 +2890,7 @@ async function openPeerRoom() {
 
 function renderRoomList() {
   crUpdatePeerBadge();
-  const filtered = rooms.filter(r => r.type === activeTab);
+  const filtered = crFilterRooms(rooms).filter(r => r.type === activeTab);
   roomListEl.innerHTML = filtered.map(r => {
     const active = currentRoom && currentRoom.id === r.id ? 'active' : '';
     if (r.type === 'peer_dm') {
@@ -2871,6 +2913,7 @@ function renderRoomList() {
 }
 
 async function createRoom(type) {
+  if (!crConnorEnabled && type !== 'group') return;
   const now = new Date();
   const dateStr = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
   const label = type === 'connor_1v1' ? '私聊' : '群聊';
@@ -3400,6 +3443,10 @@ function crMessagesForDisplay(msgs) {
 
   for (let idx = 0; idx < list.length; idx++) {
     const m = list[idx];
+    if (typeof crConnorEnabled !== 'undefined' && !crConnorEnabled) {
+      if (m?.sender === 'connor') continue;
+      if (Array.isArray(m?.attachments) && m.attachments.some(a => a?.type === 'pat' && a.target === 'connor')) continue;
+    }
     if (m?.id && inlinePats.noticeIds.has(String(m.id))) continue;
     const afterMsgId = crSystemNoticeAfterMsgId(m);
     if (afterMsgId && indexById.has(afterMsgId) && idx < indexById.get(afterMsgId)) {
@@ -3597,12 +3644,20 @@ function renderMessages(msgs) {
     messagesEl.innerHTML = `
       <div class="empty-state">
         <div class="icon">${currentRoom.type === 'connor_1v1' ? '🤖' : '👥'}</div>
-        <div>${currentRoom.type === 'connor_1v1' ? `和 ${esc(crConnorName)} 开始私聊吧` : '三人群聊，开始吧'}</div>
+        <div>${currentRoom.type === 'connor_1v1' ? `和 ${esc(crConnorName)} 开始私聊吧` : ((typeof crConnorEnabled === 'undefined' || crConnorEnabled) ? '三人群聊，开始吧' : `和 ${esc(crAiName)} 开始聊天吧`)}</div>
       </div>`;
     return;
   }
   msgs.forEach(m => { if (m.id) crMessagesById[m.id] = m; });
   const displayMessages = crMessagesForDisplay(msgs);
+  if (!displayMessages.length) {
+    messagesEl.innerHTML = `
+      <div class="empty-state">
+        <div class="icon">👥</div>
+        <div>${(typeof crConnorEnabled === 'undefined' || crConnorEnabled) ? '三人群聊，开始吧' : `和 ${esc(crAiName)} 开始聊天吧`}</div>
+      </div>`;
+    return;
+  }
   messagesEl.innerHTML = displayMessages.map((m, index) => msgHTML(m, displayMessages[index + 1])).join('');
   if (restoreEditors?.()) messagesEl.scrollTop = previousScrollTop;
   crApplySongGenIndicator();
@@ -3848,7 +3903,10 @@ function crBubbleUnitHtml({ sender, name, avatar, msgId, msg, html, showHeader, 
 }
 
 function crMessageUnitHtml({ sender, name, avatar, senderLine, contentHtml, extraClass = '', allowPat = true }) {
-  const patAttrs = allowPat ? ` data-pat-target="${sender}" role="button" tabindex="0" title="双击拍拍" aria-label="双击拍拍"` : '';
+  const connorOn = typeof crConnorEnabled === 'undefined' || crConnorEnabled;
+  const patAttrs = allowPat && (sender !== 'connor' || connorOn)
+    ? ` data-pat-target="${sender}" role="button" tabindex="0" title="双击拍拍" aria-label="双击拍拍"`
+    : '';
   const avatarHtml = `<div class="msg-avatar-col"><img class="avatar" src="${avatar}" alt="${esc(name)}"${patAttrs} draggable="false"></div>`;
   if (sender === 'user') {
     return `<div class="message-unit ${sender} user-message-unit${extraClass}">
@@ -4652,6 +4710,7 @@ document.addEventListener('click', (e) => {
 });
 
 function appendMessage(m) {
+  if ((typeof crConnorEnabled !== 'undefined' && !crConnorEnabled) && m?.sender === 'connor') return null;
   window.AionRps?.onInvite(m);
   crMessageRevision++;
   if (m?.id) crMessagesById[m.id] = m;
@@ -6734,6 +6793,7 @@ const crSseMessageIds = {};
 
 function crApplyReceivedMessage(msg) {
   if (!msg?.id || msg.room_id !== currentRoom?.id) return;
+  if ((typeof crConnorEnabled !== 'undefined' && !crConnorEnabled) && msg.sender === 'connor') return;
   crFinalMessageIds.add(msg.id);
   if (crFinalMessageIds.size > 500) crFinalMessageIds.delete(crFinalMessageIds.values().next().value);
   const old = crMessagesById[msg.id];
@@ -8477,12 +8537,13 @@ function crCloseWhisper() { document.getElementById('crWhisperModal').classList.
 let crTransferTarget = 'connor'; // 'connor' | 'aion'
 
 function crOpenTransferDialog() {
-  crTransferTarget = 'connor';
+  crTransferTarget = crConnorEnabled ? 'connor' : 'aion';
   document.getElementById('crTransferTargetConnor').textContent = crConnorName;
   document.getElementById('crTransferTargetAion').textContent = crAiName;
-  document.getElementById('crTransferTargetConnor').classList.add('active');
-  document.getElementById('crTransferTargetAion').classList.remove('active');
-  document.getElementById('crTransferDialogTitle').textContent = `给【${crConnorName}】转账`;
+  document.getElementById('crTransferTargetConnor').classList.toggle('active', crTransferTarget === 'connor');
+  document.getElementById('crTransferTargetAion').classList.toggle('active', crTransferTarget === 'aion');
+  const targetName = crTransferTarget === 'aion' ? crAiName : crConnorName;
+  document.getElementById('crTransferDialogTitle').textContent = `给【${targetName}】转账`;
   document.getElementById('crTransferAmountInput').value = '';
   document.getElementById('crTransferDialogOverlay').classList.add('show');
   setTimeout(() => document.getElementById('crTransferAmountInput').focus(), 100);
@@ -8620,6 +8681,7 @@ window.addEventListener('message', (event) => {
 
   try {
     const cfg = await configPromise;
+    crConnorEnabled = cfg.connor_enabled !== false;
     applyChatroomNames(cfg);
     crTtsEnabled = !!cfg.tts_enabled;
     crTtsAionVoice = cfg.tts_aion_voice || '';
@@ -8627,9 +8689,11 @@ window.addEventListener('message', (event) => {
     chatroomConnorModel = cfg.connor_model || 'Codex';
     chatroomReplyOrder = cfg.reply_order || 'random';
     crApplyAmbientVoiceConfig(cfg);
+    if (typeof crApplyConnorAvailability === 'function') crApplyConnorAvailability();
   } catch(e) {}
   try {
-    rooms = await roomPromise;
+    const roomList = await roomPromise;
+    rooms = (typeof crFilterRooms === 'function') ? crFilterRooms(roomList) : (Array.isArray(roomList) ? roomList : []);
     renderRoomList();
   } catch(e) {
     rooms = [];

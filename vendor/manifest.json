@@ -731,23 +731,18 @@
       ]
     },
     {
-      "file": "edge_tts-7.2.8-py3-none-any.whl",
+      "file": "edge_tts-7.4.2-py3-none-any.whl",
       "name": "edge-tts",
-      "version": "7.2.8",
-      "sha256": "361fe48ce7ef613adbe30f664e3765dd71029c6cb57427279eff8ad6df2eb211",
+      "version": "7.4.2",
+      "sha256": "af0a696013273e8637d44fa3fc7b261d6a3f00f1a28de6994e053a34037b2953",
       "group": "voice",
       "requires_dist": [
         "aiohttp<4.0.0,>=3.8.0",
         "certifi>=2023.11.17",
         "tabulate<1.0.0,>=0.4.4",
-        "typing-extensions<5.0.0,>=4.1.0",
-        "black; extra == \"dev\"",
-        "isort; extra == \"dev\"",
-        "mypy; extra == \"dev\"",
-        "pylint; extra == \"dev\"",
-        "types-tabulate; extra == \"dev\""
+        "typing-extensions<5.0.0,>=4.1.0"
       ],
-      "requires_python": ">=3.7",
+      "requires_python": ">=3.9",
       "python_tags": [
         "py3"
       ],

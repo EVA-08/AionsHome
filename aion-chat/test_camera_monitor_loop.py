@@ -310,6 +310,60 @@ class ScreenshotPoolTests(unittest.TestCase):
             self.assertTrue(all(path.exists() for path in paths))
 
 
+class PreviewCameraReleaseTests(unittest.TestCase):
+    def setUp(self):
+        self.monitor = camera.CameraMonitor()
+
+    def test_releases_local_preview_when_not_monitoring(self):
+        self.monitor.cfg = {"active_source": "local"}
+        self.monitor.running = True
+        with patch.object(self.monitor, "_close_camera_internal") as close_internal:
+            self.assertTrue(self.monitor.release_preview_camera())
+        close_internal.assert_called_once_with()
+
+    def test_keeps_camera_while_patrol_monitoring_is_enabled(self):
+        self.monitor.cfg = {"active_source": "local"}
+        self.monitor.running = True
+        self.monitor.monitoring = True
+        with patch.object(self.monitor, "_close_camera_internal") as close_internal:
+            self.assertFalse(self.monitor.release_preview_camera())
+        close_internal.assert_not_called()
+
+    def test_does_not_release_phone_source_or_idle_local_camera(self):
+        self.monitor.cfg = {"active_source": "phone"}
+        self.monitor.running = True
+        with patch.object(self.monitor, "_close_camera_internal") as close_internal:
+            self.assertFalse(self.monitor.release_preview_camera())
+        close_internal.assert_not_called()
+
+        self.monitor.cfg = {"active_source": "local"}
+        self.monitor.running = False
+        with patch.object(self.monitor, "_close_camera_internal") as close_internal:
+            self.assertFalse(self.monitor.release_preview_camera())
+        close_internal.assert_not_called()
+
+    def test_releases_esp32_preview_thread(self):
+        self.monitor.cfg = {"active_source": "esp32"}
+        self.monitor._esp32_running = True
+        with patch.object(self.monitor, "close_esp32") as close_esp32:
+            self.assertTrue(self.monitor.release_preview_camera())
+        close_esp32.assert_called_once_with()
+
+
+class PreviewCameraReleaseRouteTests(unittest.TestCase):
+    def test_release_route_delegates_to_camera_monitor(self):
+        import asyncio
+        from routes import cam as cam_routes
+
+        fake = MagicMock()
+        fake.release_preview_camera.return_value = True
+        with patch.object(cam_routes, "cam", fake):
+            result = asyncio.run(cam_routes.cam_release())
+
+        self.assertEqual({"ok": True, "released": True}, result)
+        fake.release_preview_camera.assert_called_once_with()
+
+
 class MonitorSingletonTests(unittest.TestCase):
     def test_package_root_and_legacy_share_one_monitor(self):
         self.assertIs(camera.cam, camera.monitor.cam)

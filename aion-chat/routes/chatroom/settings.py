@@ -18,6 +18,7 @@ router = APIRouter()
 
 
 class ConfigUpdate(BaseModel):
+    connor_enabled: Optional[bool] = None
     connor_url: Optional[str] = None
     connor_poll_interval: Optional[float] = None
     connor_poll_timeout: Optional[int] = None

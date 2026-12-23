@@ -36,6 +36,10 @@ CHATROOM_CONFIG_PATH = (
 _CHATROOM_CONFIG_LOCK = threading.Lock()
 
 _DEFAULT_CONFIG = {
+    # Single-AI chatroom switch: when False only Aion participates; Connor is
+    # hidden and never replies. Set False in data/chatroom_config.json to run
+    # a one-AI chatroom, or True to restore the second AI.
+    "connor_enabled": True,
     "connor_url": "http://127.0.0.1:8787",
     "connor_poll_interval": 1.0,
     "connor_poll_timeout": 480,  # 8 分钟，与 Connor 后端 CODEX_TIMEOUT_MS 保持一致
@@ -215,6 +219,7 @@ def _migrate_chatroom_model_key(key: object, available_models: dict | None = Non
 
 def _normalize_chatroom_config(data: dict) -> dict:
     merged = {**_DEFAULT_CONFIG, **data}
+    merged["connor_enabled"] = bool(merged.get("connor_enabled", True))
     catalog = model_catalog_entries()
     merged["aion_model"] = _migrate_chatroom_model_key(merged.get("aion_model"), catalog)
     merged["connor_model"] = _migrate_chatroom_model_key(merged.get("connor_model"), catalog) or "Codex"

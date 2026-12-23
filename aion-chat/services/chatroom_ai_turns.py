@@ -66,6 +66,10 @@ def _is_manual_group_reply_mode() -> bool:
     return load_chatroom_config().get("reply_order", "random") == "manual"
 
 
+def _connor_enabled() -> bool:
+    return bool(load_chatroom_config().get("connor_enabled", True))
+
+
 async def _save_cancelled_reply(scope):
     return await save_cancelled_replies(scope, _visible_chatroom_text)
 
@@ -161,9 +165,13 @@ async def send_message(room_id: str, body):
         return {"error": "房间不存在"}
 
     room_type = room["type"]
+    if room_type == "connor_1v1" and not _connor_enabled():
+        return {"error": "第二 AI 已关闭"}
     await record_chatroom_active(room_id, room_type)
     model_key, aion_from_pool = _resolve_aion_chat_model(body.model, allow_random=True)
     connor_model_key, connor_from_pool = _resolve_connor_chat_model(body.connor_model, allow_random=True)
+    if rps_actor == "connor" and not _connor_enabled():
+        rps_actor = "aion"
 
     # ── 更新用户最后活跃窗口追踪 ──
     if room_type == "group":
@@ -254,6 +262,8 @@ async def reply_once(room_id: str, body):
     speaker = (body.speaker or "").strip().lower()
     if speaker not in ("aion", "connor"):
         return {"error": "speaker must be 'aion' or 'connor'"}
+    if speaker == "connor" and not _connor_enabled():
+        return {"error": "第二 AI 已关闭"}
 
     cam.reset_patrol_timer()
 
@@ -320,6 +330,17 @@ async def trigger_ai_chat(room_id: str, body):
                 await _q.put({"type": "round_start", "round": round_num + 1, "total": max_rounds})
 
                 query_text = msgs[-1]["content"] if msgs else ""
+
+                if not _connor_enabled():
+                    model_key, aion_from_pool = _resolve_aion_chat_model(body.model, allow_random=True)
+                    digest = await _reply_aion(
+                        room_id, msgs, context_limit, query_text, model_key, _q,
+                        tts_enabled=tts_enabled, tts_voice=tts_aion_voice, digest_result=digest,
+                        random_pool=aion_from_pool,
+                        allow_no_reply_override=False,
+                    )
+                    _, msgs = await _load_room_and_messages(room_id)
+                    continue
 
                 # 决定回复顺序
                 if reply_order == "connor":
@@ -407,6 +428,8 @@ async def read_stamp_reply(*, target, target_actor, body, state):
 
     async def _bg_generate():
         try:
+            if not _connor_enabled() and (room_type == "connor_1v1" or target_actor != "aion"):
+                return
             if room_type == "connor_1v1":
                 await _generate_connor_reply(
                     room_id, room, msgs, _q, context_limit,

@@ -199,7 +199,7 @@ def test_every_direct_dependency_has_a_lower_and_upper_bound():
 
 def test_edge_tts_keeps_its_exact_pin():
     requirement = _by_name(OPTIONAL_DIR / "voice.txt")["edge-tts"]
-    assert str(requirement.specifier) == "==7.2.8"
+    assert str(requirement.specifier) == "==7.4.2"
 
 
 def test_existing_ranges_are_preserved_with_upper_bounds():

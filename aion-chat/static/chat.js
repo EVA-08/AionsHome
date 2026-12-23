@@ -6534,6 +6534,12 @@ function notifySubPageLifecycle(frame, visible) {
   } catch(e) {}
 }
 
+window.addEventListener('pagehide', () => {
+  try {
+    activeSubPageFrame?.contentWindow?.releasePageOpenedCamera?.();
+  } catch(e) {}
+});
+
 window.onAionAppForegroundChanged = function(active) {
   const nextActive = !!active;
   const wasForeground = _aionAppForeground;

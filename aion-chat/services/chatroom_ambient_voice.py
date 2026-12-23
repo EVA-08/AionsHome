@@ -225,10 +225,13 @@ def _ambient_voice_prompt(decision: dict, *, forced: bool) -> str:
     source_label = (decision.get("source_label") or "当前设备麦克风").strip()
     source = "唤醒词触发的即时侦听" if forced else "环境语音哨兵筛选"
     timeline = str(decision.get("timeline") or "").strip()
+    participants = [user_name, ai_name]
+    if load_chatroom_config().get("connor_enabled", True):
+        participants.append(connor_name)
     return (
         "[环境语音]\n"
         f"这是刚刚通过{source_label}听到的现场谈话摘要，来源：{source}。\n"
-        f"群聊参与者：{user_name}、{ai_name}、{connor_name}。\n"
+        f"群聊参与者：{'、'.join(participants)}。\n"
         f"话题：{topic or '未命名话题'}\n"
         f"摘要：{summary or topic}\n\n"
         + (f"最近五分钟（时间顺序）：\n{timeline}\n\n" if timeline else "")
@@ -270,6 +273,8 @@ async def _run_ambient_voice_reply(
         ambient_context = _ambient_voice_prompt(decision, forced=forced)
         _q: asyncio.Queue = GenerationQueue()
 
+        if speaker != "aion" and not load_chatroom_config().get("connor_enabled", True):
+            return
         if speaker == "aion":
             await _reply_aion(
                 room_id, msgs, context_limit, query_text, model_key, _q,
@@ -440,7 +445,7 @@ async def evaluate_ambient_voice(room_id: str, body) -> dict:
             )
             return {"ok": True, "triggered": False, "decision": decision, "debug": debug_payload}
 
-    speaker = random.choice(["aion", "connor"])
+    speaker = random.choice(["aion", "connor"]) if cfg.get("connor_enabled", True) else "aion"
     debug_payload = await _emit_ambient_voice_debug(
         room_id=room_id,
         transcript=transcript,

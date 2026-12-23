@@ -176,6 +176,37 @@ class CaptureMixin:
             self._cam_op_lock.release()
 
 
+    def release_preview_camera(self, wait_timeout: float = 15.0) -> bool:
+        """Release a camera opened only for the camera page preview.
+
+        Patrol monitoring owns the camera, and the phone source is armed on
+        the device, so neither is released when the page goes away.
+        """
+        if self.monitoring:
+            return False
+        source = self.cfg.get("active_source", "local")
+        if source == "phone":
+            return False
+        if source == "esp32":
+            if not self._esp32_running:
+                return False
+            self.close_esp32()
+            return True
+        # Wait for an in-flight open (verification can take several seconds)
+        # so closing the page right after clicking "开启摄像头" still releases it.
+        if not self._cam_op_lock.acquire(timeout=wait_timeout):
+            return False
+        try:
+            if self.monitoring:
+                return False
+            if not self.running and not self.cap:
+                return False
+            self._close_camera_internal()
+            return True
+        finally:
+            self._cam_op_lock.release()
+
+
     def _close_camera_internal(self):
         """内部关闭方法（调用者需持有 _cam_op_lock）"""
         self._cancel_verify = True  # 中断正在进行的验证
