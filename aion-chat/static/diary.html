@@ -274,7 +274,7 @@ body[data-theme="light"] .diary-input {
 }
 </style>
 </head>
-<body data-theme="dark">
+<body data-theme="light">
 <div class="sub-page">
   <div class="top-bar" style="position:relative">
     <button class="back-btn" onclick="navigateSubPageBack()">⬅</button>
@@ -319,9 +319,15 @@ function applyDiaryTheme(theme) {
   if (meta) meta.setAttribute('content', next === 'dark' ? '#050923' : '#eef3ff');
 }
 window.applyDiaryTheme = applyDiaryTheme;
-applyDiaryTheme(localStorage.getItem(DIARY_THEME_KEY) || 'dark');
+try {
+  if (localStorage.getItem('aion_theme_light_default_v1') !== '1') {
+    localStorage.setItem(DIARY_THEME_KEY, 'light');
+    localStorage.setItem('aion_theme_light_default_v1', '1');
+  }
+} catch (_) {}
+applyDiaryTheme(localStorage.getItem(DIARY_THEME_KEY) || 'light');
 window.addEventListener('storage', e => {
-  if (e.key === DIARY_THEME_KEY) applyDiaryTheme(e.newValue || 'dark');
+  if (e.key === DIARY_THEME_KEY) applyDiaryTheme(e.newValue || 'light');
 });
 
 const PAGE_SIZE = 20;

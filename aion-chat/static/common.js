@@ -34,7 +34,16 @@
     return next;
   }
 
+  function migrateLightWallpaperDefault() {
+    try {
+      if (localStorage.getItem('aion_theme_light_default_v1') === '1') return;
+      localStorage.setItem(KEY, 'light');
+      localStorage.setItem('aion_theme_light_default_v1', '1');
+    } catch (_) {}
+  }
+
   function initialTheme() {
+    migrateLightWallpaperDefault();
     return localStorage.getItem(KEY)
       || (document.body && document.body.dataset.theme)
       || document.documentElement.dataset.theme

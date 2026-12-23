@@ -645,6 +645,12 @@ function toggleAionTheme() {
   showToast(next === 'dark' ? '已切换黑夜模式' : '已切换白天模式');
 }
 
+try {
+  if (localStorage.getItem('aion_theme_light_default_v1') !== '1') {
+    localStorage.setItem('aion_chat_theme', 'light');
+    localStorage.setItem('aion_theme_light_default_v1', '1');
+  }
+} catch (_) {}
 applyAionTheme(localStorage.getItem('aion_chat_theme') || 'light');
 window.addEventListener('storage', e => {
   if (e.key === 'aion_chat_theme') applyAionTheme(e.newValue || 'light');

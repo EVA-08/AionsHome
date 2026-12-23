@@ -307,3 +307,54 @@ body[data-page=table-games][data-theme] .chat-compose textarea { flex:1; min-wid
 @media(prefers-reduced-motion:reduce) { * { scroll-behavior:auto!important; } .seat-speech { transition:none; } }
 .ritual-layer { padding-bottom:22px; } .dice-cup,.shuffle-pack { scale:.75; }
 .dice-cup span { white-space:nowrap; font-size:11px; } .ritual-label { bottom:5px; font-size:10px; }
+
+/* Light wallpaper theme: keep the sunny painted lounge readable with soft glass panels. */
+body[data-page=table-games][data-theme="light"] {
+  --bg:transparent; --panel:rgba(255,251,245,.94); --ink:#43362d; --muted:#7b6b5d;
+  --line:rgba(150,122,96,.34); --soft:rgba(255,255,255,.55); --accent:#a35f2d; --button:rgba(255,252,247,.86);
+  background:#f6efe4; color-scheme:light;
+}
+body[data-page=table-games][data-theme="light"] .table-room::before {
+  background:linear-gradient(rgba(255,252,247,.26) 0 24%,transparent 58%,rgba(255,250,242,.32) 82%),url('/public/table-room/lounge-v1.webp?v=20261020-compressed') center/100% 100% no-repeat;
+}
+body[data-page=table-games][data-theme="light"] :is(h1,.game-stage) { color:#43362d; }
+body[data-page=table-games][data-theme="light"] h1 { text-shadow:0 1px 0 rgba(255,255,255,.75),0 4px 18px rgba(90,65,40,.18); }
+body[data-page=table-games][data-theme="light"] :is(.back,.eyebrow) { color:#8a5a2c; }
+body[data-page=table-games][data-theme="light"] .round-label { color:#fffaf2; text-shadow:0 1px 4px rgba(70,50,30,.5); }
+body[data-page=table-games][data-theme="light"] .room-tools button { background:rgba(255,252,247,.88); color:#8a5a2c; border-color:rgba(186,145,84,.55); box-shadow:inset 0 1px 0 #fff,0 2px 8px rgba(90,65,40,.12); }
+body[data-page=table-games][data-theme="light"] .room-tools button[aria-pressed=false] { color:#8c7b6b; }
+body[data-page=table-games][data-theme="light"] .seat {
+  --seat-color:#2f7d5c; --seat-border:rgba(66,118,91,.45);
+  background:linear-gradient(120deg,rgba(255,252,247,.93),rgba(243,248,241,.88));
+  border-top-color:var(--seat-color); border-bottom-color:rgba(100,120,105,.35);
+  box-shadow:inset 0 1px 0 #fff,0 3px 0 rgba(90,75,55,.12),0 6px 16px rgba(70,55,35,.14);
+}
+body[data-page=table-games][data-theme="light"] .seat[data-player=connor] { --seat-color:#3c6fa8; --seat-border:#557ca4; background:linear-gradient(120deg,rgba(250,253,255,.94),rgba(236,243,252,.9)); }
+body[data-page=table-games][data-theme="light"] .seat[data-player=seeky] { --seat-color:#2a8299; --seat-border:#3b7f98; background:linear-gradient(120deg,rgba(248,253,254,.94),rgba(232,245,249,.9)); }
+body[data-page=table-games][data-theme="light"] .self-seat .seat { --seat-color:#8a5a2c; --seat-border:#c09a63; background:linear-gradient(120deg,rgba(255,252,247,.95),rgba(248,239,224,.92)); }
+body[data-page=table-games][data-theme="light"] :is(.seat-balance) { color:#4a3b32; }
+body[data-page=table-games][data-theme="light"] :is(.seat-role,.seat-meta) { color:#7b6d5e; }
+body[data-page=table-games][data-theme="light"] .seat.active { border-color:#d9a84e; border-top-color:#efc575; box-shadow:inset 0 1px 0 #fff,0 0 0 1px rgba(220,170,90,.45),0 4px 12px rgba(90,65,40,.16),0 0 16px rgba(220,170,90,.25); }
+body[data-page=table-games][data-theme="light"] .seat-speech { background:rgba(255,252,247,.9); color:#43362d; text-shadow:none; border-color:rgba(110,150,125,.42); }
+body[data-page=table-games][data-theme="light"] .seat-speech[data-player=connor] { background:rgba(246,250,255,.92); color:#36475e; border-color:rgba(110,145,190,.42); }
+body[data-page=table-games][data-theme="light"] .seat-speech[data-player=seeky] { background:rgba(243,251,253,.92); color:#2c4c58; border-color:rgba(100,175,195,.42); }
+body[data-page=table-games][data-theme="light"] .speech-text { scrollbar-color:rgba(150,125,95,.45) transparent; }
+body[data-page=table-games][data-theme="light"] :is(.table-caption,.table-hint) { color:#4f4237; text-shadow:0 1px 6px rgba(255,252,245,.9); }
+body[data-page=table-games][data-theme="light"] :is(.bid-number,.pot-amount) { color:#7a4d1f; text-shadow:0 1px 8px rgba(255,252,245,.9); }
+body[data-page=table-games][data-theme="light"] .bid-unit { color:#5d4c3b; }
+body[data-page=table-games][data-theme="light"] .empty-table-label { color:#6f5a44; text-shadow:0 1px 8px rgba(255,252,245,.9); }
+body[data-page=table-games][data-theme="light"] :is(.action-row label,.raise-row label) { color:#5f5144; }
+body[data-page=table-games][data-theme="light"] .raise-row button { background:rgba(255,250,240,.92); color:#7a4d1f; border-color:rgba(190,150,95,.6); }
+body[data-page=table-games][data-theme="light"] .bottom-dock { border-top-color:rgba(150,122,96,.38); }
+body[data-page=table-games][data-theme="light"] .bottom-dock button { background:rgba(255,252,247,.88); }
+body[data-page=table-games][data-theme="light"] #tableVoiceHold { background:linear-gradient(130deg,#f0c784,#d9a45c 48%,#c08c48); color:#4a2f10; border-color:#e2b46c; border-top-color:#fff0cf; box-shadow:inset 0 2px 0 rgba(255,255,255,.45),inset 0 -2px 0 rgba(90,60,20,.2),0 0 10px rgba(200,155,90,.25); }
+body[data-page=table-games][data-theme="light"] .table-dialog { background:var(--panel); }
+body[data-page=table-games][data-theme="light"] .table-dialog::backdrop { background:rgba(90,72,55,.28); }
+body[data-page=table-games][data-theme="light"] #rulesDialog { background:var(--panel); }
+body[data-page=table-games][data-theme="light"] #rulesDialog::backdrop { background:rgba(90,72,55,.28); }
+body[data-page=table-games][data-theme="light"] .setup-fields .seeky-toggle { background:rgba(255,252,247,.86); }
+body[data-page=table-games][data-theme="light"] .room-chat { background:rgba(255,250,244,.96); color:var(--ink); box-shadow:0 20px 60px rgba(80,60,40,.22); }
+body[data-page=table-games][data-theme="light"] #chatDismiss { background:rgba(60,45,30,.22); }
+body[data-page=table-games][data-theme="light"] .table-message { background:rgba(120,90,60,.08); color:var(--ink); }
+body[data-page=table-games][data-theme="light"] .chat-compose textarea { background:#fffdf9; }
+body[data-page=table-games][data-theme="light"] .ritual-label { color:#6f5a44; text-shadow:0 1px 6px rgba(255,252,245,.9); }

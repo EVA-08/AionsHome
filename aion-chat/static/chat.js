@@ -122,9 +122,17 @@ function toggleAionTheme() {
   window.AionAmbienceSync.save({ theme });
 }
 
-applyAionTheme(localStorage.getItem('aion_chat_theme') || 'dark');
+function migrateLightWallpaperDefault() {
+  try {
+    if (localStorage.getItem('aion_theme_light_default_v1') === '1') return;
+    localStorage.setItem('aion_chat_theme', 'light');
+    localStorage.setItem('aion_theme_light_default_v1', '1');
+  } catch (_) {}
+}
+migrateLightWallpaperDefault();
+applyAionTheme(localStorage.getItem('aion_chat_theme') || 'light');
 window.addEventListener('storage', e => {
-  if (e.key === 'aion_chat_theme') applyAionTheme(e.newValue || 'dark');
+  if (e.key === 'aion_chat_theme') applyAionTheme(e.newValue || 'light');
 });
 
 // ── 初始化 ──
@@ -6446,7 +6454,7 @@ function getSolidSubPageColor(foregroundValue, backgroundValue) {
   });
 }
 function getSubPageThemeChromeColors() {
-  const theme = localStorage.getItem('aion_chat_theme') || document.body.dataset.theme || 'dark';
+  const theme = localStorage.getItem('aion_chat_theme') || document.body.dataset.theme || 'light';
   return theme === 'light'
     ? { safe: '#eef3ff', frame: '#eef3ff', style: 'light' }
     : { safe: '#050923', frame: '#03061c', style: 'dark' };
@@ -6494,7 +6502,7 @@ function syncSubPageMode(url) {
   else applySubPageThemeChrome();
   $('subPageTitle').textContent = _subPageNames[path] || '';
   if (window.AionStatusBar) {
-    if (isHome) applyAionTheme(localStorage.getItem('aion_chat_theme') || document.body.dataset.theme || 'dark');
+    if (isHome) applyAionTheme(localStorage.getItem('aion_chat_theme') || document.body.dataset.theme || 'light');
     else window.AionStatusBar.setBarStyle(getSubPageThemeChromeColors().style);
   }
 }
@@ -6815,7 +6823,7 @@ function closeSubPage(skipReload = false) {
   try { window.AionFloatingChat?.setVisiblePage?.('/chat'); } catch(e) {}
   reportPhoneHomePage('/chat');
   syncHealthRingPageVisibility();
-  applyAionTheme(localStorage.getItem('aion_chat_theme') || document.body.dataset.theme || 'dark');
+  applyAionTheme(localStorage.getItem('aion_chat_theme') || document.body.dataset.theme || 'light');
   // 回到聊天页后重新加载消息列表（拿到后台生成完成的新消息）
   if (!skipReload && currentConvId) {
     refreshCurrentConversationFromServer();

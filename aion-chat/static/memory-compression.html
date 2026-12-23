@@ -6,6 +6,12 @@
   <meta name="theme-color" content="#fff9f5">
   <title>记忆压缩</title>
   <script>
+    try {
+      if (localStorage.getItem('aion_theme_light_default_v1') !== '1') {
+        localStorage.setItem('aion_chat_theme', 'light');
+        localStorage.setItem('aion_theme_light_default_v1', '1');
+      }
+    } catch (_) {}
     document.documentElement.dataset.theme =
       localStorage.getItem("aion_chat_theme") === "dark" ? "dark" : "light";
   </script>

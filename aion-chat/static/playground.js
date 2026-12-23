@@ -2,7 +2,13 @@
 
 // 主题
 (function() {
-  const saved = localStorage.getItem('aion_chat_theme') || 'dark';
+  try {
+    if (localStorage.getItem('aion_theme_light_default_v1') !== '1') {
+      localStorage.setItem('aion_chat_theme', 'light');
+      localStorage.setItem('aion_theme_light_default_v1', '1');
+    }
+  } catch (_) {}
+  const saved = localStorage.getItem('aion_chat_theme') || 'light';
   document.body.dataset.theme = saved;
 })();
 

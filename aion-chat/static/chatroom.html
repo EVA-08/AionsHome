@@ -35,11 +35,11 @@ if (navigator.userAgent.includes('AionChatApp')) document.documentElement.classL
     <div class="sidebar" id="sidebar">
       <div class="sidebar-header">
         <button class="home-btn" onclick="goHome()" title="返回主页">🏠</button>
-        <button onclick="createRoom('group')">+ 群聊</button>
+        <button onclick="createRoom('group')">+ 私聊</button>
         <button class="connor-btn" onclick="createRoom('connor_1v1')">+ 私聊</button>
       </div>
       <div class="room-tabs">
-        <button class="room-tab active" data-tab="group" onclick="switchTab('group')">群聊</button>
+        <button class="room-tab active" data-tab="group" onclick="switchTab('group')">私聊</button>
         <button class="room-tab" data-tab="connor_1v1" onclick="switchTab('connor_1v1')">私聊</button>
         <button class="room-tab" data-tab="peer_dm" id="peerRoomTab" onclick="openPeerRoom()">他们俩</button>
       </div>

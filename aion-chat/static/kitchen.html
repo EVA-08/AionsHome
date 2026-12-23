@@ -8,7 +8,15 @@
   <link rel="stylesheet" href="/static/common.css">
   <link rel="stylesheet" href="/static/kitchen-cards.css?v=20261103-lookup2">
   <link rel="stylesheet" href="/static/kitchen.css?v=20261203-favorites">
-  <script>document.documentElement.dataset.theme=localStorage.getItem('aion_chat_theme')||'light';</script>
+  <script>
+  try {
+    if (localStorage.getItem('aion_theme_light_default_v1') !== '1') {
+      localStorage.setItem('aion_chat_theme', 'light');
+      localStorage.setItem('aion_theme_light_default_v1', '1');
+    }
+  } catch (_) {}
+  document.documentElement.dataset.theme = localStorage.getItem('aion_chat_theme') || 'light';
+</script>
 </head>
 <body class="kh-page">
   <div class="kh-shell">

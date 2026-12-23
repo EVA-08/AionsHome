@@ -139,10 +139,16 @@ function applyChatroomTheme(theme) {
 }
 
 window.applyChatroomTheme = applyChatroomTheme;
-applyChatroomTheme(localStorage.getItem(CHATROOM_THEME_KEY) || 'dark');
+try {
+  if (localStorage.getItem('aion_theme_light_default_v1') !== '1') {
+    localStorage.setItem(CHATROOM_THEME_KEY, 'light');
+    localStorage.setItem('aion_theme_light_default_v1', '1');
+  }
+} catch (_) {}
+applyChatroomTheme(localStorage.getItem(CHATROOM_THEME_KEY) || 'light');
 
 window.addEventListener('storage', (e) => {
-  if (e.key === CHATROOM_THEME_KEY) applyChatroomTheme(e.newValue || 'dark');
+  if (e.key === CHATROOM_THEME_KEY) applyChatroomTheme(e.newValue || 'light');
 });
 
 // ── 密语模式 ──
@@ -173,12 +179,24 @@ function crApplyConnorAvailability() {
   };
   toggle('.connor-btn', !single);
   toggle('.room-tab[data-tab="connor_1v1"], #peerRoomTab', !single);
-  for (const id of ['optConnor', 'fieldConnorModel', 'fieldConnorRandomPool', 'fieldConnorVoice', 'personaBtn', 'walletBtn', 'crTransferTargetConnor']) {
+  for (const id of ['optConnor', 'fieldConnorModel', 'fieldConnorRandomPool', 'fieldConnorVoice', 'walletBtn', 'crTransferTargetConnor']) {
     const el = document.getElementById(id);
     if (!el) continue;
     el.style.display = single ? 'none' : '';
     if (id === 'optConnor') el.disabled = single;
   }
+  // 单 AI 模式下聊天室就是和第一 AI 的私聊：隐藏群聊专用设置与标签页。
+  const groupTab = document.querySelector('.room-tab[data-tab="group"]');
+  if (groupTab) groupTab.textContent = single ? '私聊' : '群聊';
+  const createGroupBtn = document.querySelector('button[onclick="createRoom(\'group\')"]');
+  if (createGroupBtn) createGroupBtn.textContent = single ? '+ 私聊' : '+ 群聊';
+  const roomTabs = document.querySelector('.room-tabs');
+  if (roomTabs) roomTabs.style.display = single ? 'none' : '';
+  for (const id of ['fieldReplyOrder', 'fieldAiRounds']) {
+    const el = document.getElementById(id);
+    if (el) el.style.display = single ? 'none' : '';
+  }
+  document.querySelectorAll('.ambient-voice-settings').forEach(el => { el.style.display = single ? 'none' : ''; });
   const connorOrb = document.querySelector('[data-proactive-orb="connor"]');
   if (connorOrb && single) connorOrb.hidden = true;
   if (single && activeTab !== 'group') {
@@ -194,7 +212,11 @@ function crName(sender) {
 }
 
 function crRoomTitle(room) {
-  return room.type === 'peer_dm' ? `${crName('aion')} 和 ${crName('connor')} 的私聊` : room.title;
+  if (room.type === 'peer_dm') return `${crName('aion')} 和 ${crName('connor')} 的私聊`;
+  const title = String(room.title || '');
+  return (typeof crConnorEnabled !== 'undefined' && !crConnorEnabled)
+    ? title.replace(/^群聊/, '私聊')
+    : title;
 }
 
 window.AionRps?.bind({
@@ -2898,17 +2920,20 @@ function renderRoomList() {
     }
     const typeBadge = r.type === 'connor_1v1'
       ? '<span class="type-badge connor">私聊</span>'
-      : '<span class="type-badge group">群聊</span>';
+      : `<span class="type-badge group">${(typeof crConnorEnabled !== 'undefined' && !crConnorEnabled) ? '私聊' : '群聊'}</span>`;
     return `
       <div class="room-item ${active}" onclick="selectRoom('${r.id}')">
         ${typeBadge}
-        <span class="title">${esc(r.title)}</span>
+        <span class="title">${esc(crRoomTitle(r))}</span>
         <span class="msg-count">${r.message_count || 0}</span>
         <button class="del-btn" onclick="event.stopPropagation(); deleteRoom('${r.id}')" title="删除">✕</button>
       </div>`;
   }).join('');
   if (!filtered.length) {
-    roomListEl.innerHTML = '<div style="padding:20px;text-align:center;color:var(--text3);font-size:13px;">暂无' + (activeTab === 'group' ? '群聊' : '私聊') + '</div>';
+    const emptyLabel = (typeof crConnorEnabled !== 'undefined' && !crConnorEnabled)
+      ? '私聊'
+      : (activeTab === 'group' ? '群聊' : '私聊');
+    roomListEl.innerHTML = '<div style="padding:20px;text-align:center;color:var(--text3);font-size:13px;">暂无' + emptyLabel + '</div>';
   }
 }
 
@@ -2916,7 +2941,8 @@ async function createRoom(type) {
   if (!crConnorEnabled && type !== 'group') return;
   const now = new Date();
   const dateStr = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
-  const label = type === 'connor_1v1' ? '私聊' : '群聊';
+  const single = typeof crConnorEnabled !== 'undefined' && !crConnorEnabled;
+  const label = type === 'connor_1v1' ? '私聊' : (single ? '私聊' : '群聊');
   const title = `${label} ${dateStr}`;
   const result = await api('/rooms', {
     method: 'POST',
@@ -5507,7 +5533,7 @@ async function renameCurrentRoom() {
   if (currentRoom?.type === 'peer_dm') return;
   if (!currentRoom) { toast('请先选择一个房间'); return; }
   const roomId = currentRoom.id;
-  const title = prompt('修改房间名称：', currentRoom.title || '');
+  const title = prompt('修改房间名称：', crRoomTitle(currentRoom) || '');
   if (title === null || !title.trim() || title.trim() === currentRoom.title) return;
   const nextTitle = title.trim();
   roomTitleEl.disabled = true;
@@ -5516,7 +5542,7 @@ async function renameCurrentRoom() {
     rooms = rooms.map(room => room.id === roomId ? { ...room, title: nextTitle } : room);
     if (currentRoom?.id === roomId) {
       currentRoom = { ...currentRoom, title: nextTitle };
-      roomTitleEl.textContent = nextTitle;
+      roomTitleEl.textContent = crRoomTitle(currentRoom);
     }
     const cached = crLoadSettingsSnapshot(roomId);
     if (cached) crSaveSettingsSnapshot({ ...cached.room, title: nextTitle }, cached.config);
@@ -5615,9 +5641,10 @@ function crPopulateSettings(room, cfg = {}) {
   updateHeaderActions();
 
   const isConnor1v1 = room.type === 'connor_1v1';
+  const singleAi = typeof crConnorEnabled !== 'undefined' && !crConnorEnabled;
   document.getElementById('settingsOverlay').classList.toggle('is-private-room', isConnor1v1);
-  document.getElementById('fieldAiRounds').style.display = isConnor1v1 ? 'none' : '';
-  document.getElementById('fieldReplyOrder').style.display = isConnor1v1 ? 'none' : '';
+  document.getElementById('fieldAiRounds').style.display = (isConnor1v1 || singleAi) ? 'none' : '';
+  document.getElementById('fieldReplyOrder').style.display = (isConnor1v1 || singleAi) ? 'none' : '';
   document.getElementById('fieldAionModel').style.display = isConnor1v1 ? 'none' : '';
   const aionRandomField = document.getElementById('fieldAionRandomPool');
   if (aionRandomField) aionRandomField.style.display = isConnor1v1 ? 'none' : '';
@@ -5825,18 +5852,46 @@ function crNormalizePersonaSections(cfg) {
   };
 }
 
+function crNormalizeMainPersonaSections(wb) {
+  const stored = wb?.ai_persona_sections || {};
+  if (!stored || !Object.keys(stored).length) return crMigratePersonaSections(wb?.ai_persona || '');
+  return {
+    identity_core: stored.identity_core || '',
+    relationship_core: stored.relationship_core || '',
+    personality_core: crCompactJoin([stored.personality_core, stored.personality_traits]),
+    communication_style: crCompactJoin([
+      stored.communication_style,
+      stored.speech_style,
+      stored.interaction_rules,
+      stored.emotional_modes,
+      stored.care_and_reminders,
+    ]),
+    boundaries_and_forbidden: stored.boundaries_and_forbidden || '',
+    relationship_protocol: stored.relationship_protocol || '',
+    tool_and_capability_rules: stored.tool_and_capability_rules || '',
+    prompt_hygiene_rules: crCompactJoin([stored.prompt_hygiene_rules, stored.security_narrative_rules]),
+    evolution_notes: stored.evolution_notes || '',
+  };
+}
+
 function crRenderPersonaSections() {
   const container = document.getElementById('personaSections');
   if (!container || crPersonaRendered) return;
-  container.innerHTML = CR_PERSONA_SECTIONS.map(section => `
+  const mainAi = typeof crConnorEnabled !== 'undefined' && !crConnorEnabled;
+  container.innerHTML = CR_PERSONA_SECTIONS.map(section => {
+    let label = section.label;
+    if (mainAi && section.key === 'boundaries_and_forbidden') label = '边界与禁令';
+    if (mainAi && section.key === 'evolution_notes') label = '进化备注';
+    return `
     <details class="persona-section ${section.wide ? 'wide' : ''}">
       <summary>
-        <span class="persona-section-title">${section.label}</span>
+        <span class="persona-section-title">${label}</span>
         <span class="persona-lock ${section.lock}">${CR_PERSONA_LOCK_LABELS[section.lock] || section.lock}</span>
       </summary>
       <textarea id="${crPersonaFieldId(section.key)}" spellcheck="false"></textarea>
     </details>
-  `).join('');
+  `;
+  }).join('');
   container.querySelectorAll('.persona-section').forEach(sectionEl => {
     sectionEl.addEventListener('toggle', () => crResizePersonaTextareas(sectionEl));
   });
@@ -5872,14 +5927,21 @@ function crCollectPersonaSections() {
 }
 
 function crCompilePersonaSections() {
+  const mainAi = typeof crConnorEnabled !== 'undefined' && !crConnorEnabled;
   return CR_PERSONA_SECTIONS.map(section => {
     const value = (document.getElementById(crPersonaFieldId(section.key))?.value || '').trim();
-    return value ? `[${section.label}]\n${value}` : '';
+    let label = section.label;
+    if (mainAi && section.key === 'boundaries_and_forbidden') label = '边界与禁令';
+    if (mainAi && section.key === 'evolution_notes') label = '进化备注';
+    return value ? `[${label}]\n${value}` : '';
   }).filter(Boolean).join('\n\n');
 }
 
 function crCurrentPersonaName() {
-  return (document.getElementById('personaConnorName')?.value || '').trim() || crConnorName || '第二AI';
+  const fallback = (typeof crConnorEnabled !== 'undefined' && !crConnorEnabled)
+    ? (crAiName || 'AI')
+    : (crConnorName || '第二AI');
+  return (document.getElementById('personaConnorName')?.value || '').trim() || fallback;
 }
 
 function crSyncPersonaNameLabels() {
@@ -5927,7 +5989,8 @@ function crSetupPersonaEvolutionDate() {
 }
 
 async function crPersonaEvolutionApi(path, opts = {}) {
-  const resp = await fetch(`/api/persona-evolution/connor${path}`, {
+  const actor = (typeof crConnorEnabled !== 'undefined' && !crConnorEnabled) ? 'main-ai' : 'connor';
+  const resp = await fetch(`/api/persona-evolution/${actor}${path}`, {
     headers: { 'Content-Type': 'application/json' },
     ...opts,
   });
@@ -6113,8 +6176,9 @@ async function crRunPersonaEvolutionTest() {
     crPersonaSelectedRunIndex = -1;
     crRenderPersonaEvolutionLatest(result);
     await crLoadPersonaEvolutionRuns();
-    const cfg = await api('/config');
-    crFillPersonaSections(crNormalizePersonaSections(cfg));
+    const mainAi = typeof crConnorEnabled !== 'undefined' && !crConnorEnabled;
+    const cfg = mainAi ? await crMainWorldbookApi('GET') : await api('/config');
+    crFillPersonaSections(mainAi ? crNormalizeMainPersonaSections(cfg) : crNormalizePersonaSections(cfg));
     toast(result?.ok === false ? '复盘失败' : '复盘已完成');
   } catch (e) {
     console.error(e);
@@ -6145,19 +6209,45 @@ function crOnPersonaEvolutionBackdrop(event) {
   if (event.target?.id === 'personaEvolutionModal') crClosePersonaEvolutionHistory();
 }
 
+async function crMainWorldbookApi(method = 'GET', body = null) {
+  const opts = { method, headers: { 'Content-Type': 'application/json' } };
+  if (body !== null) opts.body = JSON.stringify(body);
+  const resp = await fetch('/api/worldbook', opts);
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok || data?.detail) {
+    throw new Error(data.message || data.detail || '世界书请求失败');
+  }
+  return data;
+}
+
 async function crOpenPersona() {
   crRenderPersonaSections();
   crSetupPersonaEvolutionDate();
   document.getElementById('personaOverlay').classList.add('active');
   closeSidebar();
+  const mainAi = typeof crConnorEnabled !== 'undefined' && !crConnorEnabled;
+  const extraSection = document.querySelector('#personaOverlay .persona-extra-section');
+  if (extraSection) extraSection.style.display = mainAi ? 'none' : '';
   try {
-    const cfg = await api('/config');
-    applyChatroomNames(cfg);
-    document.getElementById('personaConnorName').value = cfg.connor_name || '第二AI';
-    document.getElementById('personaExtraEnabled').checked = !!cfg.connor_persona_extra_enabled;
-    document.getElementById('personaExtraText').value = cfg.connor_persona_extra || '';
-    document.getElementById('personaEvolutionEnabled').checked = !!cfg.connor_persona_evolution_enabled;
-    crFillPersonaSections(crNormalizePersonaSections(cfg));
+    if (mainAi) {
+      const wb = await crMainWorldbookApi('GET');
+      applyChatroomNames({ ai_name: wb.ai_name || crAiName, user_name: wb.user_name || crUserName });
+      document.getElementById('personaConnorName').value = wb.ai_name || crAiName || 'AI';
+      document.getElementById('personaConnorName').placeholder = crAiName || 'AI';
+      document.getElementById('personaExtraEnabled').checked = false;
+      document.getElementById('personaExtraText').value = '';
+      const evo = await fetch('/api/persona-evolution/main-ai/config').then(r => r.json()).catch(() => ({}));
+      document.getElementById('personaEvolutionEnabled').checked = !!(evo.enabled ?? wb.persona_evolution_enabled);
+      crFillPersonaSections(crNormalizeMainPersonaSections(wb));
+    } else {
+      const cfg = await api('/config');
+      applyChatroomNames(cfg);
+      document.getElementById('personaConnorName').value = cfg.connor_name || '第二AI';
+      document.getElementById('personaExtraEnabled').checked = !!cfg.connor_persona_extra_enabled;
+      document.getElementById('personaExtraText').value = cfg.connor_persona_extra || '';
+      document.getElementById('personaEvolutionEnabled').checked = !!cfg.connor_persona_evolution_enabled;
+      crFillPersonaSections(crNormalizePersonaSections(cfg));
+    }
     crSyncPersonaNameLabels();
     await crLoadPersonaEvolutionRuns();
   } catch(e) {
@@ -6177,18 +6267,33 @@ async function crSavePersona(options = {}) {
   const extra = document.getElementById('personaExtraText').value;
   const sections = crCollectPersonaSections();
   const persona = crCompilePersonaSections();
-  await api('/config', {
-    method: 'PUT',
-    body: JSON.stringify({
-      connor_name: name || undefined,
-      connor_persona: persona,
-      connor_persona_sections: sections,
-      connor_persona_evolution_enabled: !!document.getElementById('personaEvolutionEnabled').checked,
-      connor_persona_extra_enabled: extraEnabled,
-      connor_persona_extra: extra,
-    }),
-  });
-  if (name) applyChatroomNames({ connor_name: name });
+  const mainAi = typeof crConnorEnabled !== 'undefined' && !crConnorEnabled;
+  if (mainAi) {
+    const wb = await crMainWorldbookApi('GET');
+    const next = {
+      ...wb,
+      ai_name: name || wb.ai_name || 'AI',
+      ai_persona: persona,
+      ai_persona_sections: sections,
+      persona_schema_version: 1,
+      persona_evolution_enabled: !!document.getElementById('personaEvolutionEnabled').checked,
+    };
+    await crMainWorldbookApi('PUT', next);
+    applyChatroomNames({ ai_name: next.ai_name });
+  } else {
+    await api('/config', {
+      method: 'PUT',
+      body: JSON.stringify({
+        connor_name: name || undefined,
+        connor_persona: persona,
+        connor_persona_sections: sections,
+        connor_persona_evolution_enabled: !!document.getElementById('personaEvolutionEnabled').checked,
+        connor_persona_extra_enabled: extraEnabled,
+        connor_persona_extra: extra,
+      }),
+    });
+    if (name) applyChatroomNames({ connor_name: name });
+  }
   crSyncPersonaNameLabels();
   if (!options.keepOpen) crClosePersona();
   if (!options.silent) toast('人设已保存');
