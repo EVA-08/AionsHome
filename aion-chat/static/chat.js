@@ -1175,6 +1175,16 @@ window.PrivateVoiceCallAdapter = {
       conversations.unshift(conv);
       await selectConv(conv.id);
     }
+    let voiceId = ttsVoiceId || $("ttsVoiceSelect")?.value || "";
+    if (!voiceId) {
+      await refreshTTSVoices().catch(() => {});
+      voiceId = ttsVoiceId || $("ttsVoiceSelect")?.value || "";
+    }
+    if (!voiceId) throw new Error("未配置可用的 TTS 音色，请先在聊天配置中选择音色");
+    if (!ttsVoiceId) {
+      ttsVoiceId = voiceId;
+      localStorage.setItem('aion_tts_voice', ttsVoiceId);
+    }
     let waited = 0;
     while (sending && waited < 10000) {
       await new Promise(resolve => setTimeout(resolve, 200));

@@ -41,6 +41,11 @@ const videoCall = (() => {
   let _processing = false;        // 是否正在处理发送
   let _lastInteractionTime = 0;   // 最后交互时间（用于不活跃超时）
   let _inactivityTimer = null;
+  let _maxRecordTimer = null;
+  let _pickupAudio = null;
+  let _callToken = 0;
+  let _recordDocBound = false;
+  const _recordDragState = { startY: 0, inTrash: false };
   const MAX_RECORD_SECONDS = 60;
 
   // ── 获取 AI 名称 ──
@@ -386,10 +391,15 @@ const videoCall = (() => {
   async function _startCamera() {
     // 1) 先尝试 getUserMedia
     try {
-      _cameraStream = await navigator.mediaDevices.getUserMedia({
+      const stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: _facingMode, width: { ideal: 640 }, height: { ideal: 480 } },
         audio: false
       });
+      if (!_active) {
+        stream.getTracks().forEach(t => t.stop());
+        return;
+      }
+      _cameraStream = stream;
       const userVideo = document.getElementById('vcUserVideo');
       if (userVideo) {
         userVideo.srcObject = _cameraStream;
@@ -402,11 +412,17 @@ const videoCall = (() => {
       console.warn('[VideoCall] getUserMedia failed:', e);
     }
 
+    if (!_active) return;
+
     // 2) 回退到原生 CameraBridge
     if (window.AionCamera) {
       const facing = _facingMode === 'user' ? 'user' : 'environment';
       const ok = window.AionCamera.start(facing);
       if (ok) {
+        if (!_active) {
+          try { window.AionCamera.stop(); } catch(e) {}
+          return;
+        }
         _useNativeCamera = true;
         // 隐藏 <video>，显示 <img>
         const vid = document.getElementById('vcUserVideo');
@@ -467,78 +483,90 @@ const videoCall = (() => {
   }
 
   // ── 录制按钮交互 ──
+  function _onRecordPointerMove(e) {
+    if (!_videoRecording) return;
+    if (e.cancelable) e.preventDefault();
+    const y = (e.touches ? e.touches[0].clientY : e.clientY);
+    const dy = _recordDragState.startY - y;
+    const overlay = document.getElementById('vcRecordOverlay');
+    const trash = document.getElementById('vcTrashZone');
+    const hint = document.getElementById('vcCancelHint');
+    _recordDragState.inTrash = dy > 120;
+    if (overlay) overlay.style.display = 'flex';
+    if (trash) trash.classList.toggle('active', _recordDragState.inTrash);
+    if (hint) hint.classList.toggle('in-trash', _recordDragState.inTrash);
+    if (hint) hint.textContent = _recordDragState.inTrash ? '松手取消' : '↑ 上滑取消';
+  }
+
+  function _onRecordPointerUp(e) {
+    if (!_videoRecording) return;
+    if (e.cancelable) e.preventDefault();
+    if (_recordDragState.inTrash) {
+      _cancelRecord();
+    } else {
+      _stopRecord();
+    }
+  }
+
   function _initRecordButton() {
     const btn = document.getElementById('vcRecordBtn');
     if (!btn) return;
-    let _inTrash = false;
-    let _startY = 0;
 
     function onDown(e) {
       if (_aiSpeaking || _processing || _videoRecording) return;
-      e.preventDefault();
-      _startY = (e.touches ? e.touches[0].clientY : e.clientY);
-      _inTrash = false;
+      if (e.cancelable) e.preventDefault();
+      _recordDragState.startY = (e.touches ? e.touches[0].clientY : e.clientY);
+      _recordDragState.inTrash = false;
       _startRecord();
-    }
-    function onMove(e) {
-      if (!_videoRecording) return;
-      e.preventDefault();
-      const y = (e.touches ? e.touches[0].clientY : e.clientY);
-      const dy = _startY - y;
-      const overlay = document.getElementById('vcRecordOverlay');
-      const trash = document.getElementById('vcTrashZone');
-      const hint = document.getElementById('vcCancelHint');
-      _inTrash = dy > 120;
-      if (trash) trash.classList.toggle('active', _inTrash);
-      if (hint) hint.classList.toggle('in-trash', _inTrash);
-      if (hint) hint.textContent = _inTrash ? '松手取消' : '↑ 上滑取消';
-    }
-    function onUp(e) {
-      if (!_videoRecording) return;
-      e.preventDefault();
-      if (_inTrash) {
-        _cancelRecord();
-      } else {
-        _stopRecord();
-      }
     }
 
     btn.addEventListener('mousedown', onDown);
     btn.addEventListener('touchstart', onDown, { passive: false });
-    document.addEventListener('mousemove', onMove);
-    document.addEventListener('touchmove', onMove, { passive: false });
-    document.addEventListener('mouseup', onUp);
-    document.addEventListener('touchend', onUp);
+    if (!_recordDocBound) {
+      _recordDocBound = true;
+      document.addEventListener('mousemove', _onRecordPointerMove);
+      document.addEventListener('touchmove', _onRecordPointerMove, { passive: false });
+      document.addEventListener('mouseup', _onRecordPointerUp);
+      document.addEventListener('touchend', _onRecordPointerUp);
+    }
   }
 
   // ── 启动音频流（简化版，只为录制服务） ──
-  function _startAudioStream() {
+  async function _startAudioStream() {
     // Android 原生桥接
     if (window.AionAudio) {
       if (window.AionAudio.isRecording()) {
         _useNativeAudio = true;
         _ownNativeBridge = false;
         _sampleRate = 16000;
-        return;
+        return true;
       }
       const ok = window.AionAudio.start();
       if (ok) {
         _useNativeAudio = true;
         _ownNativeBridge = true;
         _sampleRate = 16000;
-        return;
+        return true;
       }
     }
     // getUserMedia
-    navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
-    }).then(stream => {
+    if (!navigator.mediaDevices?.getUserMedia) return false;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+      });
+      if (!_active) {
+        stream.getTracks().forEach(t => t.stop());
+        return false;
+      }
       _voiceStream = stream;
       _sampleRate = 48000;
       console.log('[VideoCall] Audio stream ready');
-    }).catch(e => {
+      return true;
+    } catch(e) {
       console.error('[VideoCall] Microphone unavailable:', e);
-    });
+      return false;
+    }
   }
 
   function _stopAudioStream() {
@@ -553,8 +581,26 @@ const videoCall = (() => {
   }
 
   // ── 视频录制 ──
+  function _stopRecordersForDiscard() {
+    if (_useNativeCamera && window.AionVideo) {
+      try { window.AionVideo.cancel(); } catch(e) {}
+    } else {
+      for (const recorder of [_videoRecorder, _audioForASR]) {
+        if (!recorder) continue;
+        recorder.ondataavailable = null;
+        recorder.onstop = null;
+        try { if (recorder.state !== 'inactive') recorder.stop(); } catch(e) {}
+      }
+    }
+    _videoRecorder = null;
+    _audioForASR = null;
+    _videoChunks = [];
+    _audioChunks = [];
+    _nativeAudioFrames = [];
+  }
+
   function _startRecord() {
-    if (_videoRecording) return;
+    if (_videoRecording || _processing || _aiSpeaking) return;
     _videoRecording = true;
     _videoChunks = [];
     _audioChunks = [];
@@ -575,7 +621,9 @@ const videoCall = (() => {
       // AionVideo 复用 CameraBridge + AudioBridge 的帧
       const w = window.AionCamera ? window.AionCamera.getRotatedWidth() : 480;
       const h = window.AionCamera ? window.AionCamera.getRotatedHeight() : 640;
-      const ok = window.AionVideo.startRecord(w, h);
+      let ok = false;
+      try { ok = window.AionVideo.startRecord(w, h); }
+      catch (e) { console.error('[VideoCall] AionVideo.startRecord error:', e); }
       if (!ok) {
         console.error('[VideoCall] AionVideo.startRecord failed');
         _cancelRecord();
@@ -625,7 +673,9 @@ const videoCall = (() => {
     }
 
     // 最长录制时间限制
-    setTimeout(() => {
+    if (_maxRecordTimer) clearTimeout(_maxRecordTimer);
+    _maxRecordTimer = setTimeout(() => {
+      _maxRecordTimer = null;
       if (_videoRecording) {
         console.log('[VideoCall] Max record time reached');
         _stopRecord();
@@ -640,8 +690,11 @@ const videoCall = (() => {
 
     const duration = (Date.now() - _recordStartTime) / 1000;
     if (duration < 0.5) {
+      _stopRecordersForDiscard();
       _updateStatus('录制太短');
-      setTimeout(() => _updateStatus('等待录制...'), 1500);
+      setTimeout(() => {
+        if (_active && !_processing && !_aiSpeaking && !_videoRecording) _updateStatus('等待录制...');
+      }, 1500);
       return;
     }
 
@@ -655,7 +708,13 @@ const videoCall = (() => {
       if (_useNativeCamera && window.AionVideo) {
         // ── Android：停止录制，获取 MP4 base64 ──
         const b64 = window.AionVideo.stopRecord();
-        if (!b64) { _processing = false; _setRecordBtnDisabled(false); return; }
+        if (!b64) {
+          _nativeAudioFrames = [];
+          _processing = false;
+          _setRecordBtnDisabled(false);
+          _updateStatus('等待录制...');
+          return;
+        }
         const bin = atob(b64);
         const arr = new Uint8Array(bin.length);
         for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
@@ -672,6 +731,10 @@ const videoCall = (() => {
         _videoRecorder = null;
         audioBlob = await _stopMediaRecorder(_audioForASR, _audioChunks);
         _audioForASR = null;
+        if (!audioBlob && _nativeAudioFrames.length > 0) {
+          audioBlob = _buildWavFromNativeChunks(_nativeAudioFrames);
+        }
+        _nativeAudioFrames = [];
       }
 
       if (!videoBlob || videoBlob.size < 1000) {
@@ -680,10 +743,12 @@ const videoCall = (() => {
         _updateStatus('等待录制...');
         return;
       }
+      if (!_active) { _processing = false; return; }
 
       // 上传视频
       _updateStatus('上传中...');
       const videoUrl = await _uploadFile(videoBlob, 'video_clip');
+      if (!_active) { _processing = false; return; }
       if (!videoUrl) {
         _processing = false;
         _setRecordBtnDisabled(false);
@@ -697,12 +762,14 @@ const videoCall = (() => {
       if (audioBlob && audioBlob.size > 100) {
         transcript = await _transcribeAudio(audioBlob);
       }
+      if (!_active) { _processing = false; return; }
 
       // 检查挂断关键词
       const hangupWords = ['再见', '拜拜', '挂断', '结束通话', '挂了'];
       if (transcript && hangupWords.some(kw => transcript.includes(kw))) {
         const att = { type: 'video_clip', url: videoUrl, duration: Math.round(duration), transcript };
-        await _sendToChat('', att);
+        try { await _sendToChat('', att); }
+        catch (sendError) { console.error('[VideoCall] Hangup send failed:', sendError); }
         _hangup();
         return;
       }
@@ -711,34 +778,50 @@ const videoCall = (() => {
       _aiSpeaking = true;
       _updateStatus('AI 思考中...');
       const att = { type: 'video_clip', url: videoUrl, duration: Math.round(duration), transcript };
-      await _sendToChat(transcript, att);
+      try {
+        await _sendToChat(transcript, att);
+        // 未配置 TTS 音色或服务端没有音频分段时，避免录制按钮永久禁用
+        setTimeout(() => {
+          if (!_active || !_aiSpeaking) return;
+          const playing = typeof ttsPlaying !== 'undefined' && ttsPlaying;
+          const pending = typeof ttsPlayOrder !== 'undefined' && Array.isArray(ttsPlayOrder) && ttsPlayOrder.length > 0;
+          const queued = typeof ttsChunkQueues !== 'undefined' && ttsChunkQueues && Object.keys(ttsChunkQueues).length > 0;
+          if (!playing && !pending && !queued) {
+            _aiSpeaking = false;
+            _processing = false;
+            _setRecordBtnDisabled(false);
+            _updateStatus('等待录制...');
+            _resetInactivityTimer();
+          }
+        }, 1500);
+      } catch (sendError) {
+        console.error('[VideoCall] Send failed:', sendError);
+        _aiSpeaking = false;
+        _setRecordBtnDisabled(false);
+        _updateStatus('发送失败');
+        if (typeof toast === 'function') toast(`视频发送失败：${sendError.message || sendError}`);
+      }
     } catch (e) {
       console.error('[VideoCall] Record process error:', e);
+      _aiSpeaking = false;
+      _setRecordBtnDisabled(false);
       _updateStatus('⚠ 处理出错');
     } finally {
       _processing = false;
+      if (!_aiSpeaking && _active) _setRecordBtnDisabled(false);
       _resetInactivityTimer();
     }
   }
 
   function _cancelRecord() {
-    if (!_videoRecording && !_processing) return;
+    if (!_videoRecording || _processing) return;
     _videoRecording = false;
     _clearRecordUI();
-
-    if (_useNativeCamera && window.AionVideo) {
-      window.AionVideo.cancel();
-    } else {
-      if (_videoRecorder && _videoRecorder.state !== 'inactive') _videoRecorder.stop();
-      if (_audioForASR && _audioForASR.state !== 'inactive') _audioForASR.stop();
-      _videoRecorder = null;
-      _audioForASR = null;
-    }
-    _videoChunks = [];
-    _audioChunks = [];
-    _nativeAudioFrames = [];
+    _stopRecordersForDiscard();
     _updateStatus('已取消');
-    setTimeout(() => { if (_active && !_processing) _updateStatus('等待录制...'); }, 1000);
+    setTimeout(() => {
+      if (_active && !_processing && !_aiSpeaking && !_videoRecording) _updateStatus('等待录制...');
+    }, 1000);
     console.log('[VideoCall] Recording cancelled');
   }
 
@@ -753,6 +836,8 @@ const videoCall = (() => {
     const hint = document.getElementById('vcCancelHint');
     if (hint) { hint.classList.remove('in-trash'); hint.textContent = '↑ 上滑取消'; }
     if (_recordTimerInterval) { clearInterval(_recordTimerInterval); _recordTimerInterval = null; }
+    if (_maxRecordTimer) { clearTimeout(_maxRecordTimer); _maxRecordTimer = null; }
+    _recordDragState.inTrash = false;
   }
 
   function _updateRecordTimer() {
@@ -790,7 +875,12 @@ const videoCall = (() => {
       const form = new FormData();
       form.append('file', blob, `${prefix}_${Date.now()}.${ext}`);
       const resp = await fetch('/api/upload', { method: 'POST', body: form });
+      if (!resp.ok) {
+        console.error('[VideoCall] Upload failed:', resp.status);
+        return null;
+      }
       const data = await resp.json();
+      if (data.error) console.error('[VideoCall] Upload error:', data.error);
       return data.url || null;
     } catch (e) {
       console.error('[VideoCall] Upload failed:', e);
@@ -805,6 +895,7 @@ const videoCall = (() => {
       form.append('file', audioBlob, 'vc_audio.wav');
       const resp = await fetch('/api/voice/transcribe', { method: 'POST', body: form });
       const data = await resp.json();
+      if (data.error) console.warn('[VideoCall] ASR error:', data.error);
       const text = (data.text || '').trim();
       console.log(`[VideoCall] ASR: "${text}"`);
       return text;
@@ -859,9 +950,23 @@ const videoCall = (() => {
     }
   }
 
+  async function _ensureConversation() {
+    if (_convId) return _convId;
+    if (typeof currentConvId !== 'undefined' && currentConvId) return currentConvId;
+    if (typeof api !== 'function' || typeof conversations === 'undefined' || typeof selectConv !== 'function') return null;
+    const conv = await api("POST", "/api/conversations");
+    if (conv?.id) {
+      if (!conversations.some(c => c.id === conv.id)) conversations.unshift(conv);
+      await selectConv(conv.id);
+      return conv.id;
+    }
+    return null;
+  }
+
   async function _sendToChat(text, videoAtt) {
-    const convId = _convId || currentConvId;
-    if (!convId) return;
+    const convId = await _ensureConversation();
+    if (!convId) throw new Error('请先选择或创建一个对话');
+    _convId = convId;
 
     // 构建附件
     const attachments = [];
@@ -874,6 +979,15 @@ const videoCall = (() => {
         await new Promise(r => setTimeout(r, 200));
         waited += 200;
       }
+      if (sending) throw new Error('上一条消息仍在发送');
+    }
+
+    let videoVoice = (typeof ttsVoiceId !== 'undefined' ? ttsVoiceId : '')
+      || document.getElementById('ttsVoiceSelect')?.value || '';
+    if (!videoVoice && typeof refreshTTSVoices === 'function') {
+      try { await refreshTTSVoices(); } catch(e) {}
+      videoVoice = (typeof ttsVoiceId !== 'undefined' ? ttsVoiceId : '')
+        || document.getElementById('ttsVoiceSelect')?.value || '';
     }
 
     try {
@@ -884,8 +998,8 @@ const videoCall = (() => {
         attachments,
         whisper_mode: false,
         fast_mode: true,
-        tts_enabled: true,
-        tts_voice: typeof ttsVoiceId !== 'undefined' ? ttsVoiceId : '',
+        tts_enabled: !!videoVoice,
+        tts_voice: videoVoice,
         client_id: typeof _clientId !== 'undefined' ? _clientId : ''
       };
 
@@ -894,14 +1008,23 @@ const videoCall = (() => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body)
       });
-
-      const reader = res.body.getReader();
-      while (true) {
-        const { done } = await reader.read();
-        if (done) break;
+      if (!res.ok) {
+        let detail = '';
+        try { const err = await res.json(); detail = err.detail || err.error || ''; } catch(_) {}
+        throw new Error(detail || `请求失败 (${res.status})`);
       }
+
+      if (res.body) {
+        const reader = res.body.getReader();
+        while (true) {
+          const { done } = await reader.read();
+          if (done) break;
+        }
+      }
+      return true;
     } catch (e) {
       console.error('[VideoCall] Send failed:', e);
+      throw e;
     }
   }
 
@@ -926,20 +1049,26 @@ const videoCall = (() => {
     const callDuration = _callStartTime > 0 ? Math.floor((Date.now() - _callStartTime) / 1000) : 0;
     const convId = _convId || currentConvId;
 
+    _callToken++;
     _active = false;
     _ringing = false;
     _callStartTime = 0;
+    _processing = false;
+    _aiSpeaking = false;
 
     // 取消正在进行的录制
     if (_videoRecording) {
       _videoRecording = false;
       _clearRecordUI();
-      if (_useNativeCamera && window.AionVideo) window.AionVideo.cancel();
-      if (_videoRecorder && _videoRecorder.state !== 'inactive') _videoRecorder.stop();
-      if (_audioForASR && _audioForASR.state !== 'inactive') _audioForASR.stop();
-      _videoRecorder = null;
-      _audioForASR = null;
+      _stopRecordersForDiscard();
     }
+    if (_maxRecordTimer) { clearTimeout(_maxRecordTimer); _maxRecordTimer = null; }
+    if (_pickupAudio) {
+      try { _pickupAudio.pause(); _pickupAudio.currentTime = 0; } catch(e) {}
+      _pickupAudio = null;
+    }
+    _setRecordBtnDisabled(false);
+    _convId = null;
 
     if (_inactivityTimer) { clearTimeout(_inactivityTimer); _inactivityTimer = null; }
 
@@ -1015,21 +1144,42 @@ const videoCall = (() => {
   /**
    * 用户主动发起视频通话
    */
-  function userInitiate() {
+  async function userInitiate() {
     if (_active || _ringing) return;
+    _ringing = true;
+    try {
+      if (!(typeof currentConvId !== 'undefined' && currentConvId)
+          && typeof api === 'function' && typeof selectConv === 'function' && typeof conversations !== 'undefined') {
+        const conv = await api("POST", "/api/conversations");
+        if (conv?.id) {
+          if (!conversations.some(c => c.id === conv.id)) conversations.unshift(conv);
+          await selectConv(conv.id);
+        }
+      }
+    } catch (e) {
+      _ringing = false;
+      const message = `无法创建对话：${e.message || e}`;
+      console.error('[VideoCall]', message);
+      if (typeof toast === 'function') toast(message); else alert(message);
+      return;
+    }
+    if (!_ringing) return;
+    if (!(typeof currentConvId !== 'undefined' && currentConvId)) {
+      _ringing = false;
+      const message = '请先选择或创建一个对话';
+      if (typeof toast === 'function') toast(message); else alert(message);
+      return;
+    }
     _convId = currentConvId;
 
     // 插入「你拨打了视频电话」系统消息
-    if (_convId) {
-      fetch('/api/video-call-init-sys-msg', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ conv_id: _convId })
-      }).catch(e => console.error('[VideoCall] init sys msg failed:', e));
-    }
+    fetch('/api/video-call-init-sys-msg', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ conv_id: _convId })
+    }).catch(e => console.error('[VideoCall] init sys msg failed:', e));
 
     // 显示来电界面（模拟 AI 接听等待 3 秒）
-    _ringing = true;
     _startRingbell();
     _showIncomingUI(
       // 接听（用户发起时不需要，3秒后自动进入，但仍然显示按钮）
@@ -1062,6 +1212,8 @@ const videoCall = (() => {
   function aiInitiate(data) {
     if (_active || _ringing) return;
     _convId = data.conv_id || currentConvId;
+    _processing = false;
+    _aiSpeaking = false;
     _ringing = true;
     _ringStartTime = Date.now();
 
@@ -1093,15 +1245,25 @@ const videoCall = (() => {
    * @param {boolean} fast - true: <5s 接起（接电话1.mp3），false: ≥5s（接电话2.mp3）
    */
   async function _enterCall(fast) {
+    const callToken = ++_callToken;
+    _processing = false;
+    _aiSpeaking = false;
+    _recordDragState.inTrash = false;
+
     // 掉断正在播放的 TTS 语音
     _stopCurrentTTS();
 
     // 播放接听音效
     const pickupAudio = new Audio(fast ? '/public/接电话1.mp3' : '/public/接电话2.mp3');
+    _pickupAudio = pickupAudio;
     pickupAudio.play().catch(() => {});
 
     // 显示通话界面（摄像头启动，但不启动语音侦听）
     await _showCallUI('视频通话连接中...');
+    if (!_active || callToken !== _callToken) {
+      try { pickupAudio.pause(); } catch(e) {}
+      return;
+    }
 
     // 等待接听音效播放完毕（至少 3 秒）
     await new Promise(resolve => {
@@ -1114,17 +1276,21 @@ const videoCall = (() => {
       });
       Promise.all([minDelay, audioEnd]).then(resolve);
     });
+    if (!_active || callToken !== _callToken) return;
+    if (_pickupAudio === pickupAudio) _pickupAudio = null;
 
     // 记录通话开始时间
     _callStartTime = Date.now();
 
     // 启动音频流 + 初始化录制按钮
-    if (_active) {
-      _startAudioStream();
-      _initRecordButton();
-      _updateStatus('等待录制...');
-      _resetInactivityTimer();
+    await _startAudioStream();
+    if (!_active || callToken !== _callToken) {
+      _stopAudioStream();
+      return;
     }
+    _initRecordButton();
+    _updateStatus('等待录制...');
+    _resetInactivityTimer();
   }
 
   /**

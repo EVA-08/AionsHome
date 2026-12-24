@@ -441,20 +441,31 @@
     startAnimation();
     try {
       await startInput();
-      if (!state.active) return;
+      if (!state.active) {
+        stopInput();
+        return;
+      }
       setStatus('listening', state.mode === 'handsfree' ? '我在听，你可以直接说话。' : '按住按钮后开始说话。', '通话中');
     } catch(e) {
+      stopInput();
+      if (!state.active) return;
       setStatus('connecting', `麦克风不可用：${e.message || e}`, '连接失败');
     }
   }
 
   function close() {
+    const wasSpeaking = state.speaking;
+    const msgId = state.ttsMsgId;
     state.active = false;
     state.processing = false;
     state.speaking = false;
     state.ttsMsgId = '';
     resetRecordingState();
     clearCaptionSegments();
+    // 挂断时停止仍在播放的 AI 语音，避免通话结束后继续说话
+    if (wasSpeaking) {
+      try { state.adapter?.interruptTTS?.(msgId); } catch(e) {}
+    }
     stopInput();
     stopTimer();
     stopAnimation();
@@ -641,21 +652,32 @@
         fallback.append('file', new Blob([wav], { type: 'audio/wav' }), 'voice-call.wav');
         resp = await fetch('/api/voice/transcribe', { method: 'POST', body: fallback });
       }
-      const data = await resp.json();
+      if (!resp.ok) throw new Error(`识别请求失败 (${resp.status})`);
+      const data = await resp.json().catch(() => ({}));
+      if (!state.active) {
+        state.processing = false;
+        return;
+      }
       const text = String(data.text || '').trim();
       if (!text) {
+        const error = String(data.error || '').trim();
         state.processing = false;
-        setStatus('listening', '没有听清，再说一次。', '通话中');
+        setStatus('listening', error ? `语音识别失败：${error}` : '没有听清，再说一次。', error ? '识别失败' : '通话中');
         return;
       }
       setStatus('thinking', text, '等待回复');
       await state.adapter.sendText(text);
+      if (!state.active) {
+        state.processing = false;
+        return;
+      }
       state.processing = false;
       if (!state.speaking) {
         setStatus('listening', state.mode === 'handsfree' ? '我在听，你可以继续说。' : '按住按钮后继续说话。', '通话中');
       }
     } catch(e) {
       state.processing = false;
+      if (!state.active) return;
       setStatus('listening', `语音发送失败：${e.message || e}`, '通话中');
     }
   }

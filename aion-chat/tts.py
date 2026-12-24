@@ -118,6 +118,7 @@ _STRIP_PATTERNS = [
     VOICE_SPAN,
     _WIDGET_TTS_COMMAND,
     re.compile(r'\[CAM_CHECK\]'),
+    re.compile(r'\[视频电话\]'),
     re.compile(r'\[POI_SEARCH:[^\]]*\]'),
     re.compile(r'\[MUSIC:[^\]]*\]'),
     re.compile(r'\[ALARM:[^\]]*\]'),

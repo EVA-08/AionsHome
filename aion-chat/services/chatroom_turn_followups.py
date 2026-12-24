@@ -531,6 +531,7 @@ async def _chatroom_memory_search(room_id: str, sender: str, model_key: str, pay
         user_name,
         who=actor,
         model_key=model_key,
+        include_video_call=False,
         excluded_capabilities={"memory_search"},
         profile_query=original_question,
     )

@@ -178,10 +178,11 @@ class ConnectionManager:
                     log.warning("WS send_to_client failed: %s", e)
         return sent
 
-    async def send_to_last_sender(self, data: dict):
-        """推送消息到最后发消息的客户端"""
+    async def send_to_last_sender(self, data: dict) -> bool:
+        """推送消息到最后发消息的客户端；未送达返回 False。"""
         if self._last_sender_client_id:
-            await self.send_to_client(self._last_sender_client_id, data)
+            return await self.send_to_client(self._last_sender_client_id, data)
+        return False
 
     def set_tts_state(
         self,

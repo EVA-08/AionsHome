@@ -48,6 +48,12 @@ class VoiceCallOverlayTests(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_tts_strips_video_call_command(self):
+        import tts
+
+        self.assertEqual(tts._strip_tags("[视频电话] 我在呢"), "我在呢")
+        self.assertEqual(tts._strip_tags("先这样 [视频电话]"), "先这样")
+
 
 if __name__ == "__main__":
     unittest.main()

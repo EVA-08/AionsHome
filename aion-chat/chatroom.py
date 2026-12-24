@@ -1325,6 +1325,7 @@ async def build_aion_group_context(
         who="aion",
         include_kitchen=include_kitchen,
         include_web_cards=include_web_cards,
+        include_video_call=False,
         whisper_mode=whisper_mode,
         include_private_whisper=True,
         profile_query=query_text,
@@ -1428,6 +1429,7 @@ async def build_connor_group_context(
         who="connor",
         include_kitchen=include_kitchen,
         include_web_cards=include_web_cards,
+        include_video_call=False,
         whisper_mode=whisper_mode,
         include_private_whisper=True,
         profile_query=query_text,
@@ -1539,7 +1541,9 @@ async def build_connor_1v1_context(
         messages.append({"role": "system", "content": f"[{user_name}信息]\n{wb['user_persona']}"})
 
     ability_block = await build_ability_block(user_name, who="connor", whisper_mode=whisper_mode,
-                                             include_kitchen=include_kitchen, include_web_cards=include_web_cards, profile_query=query_text, excluded_capabilities=excluded_capabilities)
+                                             include_kitchen=include_kitchen, include_web_cards=include_web_cards,
+                                             include_video_call=False, profile_query=query_text,
+                                             excluded_capabilities=excluded_capabilities)
     if ability_block:
         messages.append({"role": "user", "content": ability_block})
     merged = await fetch_merged_timeline("connor", context_limit)

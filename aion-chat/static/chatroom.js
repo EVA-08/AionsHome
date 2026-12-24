@@ -1067,6 +1067,24 @@ function crFinishTTSForMsg(msgId, createdAt, targetClientId) {
   _ttsEngine.finish(msgId);
 }
 
+function crResolveTTSVoice(speaker) {
+  if (speaker === 'connor') {
+    return crTtsConnorVoice || document.getElementById('setTtsConnorVoice')?.value || '';
+  }
+  return crTtsAionVoice || document.getElementById('setTtsAionVoice')?.value || '';
+}
+
+async function crEnsureVoiceCallVoices() {
+  let aion = crResolveTTSVoice('aion');
+  let connor = crResolveTTSVoice('connor');
+  if (!aion && !connor) {
+    await crLoadTTSVoices().catch(() => {});
+    aion = crResolveTTSVoice('aion');
+    connor = crResolveTTSVoice('connor');
+  }
+  return { aion, connor };
+}
+
 window.ChatroomVoiceCallAdapter = {
   getDefaultSpeakerName() {
     return currentRoom?.type === "connor_1v1" ? crName("connor") : crName("aion");
@@ -1087,6 +1105,10 @@ window.ChatroomVoiceCallAdapter = {
     if (!content) return;
     if (!currentRoom) throw new Error("请先选择聊天室");
     const targetRoomId = currentRoom.id;
+    const voices = await crEnsureVoiceCallVoices();
+    if (currentRoom.type === "connor_1v1" ? !voices.connor : (!voices.aion && !voices.connor)) {
+      throw new Error("未配置可用的 TTS 音色，请先在聊天室设置中选择音色");
+    }
     let waited = 0;
     while ((isSending || isAiChatting || isReplyOnce) && waited < 10000) {
       await new Promise(resolve => setTimeout(resolve, 200));
@@ -1111,8 +1133,8 @@ window.ChatroomVoiceCallAdapter = {
           connor_model: chatroomConnorModel,
           attachments: [],
           tts_enabled: true,
-          tts_aion_voice: crTtsAionVoice,
-          tts_connor_voice: crTtsConnorVoice,
+          tts_aion_voice: voices.aion,
+          tts_connor_voice: voices.connor,
           whisper_mode: crWhisperMode
         }),
       });
@@ -1248,8 +1270,9 @@ function crApplyTTSVoices(data) {
   const connorSel = document.getElementById('setTtsConnorVoice');
   if (!aionSel || !connorSel) return;
   if (window.TTSVoices) {
-    window.TTSVoices.populate(aionSel, data?.voices || [], crTtsAionVoice);
-    window.TTSVoices.populate(connorSel, data?.voices || [], crTtsConnorVoice);
+    crTtsAionVoice = window.TTSVoices.populate(aionSel, data?.voices || [], crTtsAionVoice) || '';
+    crTtsConnorVoice = window.TTSVoices.populate(connorSel, data?.voices || [], crTtsConnorVoice) || '';
+    if (typeof crSendTTSState === 'function') crSendTTSState();
     return;
   }
   if (data?.voices && data.voices.length > 0) {
@@ -1260,10 +1283,13 @@ function crApplyTTSVoices(data) {
     connorSel.innerHTML = opts.map(o =>
       `<option value="${o.uri}" ${o.uri === crTtsConnorVoice ? 'selected' : ''}>${o.name}</option>`
     ).join('');
+    if (!crTtsAionVoice && aionSel.options.length) crTtsAionVoice = aionSel.options[0].value || '';
+    if (!crTtsConnorVoice && connorSel.options.length) crTtsConnorVoice = connorSel.options[0].value || '';
   } else if (!aionSel.options.length || !connorSel.options.length) {
     aionSel.innerHTML = '<option value="">无可用音色</option>';
     connorSel.innerHTML = '<option value="">无可用音色</option>';
   }
+  if (typeof crSendTTSState === 'function') crSendTTSState();
 }
 
 async function crLoadTTSVoices() {
@@ -7786,7 +7812,8 @@ function renderAttachments(atts, options = {}) {
   const wishBlock = wishHtml || '';
   if (images.length) html = html.replace('<!--chat-images-->', ChatImagePreview.group(images));
   const mediaBlock = html ? '<div class="msg-media">' + html + '</div>' : '';
-  return musicBlock + wishBlock + mediaBlock + (window.KitchenCards?.render(atts) || '');
+  return musicBlock + wishBlock + mediaBlock
+    + (typeof window !== 'undefined' ? (window.KitchenCards?.render(atts) || '') : '');
 }
 
 async function handleChatroomFileSelect(input) {
@@ -8781,6 +8808,7 @@ window.addEventListener('message', (event) => {
   const roomPromise = api('/rooms');
   // Auxiliary requests must not hold the room list, cached messages or WebSocket hostage.
   crAmbientRefreshListenerState().then(() => crAmbientSyncRunning()).catch(() => null);
+  if (typeof crLoadTTSVoices === 'function') crLoadTTSVoices().catch(() => null);
   fetchCurrentModel(configPromise).catch(() => null).finally(() => { crStartupModelsReady = true; });
   crLoadProactiveCompanionshipStatus().catch(() => null);
 

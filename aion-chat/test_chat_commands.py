@@ -258,6 +258,52 @@ class CommandParsingTests(unittest.TestCase):
         )
 
 
+class VideoCallRingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_ring_falls_back_to_broadcast_when_last_sender_is_unreachable(self):
+        sent = []
+        broadcast = []
+
+        class FakeManager:
+            _last_sender_client_id = "client-1"
+
+            async def send_to_last_sender(self, payload):
+                sent.append(payload)
+                return False
+
+            async def broadcast(self, payload):
+                broadcast.append(payload)
+
+        with (
+            patch.object(chat, "manager", FakeManager()),
+            patch.object(chat.asyncio, "sleep", new=AsyncMock()),
+        ):
+            await chat.delayed_video_call({"type": "video_call_incoming"})
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(broadcast, [{"type": "video_call_ring", "data": {"type": "video_call_incoming"}}])
+
+    async def test_ring_prefers_reachable_last_sender(self):
+        sent = []
+        broadcast = []
+
+        class FakeManager:
+            _last_sender_client_id = "client-1"
+
+            async def send_to_last_sender(self, payload):
+                sent.append(payload)
+                return True
+
+            async def broadcast(self, payload):
+                broadcast.append(payload)
+
+        with (
+            patch.object(chat, "manager", FakeManager()),
+            patch.object(chat.asyncio, "sleep", new=AsyncMock()),
+        ):
+            await chat.delayed_video_call({"type": "video_call_incoming"})
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(broadcast, [])
+
+
 class MusicCommandTests(unittest.IsolatedAsyncioTestCase):
     def test_music_gateway_exposes_explicit_lazy_symbols(self):
         """No ``__getattr__`` proxy: only the two used symbols are exposed."""

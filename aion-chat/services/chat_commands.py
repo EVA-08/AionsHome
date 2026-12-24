@@ -603,11 +603,11 @@ async def process_lounge_visit_commands(
 async def delayed_video_call(vc_data: dict, delay: float = 3.0):
     """等待用户阅读完回复后，定向推送视频来电到最后发消息的客户端"""
     await asyncio.sleep(delay)
-    # 优先定向推送，如果没有记录到最后发送者则广播到所有客户端
-    if manager._last_sender_client_id:
-        await manager.send_to_last_sender({"type": "video_call_ring", "data": vc_data})
-    else:
-        await manager.broadcast({"type": "video_call_ring", "data": vc_data})
+    payload = {"type": "video_call_ring", "data": vc_data}
+    # 优先定向推送；最后发送者已离线或无法送达时回退到广播，避免来电丢失
+    if manager._last_sender_client_id and await manager.send_to_last_sender(payload):
+        return
+    await manager.broadcast(payload)
 
 
 async def publish_toy_command(queue, conv_id: str, ai_msg_id: str, matches: list) -> None:
