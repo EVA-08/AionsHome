@@ -10,9 +10,12 @@ from __future__ import annotations
 
 import hashlib, json, os, re, shutil, uuid
 from pathlib import Path
-from typing import Any, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, List, Optional, Tuple
 
 from pydantic import BaseModel
+
+if TYPE_CHECKING:
+    from bs4 import Tag
 
 from config import DATA_DIR
 
@@ -168,7 +171,7 @@ def _get_metadata(book_obj, field: str) -> Optional[str]:
         values = book_obj.get_metadata('DC', field)
         if values:
             return values[0][0]
-    except:
+    except Exception:
         pass
     return None
 
@@ -181,7 +184,7 @@ def _extract_cover(book_obj, img_map: dict, book_id: str) -> Optional[str]:
         meta = book_obj.get_metadata('OPF', 'cover')
         if meta:
             cover_id = meta[0][1].get('content', '')
-    except:
+    except Exception:
         pass
 
     if cover_id:
@@ -237,7 +240,7 @@ def _resolve_img_src(src: str, img_map: dict, book_id: str, item_name: str) -> O
         fname = img_map.get(resolved) or img_map.get(Path(resolved).name)
         if fname:
             return f"/api/books/{book_id}/images/{fname}"
-    except:
+    except Exception:
         pass
 
     return None
@@ -268,7 +271,6 @@ def _extract_paragraphs(body: Tag, img_map: dict, book_id: str,
     for block in blocks:
         # 检查是否含有图片
         imgs = block.find_all('img')
-        svgs = block.find_all('svg')
 
         # 提取纯文字
         text = block.get_text(separator=' ', strip=True)

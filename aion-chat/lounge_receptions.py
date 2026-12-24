@@ -54,7 +54,7 @@ def _visit_select(
             )
         else:
             has_explicit = (
-                f"EXISTS (SELECT 1 FROM messages m2 WHERE m2.visitor_id = v.visitor_id "
+                "EXISTS (SELECT 1 FROM messages m2 WHERE m2.visitor_id = v.visitor_id "
                 "AND m2.delivery_status = 'accepted' AND m2.sender = 'host' "
                 "AND m2.host_id IN ('connor', 'aion') "
                 "AND (julianday(m2.created_at) >= julianday(v.started_at) OR NOT EXISTS ("

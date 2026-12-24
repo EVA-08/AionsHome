@@ -16,6 +16,7 @@ from collections import OrderedDict
 from fastapi import HTTPException, Request
 from fastapi.responses import StreamingResponse
 from reply_timing import ReplyTiming
+from background_tasks import spawn_background_task
 
 
 SSE_KEEPALIVE_INTERVAL = 12.0
@@ -76,7 +77,7 @@ class Generation:
             self._finished_broadcast = True
             token = _current.set(None)
             try:
-                asyncio.create_task(_broadcast_generation_finished(
+                spawn_background_task(_broadcast_generation_finished(
                     self.surface, self.target, self.id, self.message_ids))
             finally:
                 _current.reset(token)

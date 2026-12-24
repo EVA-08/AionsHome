@@ -67,7 +67,7 @@ def fixture(tmp_path: Path) -> dict[str, Path]:
     vendor.mkdir()
     requirements = tmp_path / "requirements"
     core = _write_requirements(requirements / "core.txt", "demo-core>=1.0,<2")
-    voice = _write_requirements(
+    _write_requirements(
         requirements / "optional" / "voice.txt", "demo-voice>=1.0"
     )
     full = _write_requirements(

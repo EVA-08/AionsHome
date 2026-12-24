@@ -177,7 +177,7 @@ def pytest_runtest_teardown(item, nextitem):
     current = config.SETTINGS
     for module in _project_modules(Path(config.BASE_DIR)):
         if "SETTINGS" in vars(module) and vars(module)["SETTINGS"] is not current:
-            setattr(module, "SETTINGS", current)
+            module.SETTINGS = current
 
 
 @pytest.fixture(scope="session")

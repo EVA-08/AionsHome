@@ -18,7 +18,6 @@ from config import (
     integration_enabled,
 )
 from providers import AsrRequest, build_registry
-from providers.asr.base import to_pcm as _to_pcm
 from providers.errors import (
     ConfigError as ProviderConfigError,
     ProviderError,

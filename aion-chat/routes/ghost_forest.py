@@ -6,7 +6,6 @@ import asyncio, json
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
-from typing import Optional
 
 from tts import TTSStreamer
 
@@ -18,7 +17,7 @@ from ghost_forest import (
     maybe_compress_history,
 )
 from chat_runtime import stream_ai
-from config import load_settings
+from background_tasks import spawn_background_task
 
 router = APIRouter(prefix="/api/ghost-forest", tags=["ghost-forest"])
 
@@ -200,7 +199,7 @@ async def api_generate_outline(sid: str, req: IdeaReq):
                 save_session(session_reload)
         await queue.put({"type": "done"})
 
-    asyncio.create_task(_bg())
+    spawn_background_task(_bg())
 
     async def generate():
         while True:
@@ -369,9 +368,9 @@ async def api_narrate(sid: str,
 
         await queue.put({"type": "done"})
         # 趁玩家阅读剧情时，后台压缩历史
-        asyncio.create_task(maybe_compress_history(sid))
+        spawn_background_task(maybe_compress_history(sid))
 
-    asyncio.create_task(_bg())
+    spawn_background_task(_bg())
 
     async def generate():
         while True:
@@ -572,9 +571,9 @@ async def api_choose(sid: str, req: ChoiceReq,
 
         await queue.put({"type": "done"})
         # 趁玩家阅读剧情时，后台压缩历史
-        asyncio.create_task(maybe_compress_history(sid))
+        spawn_background_task(maybe_compress_history(sid))
 
-    asyncio.create_task(_bg())
+    spawn_background_task(_bg())
 
     async def generate():
         while True:
@@ -623,7 +622,7 @@ async def api_finale(sid: str,
     dm_persona = get_persona(session.get("dm_persona_id", ""))
     player_persona = get_persona(session.get("player_persona_id", ""))
 
-    system_prompt = f"""你是「奥罗斯幽林」TRPG游戏的DM（地下城主）。
+    system_prompt = """你是「奥罗斯幽林」TRPG游戏的DM（地下城主）。
 现在是这场冒险的大结局，请为整个故事画上一个完美的句号。"""
 
     if dm_persona:
@@ -696,7 +695,7 @@ async def api_finale(sid: str,
                 await tts_streamer.flush()
         await queue.put({"type": "done"})
 
-    asyncio.create_task(_bg())
+    spawn_background_task(_bg())
 
     async def generate():
         while True:
@@ -765,7 +764,7 @@ def _build_dm_system_prompt(session: dict, is_first: bool) -> str:
     dm_persona = get_persona(session.get("dm_persona_id", ""))
     player_persona = get_persona(session.get("player_persona_id", ""))
 
-    prompt = f"""你是「奥罗斯幽林」TRPG游戏的DM（地下城主）。
+    prompt = """你是「奥罗斯幽林」TRPG游戏的DM（地下城主）。
 你需要根据以下剧情大纲来推进游戏，但可以根据玩家的选择灵活调整。"""
 
     if dm_persona:

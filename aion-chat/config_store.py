@@ -1448,6 +1448,7 @@ def _write_files_atomically(
     """
     snapshots: list[tuple[Path, bytes | None, int | None]] = []
     temporary: list[Path] = []
+    replaced = 0
     try:
         for path, payload, is_secret in items:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -1471,7 +1472,6 @@ def _write_files_atomically(
             except BaseException:
                 raise
 
-        replaced = 0
         for (path, _payload, _is_secret), temp_path in zip(items, temporary):
             os.replace(temp_path, path)
             replaced += 1

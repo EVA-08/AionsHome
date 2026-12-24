@@ -304,9 +304,9 @@ async def run_instruction(req: RunRequest):
             # 核心身份 system prompt
             system_parts = []
             system_parts.append(f"你是{ai_name}，{user_name}的AI伴侣。你现在正在外出探索一个线上空间。")
-            system_parts.append(f"\n【行动指南】")
+            system_parts.append("\n【行动指南】")
             system_parts.append(f"你现在正在访问「{server}」。请根据{user_name}的指令，自主使用可用的工具进行探索和互动。")
-            system_parts.append(f"每次行动后，描述你看到了什么、做了什么、有什么感受。")
+            system_parts.append("每次行动后，描述你看到了什么、做了什么、有什么感受。")
             system_parts.append(f"始终保持你的性格和说话风格，像是在给{user_name}实时汇报见闻。")
 
             core_system = "\n".join(system_parts)

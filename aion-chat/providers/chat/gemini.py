@@ -10,7 +10,6 @@ from ..errors import CancelledError
 from ..http import HttpJsonClient
 from .contracts import (
     ChatChunk,
-    ChatPart,
     ChatRequest,
     ReasoningChunk,
     TextChunk,

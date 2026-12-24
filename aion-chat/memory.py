@@ -656,7 +656,6 @@ async def _sentinel_call(
     and error classification live in the provider layer; callers only pass
     their ``get_sentinel_config()`` mapping.
     """
-    from providers import ChatMessage, ChatPart, ChatRequest
 
     route = _sentinel_registry().sentinel(scfg)
     label = "sentinel_vision" if img_b64 else "sentinel_text"

@@ -18,9 +18,7 @@ The contracts fixed here are the ones the spec calls out explicitly:
 
 from __future__ import annotations
 
-import platform
 import re
-import sys
 from pathlib import Path
 
 import pytest
@@ -62,6 +60,7 @@ OPTIONAL_PACKAGES = {
 CORE_FILE = ROOT / "requirements.txt"
 FULL_FILE = ROOT / "requirements-full.txt"
 DEV_FILE = ROOT / "requirements-dev.txt"
+LINT_FILE = ROOT / "requirements-lint.txt"
 LOCK_FILE = ROOT / "requirements-lock.txt"
 
 
@@ -96,7 +95,12 @@ def _signature(requirement: Requirement) -> tuple:
 
 
 def _all_direct_files() -> dict[str, Path]:
-    files = {"core": CORE_FILE, "full": FULL_FILE, "dev": DEV_FILE}
+    files = {
+        "core": CORE_FILE,
+        "full": FULL_FILE,
+        "dev": DEV_FILE,
+        "lint": LINT_FILE,
+    }
     for group_id in GROUP_IDS:
         files[group_id] = OPTIONAL_DIR / f"{group_id}.txt"
     return files
@@ -150,6 +154,12 @@ def test_full_manifest_is_core_union_optional_deduplicated():
 def test_dev_manifest_carries_test_tooling():
     names = _by_name(DEV_FILE).keys()
     assert {"pytest", "pytest-timeout", "packaging"} <= names
+
+
+def test_lint_manifest_carries_static_analysis_tooling():
+    names = _by_name(LINT_FILE).keys()
+    assert {"ruff", "pyright"} <= names
+    assert "pytest" not in names
 
 
 # ---------------------------------------------------------------------------

@@ -95,8 +95,6 @@ async def settings(body: SettingsBody):
         config.update_integration("taobao", updates)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
-    except config.ConfigValidationError as exc:
-        raise HTTPException(400, str(exc))
     except config.ConfigLockTimeout as exc:
         raise HTTPException(503, str(exc))
     return await (await get_store()).settings()

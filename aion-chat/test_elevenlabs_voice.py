@@ -318,6 +318,7 @@ class MessageTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_cancel_after_audio_is_saved_preserves_replay(self):
         event = await self.message(); manager = AsyncMock()
+        # Keep a strong reference: wait_message_tts looks streamers up via WeakValueDictionary.
         streamer = tts.TTSStreamer('fixture', 'edge:fixture', cache_dir=Path(self.tmp.name))
         with patch.object(voice, 'enabled', return_value=True), patch.object(voice, 'get_key', return_value='fixture'), patch.object(provider, 'voice_for', return_value='fixture'), patch.object(provider, 'request_audio', new_callable=AsyncMock, return_value=b'mp3'):
             await voice.prepare_message(event)
@@ -331,6 +332,7 @@ class MessageTests(unittest.IsolatedAsyncioTestCase):
                 await task
         self.assertTrue((self.keepsakes / 'fixture_expressive.mp3').exists())
         self.assertEqual(event['data']['attachments'][0]['status'], 'ready')
+        self.assertFalse(streamer.completed.is_set())
         manager.send_tts_event.assert_not_awaited()
 
     async def test_legacy_audio_is_archived_without_overwriting_keepsakes(self):

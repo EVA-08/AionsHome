@@ -14,6 +14,7 @@ import logging
 import time
 from typing import Any
 
+from activity import read_recent_activity
 from config import DATA_DIR, get_integration, get_secret, load_worldbook
 
 log = logging.getLogger("home_assistant_events")

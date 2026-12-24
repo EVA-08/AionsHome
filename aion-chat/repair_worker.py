@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import os
 from pathlib import Path
@@ -50,7 +49,7 @@ async def restart_home(store, task_id):
         flags = (subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == "nt" else 0
         from repair_codex import work_environment
         with (store.directory / "home-restart.log").open("ab") as log:
-            launched = subprocess.Popen([sys.executable, "-u", str(base / "main.py")], cwd=base,
+            launched = subprocess.Popen([sys.executable, "-u", str(base / "main.py")], cwd=base,  # noqa: ASYNC220 - launch detached
                                         stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                                         creationflags=flags, start_new_session=os.name != "nt", close_fds=True,
                                         env=work_environment())

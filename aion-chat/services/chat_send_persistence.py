@@ -48,7 +48,6 @@ async def apply_user_transfers(content: str) -> None:
             amount = float(amount_str)
             wb = load_worldbook()
             user_name = wb.get("user_name", "用户")
-            ai_name = wb.get("ai_name", "AI")
             async with get_db() as db:
                 now = time.time()
                 record_id = f"wt_{int(now*1000)}"

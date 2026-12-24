@@ -97,7 +97,8 @@ class ElevenLabsTtsProvider:
         content_type = ""
         try:
             content_type = str(response.headers.get("content-type", "") or "")
-        except Exception:  # pragma: no cover - defensive for injected fakes
+        except Exception:
+            # pragma: no cover - defensive for injected fakes
             content_type = ""
         if not content or (
             content_type

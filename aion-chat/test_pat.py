@@ -126,7 +126,6 @@ class PatTests(unittest.TestCase):
         self.broadcast.assert_not_called()
 
     def test_both_ai_can_pat_each_other_user_and_self_through_chatroom_processor(self):
-        import capabilities
         from services.chatroom_turn_commands import _process_chatroom_commands
 
         async def exercise():
@@ -155,7 +154,6 @@ class PatTests(unittest.TestCase):
             asyncio.run(exercise())
 
     def test_ai_pat_keeps_its_exact_position_inside_the_reply(self):
-        import capabilities
         from capabilities import process_pat_commands
 
         async def exercise():
@@ -182,9 +180,7 @@ class PatTests(unittest.TestCase):
 
     def test_autonomy_and_sentinel_parse_wake_pats(self):
         import autonomy
-        import capabilities
         import schedule
-        from routes import chatroom
 
         text = '早安。[PAT:轻轻掖好「Ithi」的被角，低头吻了吻额头：“睡吧，我的Ithil。早安先替你收着。”]'
 
@@ -236,7 +232,6 @@ class PatTests(unittest.TestCase):
     )
     def test_autonomy_aion_private_pat_is_removed_before_save(self):
         import autonomy
-        import capabilities
         import sqlite3
 
         async def exercise():
@@ -277,7 +272,6 @@ class PatTests(unittest.TestCase):
         self.assertEqual(content, '至于始作俑者——[PAT:捏住了「Ithi」的脸][心里嘀咕：她还笑得这么开心。]')
 
     def test_disabled_ai_cannot_execute_but_user_can_and_next_context_keeps_pats(self):
-        import capabilities
         import context_builder
         from capabilities import process_pat_commands
 
@@ -320,7 +314,6 @@ class PatTests(unittest.TestCase):
         asyncio.run(exercise())
 
     def test_existing_capabilities_api_can_toggle_pat_without_disabling_human_endpoint(self):
-        import capabilities
         from routes.capabilities import router
 
         self.client.app.include_router(router)

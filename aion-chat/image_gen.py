@@ -23,7 +23,6 @@ from providers import (
     build_registry as build_provider_registry,
 )
 from providers.image.openai_api import (
-    GIF_MODELS,
     STREAM_IDLE_TIMEOUT,
     openai_preset_capabilities,
     will_stream_official,

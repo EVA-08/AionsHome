@@ -344,7 +344,7 @@ class OpenAIImageProvider(BaseImageProvider):
         api_key = self._require(
             request.api_key, "自定义生图线路缺少 API Key", model=request.model
         )
-        base_url = self._require(
+        self._require(
             request.base_url, "自定义生图线路缺少 API 地址", model=request.model
         )
         model = self._require(

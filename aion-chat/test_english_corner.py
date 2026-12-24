@@ -6,6 +6,7 @@ from contextlib import ExitStack
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import ClassVar
 from unittest.mock import AsyncMock, Mock, patch
 
 import aiosqlite
@@ -1227,7 +1228,7 @@ class EnglishCornerPersistenceSchemaTests(unittest.IsolatedAsyncioTestCase):
 
 
 class EnglishCornerPersistenceTests(unittest.IsolatedAsyncioTestCase):
-    PACK_PAYLOAD = {
+    PACK_PAYLOAD: ClassVar[dict] = {
         "model_key": "configured-model",
         "cards": [
             {
@@ -1301,7 +1302,7 @@ class EnglishCornerPersistenceTests(unittest.IsolatedAsyncioTestCase):
             },
         ],
     }
-    CONTEXT_META = {
+    CONTEXT_META: ClassVar[dict] = {
         "model_key": "configured-model",
         "learning_day_start": 1_721_877_600.0,
         "context_total": 12,

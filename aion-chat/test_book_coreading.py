@@ -159,7 +159,6 @@ class CoreadingTests(unittest.IsolatedAsyncioTestCase):
     async def test_reading_notice_follows_the_reply_into_chat_and_model_history(self):
         import autonomy
         import context_builder
-        from routes import chatroom
         from services import chatroom_ai_turns as chatroom_ai_turns_service
         from services import chatroom_messages as chatroom_message_service
         db_factory = fixtures.studio.get_db
@@ -230,6 +229,7 @@ class CoreadingTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(api, '_run_aion_annotation', slow_mock), patch.object(api, '_run_connor_annotation', fast):
             response = await api.annotate_all_segments(self.bid, 0, api.AnnotateAllRequest())
             stream = response.body_iterator
+            pending = None
             try:
                 await anext(stream)
                 await anext(stream)
@@ -240,8 +240,9 @@ class CoreadingTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(await self.fetch("SELECT * FROM book_annotations WHERE annotator='connor'"), 'Fast companion must save without waiting for the other')
                 reconnected = await api.annotate_all_segments(self.bid, 0, api.AnnotateAllRequest())
             finally:
-                pending.cancel()
-                await asyncio.gather(pending, return_exceptions=True)
+                if pending is not None:
+                    pending.cancel()
+                    await asyncio.gather(pending, return_exceptions=True)
                 await stream.aclose()
                 release.set()
                 jobs = [j['task'] for j in getattr(api, '_annotation_jobs', {}).values()]

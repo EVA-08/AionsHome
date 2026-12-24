@@ -16,7 +16,6 @@ import json
 from contextlib import ExitStack
 from unittest.mock import AsyncMock, patch
 
-import aiosqlite
 
 import database
 
@@ -66,7 +65,6 @@ def _post_send(app_client, room_id: str, body: dict, headers: dict | None = None
 
 def _turn_patches(*, aion_text: str = "Aion 回复", connor_text: str = "Connor 回复", reply_order: str = "aion"):
     """Patch the turn's context, model and command seams only."""
-    import kitchen
     from services import chatroom_ai_turns, chatroom_replies
 
     async def fake_stream_ai(*args, **kwargs):

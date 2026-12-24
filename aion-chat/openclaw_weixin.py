@@ -5,7 +5,6 @@ import io
 import json
 import os
 import secrets
-import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path

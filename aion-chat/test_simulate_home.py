@@ -1,7 +1,7 @@
 """恢复回家状态：发送家坐标让系统恢复 at_home"""
-import asyncio, json, sys
+import asyncio, sys
 sys.path.insert(0, ".")
-from location import load_location_config, save_location_config, process_heartbeat, load_location_status
+from location import load_location_config, save_location_config, process_heartbeat
 
 async def simulate_home():
     cfg = load_location_config()

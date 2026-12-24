@@ -20,8 +20,8 @@ from chat_runtime import (
     _messages_have_images, _sentinel_describe_images,
 )
 from chatroom import (
-    load_chatroom_config, resolve_aion_model_with_pool, send_to_connor, stream_connor_cli,
-    _read_connor_persona, recall_chatroom_memories,
+    load_chatroom_config, resolve_aion_model_with_pool, stream_connor_cli,
+    _read_connor_persona,
 )
 from context_builder import strip_tool_commands
 from sync_events import broadcast_synced
@@ -180,8 +180,6 @@ async def _get_recent_context_messages(who: str, limit: int = 30) -> list[dict]:
     """获取指定 AI 角色最近的聊天上下文（私聊+群聊合并排序）。
     who: 'aion' 或 'connor'
     """
-    user_name, ai_name, connor_name = _get_names()
-    name_map = {"user": user_name, "aion": ai_name, "connor": connor_name}
     messages = []
 
     async with get_db() as db:

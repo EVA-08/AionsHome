@@ -14,7 +14,7 @@ from functools import wraps
 
 import httpx
 
-from chat_runtime import CLI_STATUS_PREFIX, model_chat_idle_timeout
+from chat_runtime import model_chat_idle_timeout
 from chatroom import get_chatroom_names
 from config import resolve_model_transport_mode
 from context_builder import (

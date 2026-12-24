@@ -88,7 +88,6 @@ async def _chatroom_cam_check(
     system_msg_id: str = "",
 ):
     """聊天室版监控查看：播放提示音 → 延迟截图 → AI 追加回复到聊天室"""
-    from config import load_worldbook, SETTINGS
     from camera import cam, build_monitor_alert_data
 
     # 播放摄像头调起提示音，给用户反应时间
@@ -210,7 +209,6 @@ async def _chatroom_cam_check(
 async def _chatroom_activity_check(room_id: str, sender: str, model_key: str, n: int):
     """聊天室版查看动态：获取摘要 → AI 追加回复到聊天室"""
     from activity import get_activity_summary_for_prompt
-    from config import load_worldbook, SETTINGS
 
     n = max(1, min(12, n))
     summary_text = get_activity_summary_for_prompt(n)
@@ -284,7 +282,6 @@ async def _chatroom_poi_check(room_id: str, sender: str, model_key: str, categor
         load_location_config, load_location_status, save_location_status,
         amap_poi_search, amap_regeo, format_location_for_prompt, get_amap_key,
     )
-    from config import load_worldbook, SETTINGS
 
     cfg = load_location_config()
     amap_key = get_amap_key()
@@ -400,7 +397,6 @@ async def _chatroom_poi_check(room_id: str, sender: str, model_key: str, categor
 
 async def _chatroom_web_search(room_id: str, sender: str, model_key: str, payload: dict):
     """聊天室版联网搜索：Tavily 搜索/读取网页 → 触发者追加回复到聊天室"""
-    from config import load_worldbook, SETTINGS
 
     searches = payload.get("searches") or []
     extracts = payload.get("extracts") or []
@@ -490,13 +486,13 @@ async def _chatroom_web_search(room_id: str, sender: str, model_key: str, payloa
 
 async def _chatroom_memory_search(room_id: str, sender: str, model_key: str, payload: dict):
     """Search only the speaking actor's store and append one formal reply."""
-    from config import load_worldbook
 
     requests = payload.get("requests") or []
     original_question = str(payload.get("original_question") or "").strip()
     if not requests:
         return
     actor = _memory_actor_for_speaker(sender)
+    results = []
     try:
         results = await asyncio.wait_for(
             search_actor_memories(actor, requests), timeout=30.0
@@ -597,7 +593,7 @@ async def _chatroom_memory_search(room_id: str, sender: str, model_key: str, pay
     )
     print(
         f"[CHATROOM_MEMORY_SEARCH] {actor} 搜索完成, room={room_id}, "
-        f"queries={len(requests)}, results={len(results) if 'results' in locals() else 0}"
+        f"queries={len(requests)}, results={len(results)}"
     )
 
 

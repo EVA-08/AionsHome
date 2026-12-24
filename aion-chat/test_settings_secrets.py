@@ -831,7 +831,6 @@ def test_core_endpoints_persist_through_the_store(store_settings, app_client):
 def test_capability_and_background_writes_land_in_config_json(
     isolated_data_dir, app_client
 ):
-    import config
 
     assert app_client.put(
         "/api/capabilities/pat", json={"enabled": False}

@@ -1,0 +1,61 @@
+# Ruff configuration for the AionsHome Python sources.
+#
+# The codebase predates static analysis, so this selects the correctness-oriented
+# rule families and ignores style rules that would only produce a large,
+# behaviour-preserving churn.  New code should still keep these checks clean.
+target-version = "py312"
+
+exclude = [
+    "aion-chat/data",
+    "aion-chat/static",
+    "aion-chat/prompts",
+    "aion-chat/docs",
+    "vendor",
+    "wallpaper-backup",
+    "wallpaper-candidates",
+]
+
+[lint]
+select = [
+    "E4",      # pycodestyle: import placement / form
+    "E7",      # pycodestyle: statements, comparisons, bare except
+    "E9",      # pycodestyle: syntax / IO errors
+    "F",       # pyflakes: undefined names, unused imports/vars, redefinitions
+    "B",       # flake8-bugbear: common bug patterns
+    "ASYNC",   # flake8-async: blocking calls in async code
+    "PLE",     # pylint errors (including invisible characters)
+    "PLW",     # pylint warnings (global misuse and friends)
+    "RUF006",  # dangling asyncio tasks
+    "RUF012",  # mutable class attributes
+]
+
+ignore = [
+    # Formatting-only legacy style.
+    "E401",  # multiple imports on one line
+    "E402",  # imports after sys.path setup / module-level code
+    "E701",  # multiple statements on one line (colon)
+    "E702",  # multiple statements on one line (semicolon)
+    "E731",  # lambda assignment
+
+    # Bugbear rules that conflict with established framework/test patterns.
+    "B008",  # function call in default arg (FastAPI Depends / Query)
+    "B017",  # assertRaises(Exception) in tests
+    "B023",  # loop-variable closures: called immediately or in test fixtures
+    "B904",  # raise ... from inside except
+    "B905",  # zip() without strict= (behavioural change deferred)
+
+    # Async rules that are advisory or noisy for this codebase.
+    "ASYNC109",  # timeout parameter naming
+    "ASYNC110",  # polling with asyncio.sleep in a loop
+    "ASYNC240",  # blocking pathlib operations on local disk
+
+    # Pylint warnings that are pervasive in the legacy code.
+    "PLW0108",  # unnecessary lambda
+    "PLW0603",  # global statement
+    "PLW1510",  # subprocess.run without check=
+    "PLW2901",  # loop variable shadowed
+]
+
+[lint.per-file-ignores]
+# Package __init__ modules re-export the public surface of their submodules.
+"**/__init__.py" = ["F401"]

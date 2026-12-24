@@ -2,7 +2,7 @@
 文件管理路由：上传、聊天记录文件 CRUD、导出
 """
 
-import json, time, re, mimetypes
+import time, re, mimetypes
 
 from fastapi import APIRouter, UploadFile, File
 from pydantic import BaseModel

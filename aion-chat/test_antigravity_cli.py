@@ -14,6 +14,7 @@ import antigravity_cli as agy
 import antigravity_image_hook
 from chat_runtime import attachments as chat_attachments
 from chat_runtime import codex as chat_codex
+from background_tasks import spawn_background_task
 
 
 
@@ -363,7 +364,6 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
         ])
 
     async def test_chat_waits_for_agy_retry_in_both_stream_modes_only(self):
-        import chat_runtime
         from dataclasses import replace
         import services.chat_stream as chat
         from services import chatroom_turn_stream as chatroom
@@ -633,7 +633,6 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(audio.exists())
 
     async def test_vision_model_moments_keep_images_for_native_reading(self):
-        import config
         from routes import moments
 
         messages = [{'role': 'user', 'content': '看图', 'attachments': ['/uploads/photo.png']}]
@@ -812,7 +811,7 @@ class AntigravityPersistentAcpTests(unittest.IsolatedAsyncioTestCase):
                     }})
                     proc.emit({'id': req_id, 'result': {'stopReason': 'end_turn'}})
 
-                asyncio.create_task(finish())
+                spawn_background_task(finish())
             else:
                 label = 'foreground' if 'fg-turn' in text else 'background'
                 order.append(label)

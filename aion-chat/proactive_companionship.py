@@ -11,7 +11,7 @@ from datetime import datetime
 import aiosqlite
 
 import config
-from config import DB_PATH, SETTINGS, update_config
+from config import DB_PATH, SETTINGS, update_config  # noqa: F401 - module attributes used by tests
 
 
 

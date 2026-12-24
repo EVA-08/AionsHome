@@ -3,7 +3,7 @@ import subprocess
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 
 ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:

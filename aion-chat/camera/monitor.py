@@ -35,7 +35,7 @@ class MonitorLoopMixin:
                 print(f"[Camera] 设备断开，{wait_time}s 后尝试重连 index={idx}（第{reconnect_attempts}次）...")
                 if self.cap:
                     try: self.cap.release()
-                    except: pass
+                    except Exception: pass
                     self.cap = None
                 for _ in range(wait_time * 2):
                     if not self.running:
@@ -54,10 +54,11 @@ class MonitorLoopMixin:
                 else:
                     if self.cap:
                         try: self.cap.release()
-                        except: pass
+                        except Exception: pass
                         self.cap = None
                     print(f"[Camera] 重连失败 index={idx}")
                 continue
+            ret, frame = False, None
             try:
                 ret, frame = self.cap.read()
             except Exception:
@@ -78,7 +79,7 @@ class MonitorLoopMixin:
                     print(f"[Camera] 连续 {max_fails} 帧无效，触发重连")
                     if self.cap:
                         try: self.cap.release()
-                        except: pass
+                        except Exception: pass
                         self.cap = None
                     fail_count = 0
                 time.sleep(0.1)

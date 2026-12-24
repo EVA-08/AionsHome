@@ -2,7 +2,6 @@ import copy
 import json
 import time
 import unittest
-from unittest.mock import patch
 
 import post_sentinel as profile
 import user_profile_policy as policy

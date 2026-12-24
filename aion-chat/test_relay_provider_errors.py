@@ -13,7 +13,6 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from chat_runtime import build_multimodal_messages, call_custom_openai, call_gemini
-from chat_runtime import attachments as chat_attachments
 from chat_runtime import entrypoints as chat_entrypoints
 from chat_runtime import registry as runtime_registry
 import services.chat_stream as chat_routes

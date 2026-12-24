@@ -1195,7 +1195,7 @@ class BackgroundRepository:
             raise ValueError("invalid summary attempt terminal status")
         reported = _usage_is_reported(usage)
         with self._database.transaction(immediate=True) as conn:
-            updated = conn.execute(
+            conn.execute(
                 """
                 UPDATE summary_generation_attempts
                 SET status = ?, usage_reported = ?, input_tokens = ?,

@@ -13,7 +13,6 @@ from chat_runtime import (
     build_multimodal_messages,
     filter_audio_attachments_for_model,
 )
-import ai_runtime
 from chat_runtime import attachments as chat_attachments
 from services.chat_attachments import process_voice_attachments_in_history as _process_voice_attachments_in_history
 from services.chatroom_turn_stream import _process_voice_attachments

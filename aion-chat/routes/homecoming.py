@@ -5,7 +5,6 @@ from __future__ import annotations
 import gzip
 import json
 import time
-from pathlib import Path
 
 import aiosqlite
 from fastapi import APIRouter, Header, HTTPException, Query, Request, Response

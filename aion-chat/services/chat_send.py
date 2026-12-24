@@ -112,6 +112,9 @@ async def send_message(conv_id: str, body):
     now = time.time()
     msg_id = f"msg_{int(now*1000)}"
 
+    saved_user_content = body.content
+    user_msg = None
+    duplicate_msg = None
     if body.rps_event_id:
         user_msg, _ = await notification_message("private", conv_id, body.rps_event_id)
         msg_id, now = user_msg["id"], user_msg["created_at"]
@@ -255,7 +258,7 @@ async def send_message(conv_id: str, body):
     # 1.5 注入剧场·场外求助上下文（如果有）
     theater_session = None
     if body.theater_session_id:
-        from ghost_forest import load_session as gf_load_session, build_game_state_summary, save_session as gf_save_session, STAT_LABELS
+        from ghost_forest import load_session as gf_load_session, build_game_state_summary, STAT_LABELS
         theater_session = gf_load_session(body.theater_session_id)
         if theater_session:
             state_summary = build_game_state_summary(theater_session)
@@ -695,6 +698,7 @@ async def send_message(conv_id: str, body):
             # 检测剧场指令 [剧场属性：xxx ±N] / [剧场道具：xxx]
             theater_updates = []
             if theater_session:
+                from ghost_forest import load_session as load_theater_session, save_session as save_theater_session
                 stat_name_map = {"hp": "hp", "HP": "hp", "力量": "str", "敏捷": "dex", "智力": "int", "魅力": "cha", "幸运": "lck"}
                 theater_stat_matches = THEATER_STAT_PATTERN.findall(full_text)
                 for stat_name, val_str in theater_stat_matches:
@@ -702,13 +706,13 @@ async def send_message(conv_id: str, body):
                     val = int(val_str.replace('＋', '+').replace('－', '-'))
                     stat_key = stat_name_map.get(stat_name)
                     if stat_key and val != 0:
-                        ts = gf_load_session(body.theater_session_id)
+                        ts = load_theater_session(body.theater_session_id)
                         if ts:
                             if stat_key == "hp":
                                 ts["player"]["hp"] = max(0, min(ts["player"]["max_hp"], ts["player"]["hp"] + val))
                             else:
                                 ts["player"]["stats"][stat_key] = max(1, ts["player"]["stats"].get(stat_key, 0) + val)
-                            gf_save_session(ts)
+                            save_theater_session(ts)
                             label = stat_name if stat_name != "hp" else "HP"
                             theater_updates.append({"type": "stat", "name": label, "value": val})
                             print(f"[剧场] 属性变更: {label} {'+' if val > 0 else ''}{val}")
@@ -717,7 +721,7 @@ async def send_message(conv_id: str, body):
                 for item_name in theater_item_matches:
                     item_name = item_name.strip()
                     if item_name:
-                        ts = gf_load_session(body.theater_session_id)
+                        ts = load_theater_session(body.theater_session_id)
                         if ts:
                             found = False
                             for inv_item in ts.get("inventory", []):
@@ -727,7 +731,7 @@ async def send_message(conv_id: str, body):
                                     break
                             if not found:
                                 ts.setdefault("inventory", []).append({"name": item_name, "count": 1, "description": "场外援助获得"})
-                            gf_save_session(ts)
+                            save_theater_session(ts)
                             theater_updates.append({"type": "item", "name": item_name})
                             print(f"[剧场] 道具赠送: {item_name}")
 

@@ -1,4 +1,3 @@
-import asyncio
 import time
 from typing import Optional
 
@@ -6,6 +5,7 @@ from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 
 from config import default_model_key, get_secret
+from background_tasks import spawn_background_task
 from database import get_db
 from routes.files import export_conversation
 from wechat_bridge import build_wechat_user_content, get_recorded_wechat_route
@@ -121,7 +121,7 @@ async def receive_wechat_message(body: WeChatInbound, authorization: str | None 
                     client_id="wechat",
                 ),
             )
-            asyncio.create_task(_drain_streaming_response(response))
+            spawn_background_task(_drain_streaming_response(response))
             return {"ok": True, "source_type": source_type, "source_id": source_id, "auto_reply": True}
 
         msg = await _save_private_user_message(source_id, content, body.attachments)
@@ -140,7 +140,7 @@ async def receive_wechat_message(body: WeChatInbound, authorization: str | None 
                     connor_model=body.connor_model or "Codex",
                 ),
             )
-            asyncio.create_task(_drain_streaming_response(response))
+            spawn_background_task(_drain_streaming_response(response))
             return {"ok": True, "source_type": source_type, "source_id": source_id, "auto_reply": True}
 
         from services.chatroom_messages import save_message as _save_msg

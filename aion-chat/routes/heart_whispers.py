@@ -2,7 +2,6 @@
 心语 API：列表查询 + 删除
 """
 
-import time
 from fastapi import APIRouter, Query
 from database import get_db
 

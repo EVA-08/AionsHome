@@ -3,13 +3,13 @@
 """
 
 from reply_timing import timed
-import json, time, struct, asyncio, uuid, os, threading, random
+import json, time, asyncio, uuid, os, threading, random
 from typing import Optional
 from pathlib import Path
 
 import aiosqlite, httpx
 
-from config import DATA_DIR, DB_PATH, default_model_key, format_antigravity_acp_key, model_catalog_entries, model_config, _is_test_process, is_model_deprecated, load_worldbook, resolve_model_key
+from config import DATA_DIR, DB_PATH, format_antigravity_acp_key, model_catalog_entries, model_config, _is_test_process, is_model_deprecated, load_worldbook, resolve_model_key
 from database import get_db
 from model_json import extract_json_object
 from memory import (
@@ -18,14 +18,11 @@ from memory import (
 )
 from chat_runtime import (
     CLI_STATUS_PREFIX,
-    _build_cli_prompt,
     call_codex_cli,
-    stream_ai,
     with_current_device_context,
 )
 from context_builder import build_ability_block, build_memory_blocks, fetch_merged_timeline, render_merged_timeline, with_family_dynamics
 from intimacy_skill import build_play_prompt
-from ws import manager
 
 # ── Connor-Codex 服务配置 ──
 CHATROOM_CONFIG_PATH = (
@@ -1035,7 +1032,7 @@ async def digest_chatroom(room_id: str = None, model_key: str = None, allow_ai_w
             digest_incomplete = True
             break
         if not full_text:
-            print(f"[chatroom_digest] Connor 模型无响应，跳过该组")
+            print("[chatroom_digest] Connor 模型无响应，跳过该组")
             digest_incomplete = True
             break
 

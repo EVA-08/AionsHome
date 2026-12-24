@@ -15,7 +15,6 @@ import shutil
 from pathlib import Path
 
 import ai_runtime
-import antigravity_acp
 import antigravity_cli
 from codex_app_server import stream_codex_app_server
 from config import (

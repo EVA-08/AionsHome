@@ -8,9 +8,8 @@
 - 用户高亮（框选提问持久化）
 """
 
-import asyncio, json, logging, re, time, os
+import asyncio, json, logging, re, time
 from datetime import datetime
-from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, UploadFile, File, HTTPException
@@ -22,7 +21,7 @@ from database import get_db
 from chat_runtime import stream_ai, CLI_STATUS_PREFIX
 from book import parse_epub, delete_book_files, build_annotate_text, BOOKS_DIR, _compute_segments, split_long_paragraphs
 from context_builder import fetch_merged_timeline, render_merged_timeline
-from chatroom import stream_connor_cli, check_connor_online, _read_connor_persona, load_chatroom_config, resolve_aion_model_with_pool
+from chatroom import stream_connor_cli, _read_connor_persona, load_chatroom_config, resolve_aion_model_with_pool
 import reading_tts
 
 router = APIRouter()
@@ -404,7 +403,7 @@ async def get_chapter(book_id: str, ch_idx: int):
                     if p in target_map and target_map[p].get('text') and a.get('text'):
                         a = {**a, 'text': target_map[p]['text'] + '\n' + a['text']}
                     target_map[p] = a
-        except:
+        except Exception:
             pass
         if ann.get('summary'):
             target_summaries.append({
@@ -1072,7 +1071,7 @@ def _try_parse_json(s: str) -> Optional[dict]:
         obj = json.loads(s)
         if isinstance(obj, dict):
             return obj
-    except:
+    except Exception:
         pass
     return None
 

@@ -2,7 +2,6 @@
 from contextlib import asynccontextmanager
 import io
 import json
-from pathlib import Path
 from urllib.parse import urlsplit
 import uuid
 

@@ -13,7 +13,6 @@ import json
 import socket
 import subprocess
 
-import pytest
 
 
 EXPECTED_IDS = {
@@ -336,7 +335,6 @@ def test_reasons_never_contain_secret_values(tmp_path):
 
 
 def test_status_computation_does_not_open_sockets_or_start_processes(tmp_path, monkeypatch):
-    import integration_registry
 
     def explode(*_args, **_kwargs):
         raise AssertionError("readiness checks must stay local and cheap")

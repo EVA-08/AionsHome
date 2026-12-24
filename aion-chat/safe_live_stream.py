@@ -6,7 +6,6 @@ import asyncio
 import inspect
 import re
 import time
-from dataclasses import dataclass
 from typing import AsyncIterable, Awaitable, Callable
 
 from stream_safety import StreamActivity, StreamSafetyResult

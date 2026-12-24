@@ -25,7 +25,6 @@ from providers import (  # noqa: E402
     ChatMessage,
     ChatPart,
     ChatRequest,
-    TextChunk,
     aggregate_events,
     build_registry,
 )

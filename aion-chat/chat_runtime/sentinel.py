@@ -24,7 +24,7 @@ def _messages_have_images(messages: list) -> bool:
         atts = m.get("attachments", [])
         if isinstance(atts, str):
             try: atts = json.loads(atts) if atts else []
-            except: atts = []
+            except Exception: atts = []
         for att in atts:
             fpath = _resolve_attachment_path(att)
             if fpath and fpath.exists():
@@ -46,7 +46,7 @@ async def _sentinel_describe_images(messages: list) -> list:
         atts = nm.get("attachments", [])
         if isinstance(atts, str):
             try: atts = json.loads(atts) if atts else []
-            except: atts = []
+            except Exception: atts = []
 
         if nm.get("role") != "user" or not atts:
             result.append(nm)

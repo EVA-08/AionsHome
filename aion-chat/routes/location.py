@@ -2,7 +2,6 @@
 定位 API 路由：心跳上报、状态查询、配置管理、POI搜索
 """
 
-import time
 from fastapi import APIRouter
 from pydantic import BaseModel
 from typing import Optional

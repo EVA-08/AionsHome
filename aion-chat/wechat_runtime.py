@@ -72,7 +72,7 @@ def save(*args: Any, **kwargs: Any) -> None:
     returned by :func:`state`; a stale copy would silently write a different
     snapshot. Keyword arguments are never part of this contract.
     """
-    global _STATE, _STATE_ROOT
+    global _STATE_ROOT
     path = _runtime_path()
     with _LOCK:
         current = state()

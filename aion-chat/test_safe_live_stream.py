@@ -1,4 +1,3 @@
-import asyncio
 import unittest
 
 from safe_live_stream import (

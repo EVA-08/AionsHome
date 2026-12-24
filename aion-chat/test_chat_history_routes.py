@@ -16,7 +16,6 @@ from unittest.mock import AsyncMock, Mock, patch
 import aiosqlite
 
 import database
-import services.chat_context as chat_context
 import services.chat_history as chat_history
 
 

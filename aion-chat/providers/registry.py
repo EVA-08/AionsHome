@@ -890,14 +890,16 @@ class ProviderRegistry:
         probe = self._probes.get("which") or shutil.which
         try:
             return str(probe(name) or "")
-        except Exception:  # pragma: no cover - probe failures stay non-fatal
+        except Exception:
+            # pragma: no cover - probe failures stay non-fatal
             return ""
 
     def _find_spec(self, name: str) -> Any:
         probe = self._probes.get("find_spec") or importlib.util.find_spec
         try:
             return probe(name)
-        except Exception:  # pragma: no cover - probe failures stay non-fatal
+        except Exception:
+            # pragma: no cover - probe failures stay non-fatal
             return None
 
     def _path_is_file(self, path: Any) -> bool:
@@ -905,7 +907,8 @@ class ProviderRegistry:
         if callable(probe):
             try:
                 return bool(probe(path))
-            except Exception:  # pragma: no cover
+            except Exception:
+                # pragma: no cover
                 return False
         try:
             return Path(path).is_file()
@@ -917,7 +920,8 @@ class ProviderRegistry:
         if callable(probe):
             try:
                 return bool(probe(path))
-            except Exception:  # pragma: no cover
+            except Exception:
+                # pragma: no cover
                 return False
         try:
             return Path(path).is_dir()
@@ -939,7 +943,8 @@ class ProviderRegistry:
         if callable(probe):
             try:
                 return str(probe() or "")
-            except Exception:  # pragma: no cover
+            except Exception:
+                # pragma: no cover
                 return ""
         if probe:
             return str(probe)
@@ -959,7 +964,8 @@ class ProviderRegistry:
         if callable(probe):
             try:
                 return str(probe() or "")
-            except Exception:  # pragma: no cover
+            except Exception:
+                # pragma: no cover
                 return ""
         if probe:
             return str(probe)
@@ -976,7 +982,8 @@ class ProviderRegistry:
         if callable(probe):
             try:
                 return bool(probe())
-            except Exception:  # pragma: no cover
+            except Exception:
+                # pragma: no cover
                 return False
         configured = self._probes.get("acp_settings_path")
         path = (

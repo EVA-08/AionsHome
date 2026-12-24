@@ -1,4 +1,3 @@
-import asyncio
 import json
 import tempfile
 import unittest
@@ -347,7 +346,8 @@ class SecurityAccessRateTests(unittest.TestCase):
         first = service.observe(make_scope("192.168.1.178"), {})
         service.trust_device(first.device_id, first.effective_ip, "phone")
         cookie = {"cookie": cookie_header(first.set_cookie)}
-        for _ in range(10):
+        trusted = service.observe(make_scope("192.168.1.178"), cookie)
+        for _ in range(9):
             trusted = service.observe(make_scope("192.168.1.178"), cookie)
         self.assertFalse(trusted.alerts)
 
@@ -369,7 +369,11 @@ class SecurityAccessRateTests(unittest.TestCase):
             clock=self.clock,
             single_ip_limit=2,
         )
-        for _ in range(5):
+        result = service.observe(
+            make_scope("8.8.8.8", "/api/security-access/alerts/pending"),
+            {},
+        )
+        for _ in range(4):
             result = service.observe(
                 make_scope("8.8.8.8", "/api/security-access/alerts/pending"),
                 {},

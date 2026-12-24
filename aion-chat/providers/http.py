@@ -83,7 +83,8 @@ def _retry_after_seconds(value: str | None) -> float | None:
 def _header(response: Any, name: str) -> str | None:
     try:
         value = response.headers.get(name)
-    except Exception:  # pragma: no cover - defensive for injected fakes
+    except Exception:
+        # pragma: no cover - defensive for injected fakes
         return None
     return value if isinstance(value, str) else None
 
@@ -631,7 +632,6 @@ class HttpJsonClient:
                             self._on_stream(response)
                         if response.status_code != 200:
                             body = await response.aread()
-                            detail = _detail_from_body(body, secret)
                             retry_after = _retry_after_seconds(
                                 getattr(response, "headers", {}).get("retry-after")
                             )
@@ -659,7 +659,8 @@ class HttpJsonClient:
                         content_type = ""
                         try:
                             content_type = str(response.headers.get("content-type", "") or "")
-                        except Exception:  # pragma: no cover - injected fakes
+                        except Exception:
+                            # pragma: no cover - injected fakes
                             content_type = ""
                         if "text/event-stream" not in content_type:
                             body = await response.aread()

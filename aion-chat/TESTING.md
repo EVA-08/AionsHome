@@ -13,6 +13,7 @@
   ```bash
   python -m pip install -r aion-chat/requirements-full.txt
   python -m pip install -r aion-chat/requirements-dev.txt
+  python -m pip install -r aion-chat/requirements-lint.txt
   ```
 
   `requirements-full.txt` 是 `core` 与七个可选组的去重并集。若只验证某个可选
@@ -20,6 +21,8 @@
   `aion-chat/requirements-optional/<组>.txt`，避免安装无关的重依赖。
   `requirements-dev.txt` 包含 `pytest`、`pytest-timeout`，以及静态测试解析
   PEP 508 所需的 `packaging`；运行时清单不新增测试依赖。
+  `requirements-lint.txt` 包含 `ruff` 与 `pyright`，单独成表，避免离线
+  vendor 包（运行时 + 测试闭包）混入 lint 二进制。
 
 ## 默认命令
 
@@ -31,8 +34,10 @@ scripts\check.ps1
 scripts/check.sh
 ```
 
-脚本会定位仓库根和 `aion-chat`，依次运行默认套件和 smoke；任一步失败立即返回非零。
-也可以进入 `aion-chat` 直接运行默认套件（`pytest.ini` 的 `addopts` 已包含默认选择）：
+脚本会定位仓库根和 `aion-chat`，先运行 Ruff 与 Pyright 静态检查，再依次运行默认套件和
+smoke；任一步失败立即返回非零。只跑静态检查时用 `scripts\lint.ps1` 或
+`scripts/lint.sh`。也可以进入 `aion-chat` 直接运行默认套件（`pytest.ini` 的 `addopts`
+已包含默认选择）：
 
 ```bash
 cd aion-chat
@@ -59,6 +64,31 @@ python -m pytest test_foo.py test_bar.py -q
 超过 `AIONSHOME_TEST_BUDGET_SECONDS`（默认 600 秒）时门禁会打印警告，但不会失败。
 需要更严格的本地预算时，把这个环境变量调小即可。
 
+## 静态检查（Ruff + Pyright）
+
+配置文件位于仓库根：`ruff.toml` 与 `pyrightconfig.json`。两者都按“正确性优先、
+兼容存量代码”的原则启用规则：
+
+- **Ruff**：启用 pyflakes（未定义名、未使用导入/变量、重定义）、flake8-bugbear、
+  flake8-async、pylint 错误/关键警告与 RUF006/RUF012，覆盖 `aion-chat`、
+  `desktop_companion.py`、`scripts/` 与 `AionsHome-Visitor-Lounge`。纯格式化类规则
+  （单行多语句、`E402` 等历史写法）在 `ruff.toml` 中显式忽略，保持存量代码零告警。
+- **Pyright**：`typeCheckingMode: basic`，只把高置信度的运行时正确性诊断设为错误
+  （未定义变量、可能未绑定变量、未等待的协程、重复导入、不可达 `except`、缺失导入），
+  关闭存量无类型代码上噪声很大的参数/可选值检查。新增代码应保持 0 error；后续可逐步
+  收紧 `pyrightconfig.json`。
+
+```powershell
+scripts\lint.ps1
+```
+
+```bash
+scripts/lint.sh
+```
+
+Pyright 的 Python 包装首次运行会通过 `nodeenv` 下载 Node 与 Python 运行时，需要一次网络；
+之后复用本地缓存。
+
 ## smoke 命令
 
 smoke 不混进默认套件，单独运行：
@@ -82,7 +112,7 @@ P6 删除了旧的 `ai_providers.py`，把聊天业务层收口到 `chat_runtime
 - **`chat_runtime` 规模与形态**：`test_structural_guard.py` 把 `chat_runtime` 纳入普通运行时包，每个模块 ≤1000 行，并禁止模块级 `__getattr__` 与纯 re-export shim（包根 `__init__.py` 的公开 re-export 除外）。
 - **行为与导入契约**：`test_chat_runtime_package.py` 固定兼容名字集合，验证导入不触发 npm 查询、原始响应清理或 Registry 构建；`test_core_install_acceptance.py` 继续覆盖 core 安装的启动验收。
 
-**标准门禁**：`scripts/check.sh`（POSIX）或 `scripts\check.ps1`（Windows）运行默认套件 + smoke，任一步失败立即非零。Provider 契约与核心验收可显式选择：
+**标准门禁**：`scripts/check.sh`（POSIX）或 `scripts\check.ps1`（Windows）先运行 Ruff + Pyright，再运行默认套件 + smoke，任一步失败立即非零。Provider 契约与核心验收可显式选择：
 
 ```bash
 cd aion-chat

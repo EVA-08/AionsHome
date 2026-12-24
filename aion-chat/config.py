@@ -116,9 +116,57 @@ def _resolve_data_root() -> tuple[Path, bool]:
 
 
 _data_root, _OWNS_DATA_DIR = _resolve_data_root()
-globals().update(data_paths_for(_data_root))
-for _path_name in _DATA_DIR_NAMES:
-    globals()[_path_name].mkdir(parents=True, exist_ok=True)
+_data_paths = data_paths_for(_data_root)
+
+# Explicit module attributes keep the paths visible to static analysis.  The
+# names mirror _DATA_DIR_NAMES / _DATA_FILE_PATHS; tests assert the full set via
+# DATA_PATH_NAMES.
+DATA_DIR = _data_paths["DATA_DIR"]
+UPLOADS_DIR = _data_paths["UPLOADS_DIR"]
+IMAGE_ANCHORS_DIR = _data_paths["IMAGE_ANCHORS_DIR"]
+ALBUM_DIR = _data_paths["ALBUM_DIR"]
+ALBUM_IMAGES_DIR = _data_paths["ALBUM_IMAGES_DIR"]
+IMAGE_STUDIO_DIR = _data_paths["IMAGE_STUDIO_DIR"]
+SONGS_DIR = _data_paths["SONGS_DIR"]
+CHATS_DIR = _data_paths["CHATS_DIR"]
+SCREENSHOTS_DIR = _data_paths["SCREENSHOTS_DIR"]
+MONITOR_LOGS_DIR = _data_paths["MONITOR_LOGS_DIR"]
+TTS_CACHE_DIR = _data_paths["TTS_CACHE_DIR"]
+EXPRESSIVE_VOICE_DIR = _data_paths["EXPRESSIVE_VOICE_DIR"]
+THEATER_TTS_CACHE_DIR = _data_paths["THEATER_TTS_CACHE_DIR"]
+DIARY_TTS_CACHE_DIR = _data_paths["DIARY_TTS_CACHE_DIR"]
+DB_PATH = _data_paths["DB_PATH"]
+SETTINGS_PATH = _data_paths["SETTINGS_PATH"]
+CONFIG_PATH = _data_paths["CONFIG_PATH"]
+SECRETS_PATH = _data_paths["SECRETS_PATH"]
+WECHAT_RUNTIME_PATH = _data_paths["WECHAT_RUNTIME_PATH"]
+WORLDBOOK_PATH = _data_paths["WORLDBOOK_PATH"]
+CHAT_STATUS_PATH = _data_paths["CHAT_STATUS_PATH"]
+CAM_CONFIG_PATH = _data_paths["CAM_CONFIG_PATH"]
+DIGEST_ANCHOR_PATH = _data_paths["DIGEST_ANCHOR_PATH"]
+DEFAULT_ROUTINE_PATH = _data_paths["DEFAULT_ROUTINE_PATH"]
+INDEX_PATH = _data_paths["INDEX_PATH"]
+ANTIGRAVITY_MODELS_PATH = _data_paths["ANTIGRAVITY_MODELS_PATH"]
+IDLE_AUTONOMY_STATE_PATH = _data_paths["IDLE_AUTONOMY_STATE_PATH"]
+XHS_LITE_RUNTIME_PATH = _data_paths["XHS_LITE_RUNTIME_PATH"]
+
+for _path in (
+    DATA_DIR,
+    UPLOADS_DIR,
+    IMAGE_ANCHORS_DIR,
+    ALBUM_DIR,
+    ALBUM_IMAGES_DIR,
+    IMAGE_STUDIO_DIR,
+    SONGS_DIR,
+    CHATS_DIR,
+    SCREENSHOTS_DIR,
+    MONITOR_LOGS_DIR,
+    TTS_CACHE_DIR,
+    EXPRESSIVE_VOICE_DIR,
+    THEATER_TTS_CACHE_DIR,
+    DIARY_TTS_CACHE_DIR,
+):
+    _path.mkdir(parents=True, exist_ok=True)
 if _OWNS_DATA_DIR:
     atexit.register(shutil.rmtree, _data_root, ignore_errors=True)
 
@@ -606,7 +654,7 @@ def load_worldbook():
             if isinstance(data, dict):
                 defaults.update(data)
                 return defaults
-        except:
+        except Exception:
             pass
     return defaults
 
@@ -618,7 +666,7 @@ def load_chat_status() -> dict:
     if CHAT_STATUS_PATH.exists():
         try:
             return json.loads(CHAT_STATUS_PATH.read_text(encoding='utf-8'))
-        except:
+        except Exception:
             pass
     return {"status": "", "updated_at": 0}
 
@@ -633,7 +681,7 @@ def load_digest_anchor() -> float:
         try:
             data = json.loads(DIGEST_ANCHOR_PATH.read_text(encoding='utf-8'))
             return float(data.get("last_digest_ts", 0.0))
-        except:
+        except Exception:
             pass
     return 0.0
 
@@ -646,7 +694,7 @@ def load_file_index():
     if INDEX_PATH.exists():
         try:
             return json.loads(INDEX_PATH.read_text(encoding='utf-8'))
-        except:
+        except Exception:
             return {}
     return {}
 

@@ -2,6 +2,8 @@
 设备活动日志：上报接收、JSONL 存储、自动清理（保留最近 N 小时）、PC 活动窗口采集、10 分钟摘要
 """
 
+from typing import ClassVar
+
 from reply_timing import timed
 import json, time, threading, logging, sqlite3
 from pathlib import Path
@@ -160,7 +162,6 @@ class PCActivityTracker:
         self._event_loop = loop
 
     def start(self):
-        import sys
         print("[PCActivity] start() 被调用", flush=True)
         if self._thread and self._thread.is_alive():
             print("[PCActivity] 线程已在运行，跳过", flush=True)
@@ -286,7 +287,7 @@ class PCActivityTracker:
 class PCDisplayTracker:
     """后台线程：监听 Windows 显示器电源状态，并提供键鼠空闲时间兜底。"""
 
-    STATE_LABELS = {
+    STATE_LABELS: ClassVar[dict[int, str]] = {
         0: "off",
         1: "on",
         2: "dimmed",
@@ -522,7 +523,6 @@ class PCDisplayTracker:
         try:
             import ctypes
             import time as _time
-            import win32con
             import win32gui
             from ctypes import wintypes
         except Exception as e:

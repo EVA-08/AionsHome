@@ -2,6 +2,7 @@
 动态壁纸 API 路由
 """
 
+import asyncio
 import json, os
 from pathlib import Path
 from fastapi import APIRouter, UploadFile, File
@@ -63,8 +64,7 @@ async def api_upload(file: UploadFile = File(...)):
         return {"ok": False, "message": "不支持的文件格式"}
     dest = WALLPAPER_DIR / file.filename
     content = await file.read()
-    with open(dest, "wb") as f:
-        f.write(content)
+    await asyncio.to_thread(dest.write_bytes, content)
     ftype = "image" if ext in IMAGE_EXTS else "video"
     return {"ok": True, "name": file.filename, "type": ftype}
 

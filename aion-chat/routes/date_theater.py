@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
 from chat_runtime import CLI_STATUS_PREFIX, stream_ai
+from background_tasks import spawn_background_task
 from config import visible_models, load_worldbook
 from database import get_db
 from date_theater import (
@@ -595,7 +596,7 @@ async def send_message(session_id: str, body: DateSendRequest):
                     pass
             await q.put({"type": "done"})
 
-    asyncio.create_task(_bg_generate())
+    spawn_background_task(_bg_generate())
 
     async def generate():
         while True:

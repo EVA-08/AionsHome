@@ -175,7 +175,7 @@ class KitchenTests(KitchenFixture):
             await self.k.confirm_menu(first['id'],meal='lunch',expected_updated_at=first['updated_at'])
         table=await self.k.confirm_menu(changed['id'],meal='lunch')
         other=await self.k.save_menu({'meals':[{**meal,'name':'另一位的午餐'}]},actor='aion',epoch=epoch)
-        new_table=await self.k.confirm_menu(other['id'],meal='lunch')
+        await self.k.confirm_menu(other['id'],meal='lunch')
         with self.assertRaises(ValueError):
             await self.k.remove_menu(table['id'],meal='lunch',expected_updated_at=table['updated_at'])
         with self.assertRaises(ValueError):

@@ -31,7 +31,8 @@ from urllib.request import Request, urlopen
 
 try:
     import ctypes.wintypes as wintypes
-except Exception:  # pragma: no cover - non-Windows fallback
+except Exception:
+    # pragma: no cover - non-Windows fallback
     wintypes = None
 
 try:

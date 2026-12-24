@@ -253,7 +253,6 @@ async def maybe_compress_history(sid: str):
 
     # 需要压缩的部分 vs 保留的部分
     to_compress = history[:-KEEP_RECENT]
-    to_keep = history[-KEEP_RECENT:]
 
     # 构建待压缩文本（包含已有摘要）
     parts = []

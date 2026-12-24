@@ -13,6 +13,7 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field, ValidationError
 
 from config import THEATER_TTS_CACHE_DIR, UPLOADS_DIR
+from background_tasks import spawn_background_task
 from database import get_db
 from chat_runtime import stream_ai, CLI_STATUS_PREFIX
 from stream_safety import consume_safe_stream, StreamActivity, THEATER_STREAM_POLICY
@@ -603,6 +604,8 @@ async def summarize(c, *, include_images=False):
         if c.get('summary') and not plan_images:
             return c['summary']
         prompt = '仅根据已写正文，记录已发生事件、人物当前关系/位置/知情范围、未解伏笔，600字以内。'
+        cast = []
+        names = ''
         if plan_images:
             cast, names = await cast_text(book)
             prompt += (f'同时按正文顺序选择1至4个不同场景配图。人物：{names}\n'
@@ -953,7 +956,7 @@ async def _illustrate(key, *, revision=None, scene_id=None):
 
 def queue_illustrations(key, revision, scene_id=None):
     _pictures[key] = True
-    asyncio.create_task(illustrate(key, revision=revision, scene_id=scene_id))
+    spawn_background_task(illustrate(key, revision=revision, scene_id=scene_id))
 
 
 class SceneRetry(BaseModel):

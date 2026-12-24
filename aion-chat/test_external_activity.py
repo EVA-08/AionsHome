@@ -53,7 +53,6 @@ class ExternalActivityTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('直接交流',context)
 
     async def test_qq_output_is_separated_and_invalid_output_never_sent(self):
-        from qq_social.context import generate_reply
         from qq_social.service import Service
         from qq_social.store import Store
         store=Store(Path(self.tmp.name)/'qq.db')

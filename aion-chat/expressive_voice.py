@@ -157,6 +157,7 @@ async def _produce(identity, data, manager, autoplay):
     table, sender = identity
     msg_id = data['id']
     path = None
+    clip = None
     try:
         # Claim persistently: duplicate events and reconnects must never re-bill.
         async with get_db() as db:
@@ -198,18 +199,18 @@ async def _produce(identity, data, manager, autoplay):
             await manager.send_tts_event({'type': 'tts_chunk', 'data': payload})
             await manager.send_tts_event({'type': 'tts_done', 'data': payload})
     except asyncio.CancelledError:
-        if 'clip' in locals() and clip and clip.get('status') == 'ready':
+        if clip and clip.get('status') == 'ready':
             # Cancelling auto-play must not destroy the committed replay attachment.
             raise
         if path:
             path.unlink(missing_ok=True)
-        if 'clip' in locals() and clip:
+        if clip:
             clip.update(status='cancelled', error='本次语音已取消，未自动重试。')
             await _update_clip(table, data, clip, manager, notify=False)
         raise
     except Exception as exc:
         log.warning('Expressive voice skipped: %s', type(exc).__name__)
-        if 'clip' in locals() and clip and clip.get('status') != 'ready':
+        if clip and clip.get('status') != 'ready':
             clip.update(status='failed', error=str(exc) if isinstance(exc, ValueError) else '语音未完成，请检查配置、网络和官方用量；未自动重试。')
             await _update_clip(table, data, clip, manager)
 

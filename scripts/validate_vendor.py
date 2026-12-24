@@ -106,7 +106,8 @@ def _entry_versions(entries: list[dict[str, object]]) -> dict[str, set[Version]]
             versions.setdefault(str(entry["name"]), set()).add(
                 Version(str(entry["version"]))
             )
-        except Exception:  # invalid version is reported by the field check
+        except Exception:
+            # invalid version is reported by the field check
             pass
     return versions
 

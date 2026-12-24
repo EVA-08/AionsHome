@@ -13,11 +13,15 @@ import threading
 import time
 import urllib.request
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from config import SCREENSHOTS_DIR, save_cam_config
 from ws import manager
 
 from .types import resolve_monitor_cam as _monitor_cam
+
+if TYPE_CHECKING:
+    import numpy as np
 
 
 def _is_readable_camera_frame(frame) -> bool:
@@ -125,7 +129,7 @@ class CaptureMixin:
             if not self._verify_camera(max_wait=10):
                 if self.cap:
                     try: self.cap.release()
-                    except: pass
+                    except Exception: pass
                     self.cap = None
                 print(f"[Camera] 摄像头 index={idx} 打开失败")
                 return False
@@ -150,6 +154,7 @@ class CaptureMixin:
             if self._cancel_verify:
                 print("[Camera] 验证被取消")
                 return False
+            ret, frame = False, None
             try:
                 ret, frame = self.cap.read()
             except Exception:
@@ -241,7 +246,7 @@ class CaptureMixin:
         if direct_ok:
             print(f"[ESP32-CAM] 直连成功: {url}")
         else:
-            print(f"[ESP32-CAM] 直连失败，将依赖 App 桥接")
+            print("[ESP32-CAM] 直连失败，将依赖 App 桥接")
 
         self._esp32_running = True
         self._esp32_bridge_active = not direct_ok

@@ -7,7 +7,6 @@ import gzip
 import hashlib
 import json
 import re
-import shutil
 import sys
 import zlib
 from pathlib import Path
@@ -72,7 +71,8 @@ def _encoding_for(cache, key: str) -> str:
 
 def recover(args: argparse.Namespace) -> dict:
     sys.path.insert(0, str(args.ccl_root))
-    from ccl_chromium_reader import ccl_chromium_cache as cache_module
+    # Optional external dependency supplied through --ccl-root.
+    from ccl_chromium_reader import ccl_chromium_cache as cache_module  # pyright: ignore[reportMissingImports]
 
     cache_class = cache_module.guess_cache_class(args.cache_dir)
     if cache_class is None:

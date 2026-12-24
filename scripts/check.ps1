@@ -102,6 +102,33 @@ if ($LASTEXITCODE -ne 0) {
     exit 2
 }
 
+& $Python -c 'import importlib.util as u, sys
+sys.exit(0 if u.find_spec("ruff") and u.find_spec("pyright") else 1)'
+if ($LASTEXITCODE -ne 0) {
+    Write-Host 'check.ps1: ruff and pyright are required (see aion-chat/requirements-lint.txt).' -ForegroundColor Red
+    exit 2
+}
+
+Write-Host '==> Ruff'
+Push-Location -LiteralPath $repoRoot
+try {
+    & $Python -m ruff check .
+    $ruffStatus = $LASTEXITCODE
+    if ($ruffStatus -ne 0) {
+        Write-Host ("check.ps1: ruff failed (exit {0})." -f $ruffStatus) -ForegroundColor Red
+        exit $ruffStatus
+    }
+    Write-Host '==> Pyright'
+    & $Python -m pyright
+    $pyrightStatus = $LASTEXITCODE
+    if ($pyrightStatus -ne 0) {
+        Write-Host ("check.ps1: pyright failed (exit {0})." -f $pyrightStatus) -ForegroundColor Red
+        exit $pyrightStatus
+    }
+} finally {
+    Pop-Location
+}
+
 $pytestArgs = @($args)
 
 Write-Host '==> Default test suite'

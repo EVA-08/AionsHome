@@ -22,13 +22,6 @@ import aiosqlite
 from config import ALBUM_IMAGES_DIR, CODEX_UPLOADS_DIR, default_model_key
 from chatroom import check_connor_online, get_chatroom_names
 from database import get_db
-from services.connor import (
-    _resolve_aion_chat_model,
-    _resolve_aion_model,
-    _resolve_connor_chat_model,
-    _resolve_connor_model,
-    _stream_connor_model,
-)
 from sync_events import broadcast_synced
 from ws import manager
 
@@ -177,7 +170,7 @@ def _collect_last_user_images(msgs: list[dict]) -> list[dict]:
             atts = m.get("attachments", [])
             if isinstance(atts, str):
                 try: atts = json.loads(atts) if atts else []
-                except: atts = []
+                except Exception: atts = []
             if atts:
                 return _attachments_to_connor_images(atts)
             break

@@ -2,6 +2,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
 from app_supervision import role_catalog
+from background_tasks import spawn_background_task
 from app_supervision_ai import state_cache as supervision_state_cache
 from app_supervision_ai import (
     list_pending_app_supervision_commands,
@@ -84,9 +85,8 @@ async def report_state(body: StateReport):
                 None,
             )
             if trigger_group and body.checkpointMinutes > 0:
-                import asyncio
                 from schedule import schedule_mgr
-                asyncio.create_task(schedule_mgr.fire_app_supervision_checkpoint(
+                spawn_background_task(schedule_mgr.fire_app_supervision_checkpoint(
                     trigger_group,
                     event_id=body.eventId,
                     checkpoint_minutes=body.checkpointMinutes,

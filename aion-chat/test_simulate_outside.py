@@ -1,5 +1,5 @@
 """模拟外出测试脚本：发送假坐标让系统认为你在三里屯"""
-import asyncio, json, sys
+import asyncio, sys
 sys.path.insert(0, ".")
 from location import load_location_config, save_location_config, process_heartbeat, load_location_status
 

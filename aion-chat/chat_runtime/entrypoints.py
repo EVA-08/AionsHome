@@ -398,7 +398,6 @@ async def _stream_ai_chunks(messages: list, model_key: str, meta: dict | None = 
     made by an adapter inside ``providers``.
     """
     # Older callers may still supply temperature; all routes use model defaults.
-    temperature = None
     if meta is None:
         meta = {}
     if include_device_context:

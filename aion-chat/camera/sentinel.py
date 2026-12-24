@@ -31,9 +31,9 @@ from .logs import (
 from .decisions import (
     build_monitor_layout_guidance,
     build_sentinel_dispatch_policy,
-    normalize_sentinel_wake_target,
+    normalize_sentinel_wake_target,  # noqa: F401 - re-exported to camera.wake / camera root
     parse_sentinel_dispatch,
-    resolve_sentinel_wake_targets,
+    resolve_sentinel_wake_targets,  # noqa: F401 - re-exported to camera.wake / camera root
 )
 from .types import resolve_monitor_cam as _monitor_cam
 
@@ -214,6 +214,7 @@ class SentinelMixin:
 
         monitoring_log = ""
         call_core = False
+        raw_text = ""
         dispatch = parse_sentinel_dispatch({}, self.cfg.get("wake_mode", "aion"))
 
         try:

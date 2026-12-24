@@ -30,5 +30,6 @@ Catalog is composed on demand from the effective config snapshot
 ### Testing
 
 Iterate with the affected pytest files from `aion-chat/`; run the full gate
-(`scripts/check.ps1` or `scripts/check.sh`) before a PR. See
+(`scripts/check.ps1` or `scripts/check.sh`, which includes Ruff + Pyright) before
+a PR. Static checks alone: `scripts/lint.ps1` or `scripts/lint.sh`. See
 `aion-chat/TESTING.md`.

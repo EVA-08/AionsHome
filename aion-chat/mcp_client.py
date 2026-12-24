@@ -86,7 +86,7 @@ def _sdk(name: str) -> Any:
 # import whenever the attribute is still ``None``.
 for _symbol_name in _MCP_SDK_SYMBOLS:
     globals().setdefault(_symbol_name, None)
-del _symbol_name
+globals().pop("_symbol_name", None)
 
 
 @asynccontextmanager

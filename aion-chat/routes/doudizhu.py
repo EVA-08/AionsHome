@@ -19,6 +19,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel
 
 from chat_runtime import CLI_STATUS_PREFIX, stream_ai
+from background_tasks import spawn_background_task
 from chatroom import build_aion_group_context, build_connor_group_context, get_chatroom_names, load_chatroom_config, resolve_aion_model_with_pool, stream_connor_cli
 from config import DATA_DIR, default_model_key, SETTINGS
 from database import get_db
@@ -1138,7 +1139,7 @@ async def ai_step():
             state["updated_at"] = time.time()
             await _apply_wallet_settlement(state)
             _save_state(state)
-            asyncio.create_task(
+            spawn_background_task(
                 _speak_ai_speech(state.get("id", ""), turn_snapshot["current_player"], str(decision.get("speech", "")), len(state.get("history", [])))
             )
             return {"ok": True, "decision": decision, "state": _public_state(state)}
@@ -1164,5 +1165,5 @@ async def announce_result():
     from services.chatroom_ai_turns import _save_msg
 
     msg = await _save_msg(room_id, "system", content, f"cm_{int(time.time() * 1000)}_ddz", attachments=attachments)
-    asyncio.create_task(_trigger_group_replies(room_id))
+    spawn_background_task(_trigger_group_replies(room_id))
     return {"ok": True, "roomId": room_id, "message": msg, "state": _public_state(state)}

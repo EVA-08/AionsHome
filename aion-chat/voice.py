@@ -14,9 +14,14 @@ stay cheap so the core app starts without the voice dependency group (#100).
 from __future__ import annotations
 
 import io, wave, time, threading, asyncio
+from typing import TYPE_CHECKING
+
 import httpx
 
 from asr import transcribe_audio
+
+if TYPE_CHECKING:
+    import numpy as np
 
 SAMPLE_RATE = 16000
 CHANNELS = 1
@@ -184,7 +189,7 @@ class VoiceWakeup:
                     frames.append(frame.copy())
                     if speech_n >= MIN_SPEECH_FRAMES:
                         recording = True
-                        print(f"[Voice] Speech detected, recording...")
+                        print("[Voice] Speech detected, recording...")
                 else:
                     speech_n = 0
                     frames.clear()
@@ -261,7 +266,7 @@ class VoiceWakeup:
                     tts_voice = self._ws_manager.get_tts_voice() or ""
 
             async with httpx.AsyncClient() as client:
-                resp = await client.post(
+                await client.post(
                     "http://127.0.0.1:8080/api/conversations/" + conv_id + "/send",
                     json={"content": text, "context_limit": 20, "fast_mode": True,
                           "tts_enabled": tts_enabled, "tts_voice": tts_voice},
@@ -298,13 +303,13 @@ class VoiceWakeup:
 
                 audio = self._record(stream, MAX_SILENCE_FRAMES)
                 if audio is None or self._stop_evt.is_set():
-                    print(f"[Voice] _record returned None (timeout or stopped)")
+                    print("[Voice] _record returned None (timeout or stopped)")
                     continue
 
-                print(f"[Voice] Got audio, sending to ASR...")
+                print("[Voice] Got audio, sending to ASR...")
                 text = self._asr(audio)
                 if not text:
-                    print(f"[Voice] ASR returned empty")
+                    print("[Voice] ASR returned empty")
                     continue
 
                 print(f"[Voice] Heard: {text}")
@@ -314,7 +319,7 @@ class VoiceWakeup:
                     continue
 
                 # ══ 唤醒成功 → 进入通话 ══
-                print(f"[Voice] Wakeup detected!")
+                print("[Voice] Wakeup detected!")
                 self.in_call = True
                 self.ai_speaking = True  # 将要播放唤醒回复
 

@@ -1,4 +1,3 @@
-import asyncio
 from unittest.mock import AsyncMock
 
 from fastapi import FastAPI
@@ -243,7 +242,6 @@ def test_host_reply_streamer_exception_becomes_error_event():
 def test_default_aion_streamer_uses_chat_runtime_and_filters_status_and_errors(monkeypatch):
     import json
 
-    import autonomy
     import chat_runtime
     from unittest.mock import patch
 

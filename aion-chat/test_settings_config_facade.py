@@ -163,7 +163,6 @@ def test_get_secret_honours_the_env_allowlist_without_writing_it_back(
 
 
 def test_existing_put_endpoint_splits_secret_and_non_secret(app_client, isolated_data_dir):
-    import config
 
     response = app_client.put(
         "/api/settings",

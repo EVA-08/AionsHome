@@ -331,7 +331,7 @@ class RepairRoomTests(unittest.TestCase):
                 messages = _happy_messages("本轮结果")
                 messages.insert(3, {"method": "item/completed", "params": {"item": {"type": "reasoning", "text": "hidden-content"}}})
                 process = _FakeProcess(messages)
-                with patch("repair_codex.asyncio.create_subprocess_exec", new_callable=AsyncMock, return_value=process) as spawn:
+                with patch("repair_codex.asyncio.create_subprocess_exec", new_callable=AsyncMock, return_value=process):
                     asyncio.run(run_codex(self.store, job, "验证", "验证"))
                 requests = process.stdin.messages
                 turn = next(m["params"] for m in requests if m.get("method") == "turn/start")

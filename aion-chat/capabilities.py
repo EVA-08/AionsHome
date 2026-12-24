@@ -16,7 +16,6 @@ from uuid import uuid4
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
-import config
 from config import DATA_DIR, DEPRECATED_MODEL_PROVIDERS, model_config, SETTINGS, UPLOADS_DIR, get_integration, get_secret, integration_enabled, update_config, update_integration
 from camera import CAM_CHECK_CMD
 from activity import is_activity_tracking_enabled

@@ -126,7 +126,7 @@ def _windows_cpu_percent(ctypes_module: object) -> float:
     ctypes = ctypes_module
 
     class FileTime(ctypes.Structure):
-        _fields_ = [("low", ctypes.c_ulong), ("high", ctypes.c_ulong)]
+        _fields_ = [("low", ctypes.c_ulong), ("high", ctypes.c_ulong)]  # noqa: RUF012 - ctypes metadata
 
         def value(self) -> int:
             return (int(self.high) << 32) | int(self.low)

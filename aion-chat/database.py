@@ -138,11 +138,11 @@ async def init_db():
         await db.execute("PRAGMA foreign_keys = ON")
         try:
             await db.execute("ALTER TABLE messages ADD COLUMN attachments TEXT DEFAULT ''")
-        except:
+        except Exception:
             pass
         try:
             await db.execute("ALTER TABLE messages ADD COLUMN starred INTEGER DEFAULT 0")
-        except:
+        except Exception:
             pass
         for col, defn in [
             ("reasoning_content", "TEXT DEFAULT ''"),
@@ -154,7 +154,7 @@ async def init_db():
         ]:
             try:
                 await db.execute(f"ALTER TABLE messages ADD COLUMN {col} {defn}")
-            except:
+            except Exception:
                 pass
         # 性能索引
         await db.execute("CREATE INDEX IF NOT EXISTS idx_messages_conv_id ON messages(conv_id, created_at)")
@@ -207,7 +207,7 @@ async def init_db():
         ]:
             try:
                 await db.execute(f"ALTER TABLE memories ADD COLUMN {col} {defn}")
-            except:
+            except Exception:
                 pass
         await db.execute("UPDATE memories SET compression_stage=1 WHERE type='seeky_compressed' AND COALESCE(compression_stage,0)=0")
         await db.execute("""
@@ -232,7 +232,7 @@ async def init_db():
         """)
         try:
             await db.execute("ALTER TABLE daily_memory_compress_reviews ADD COLUMN target TEXT NOT NULL DEFAULT 'both'")
-        except:
+        except Exception:
             pass
         await db.execute("CREATE INDEX IF NOT EXISTS idx_daily_memory_compress_reviews_created ON daily_memory_compress_reviews(created_at DESC)")
         await db.execute("""
@@ -322,7 +322,7 @@ async def init_db():
         ]:
             try:
                 await db.execute(f"ALTER TABLE schedules ADD COLUMN {col} {defn}")
-            except:
+            except Exception:
                 pass
         # ── 快捷备忘录（与长期 AI 记忆隔离） ──
         await db.execute("""
@@ -366,7 +366,7 @@ async def init_db():
         """)
         try:
             await db.execute("ALTER TABLE moments ADD COLUMN attachments TEXT DEFAULT '[]'")
-        except:
+        except Exception:
             pass
         await db.execute("CREATE INDEX IF NOT EXISTS idx_moments_created ON moments(created_at DESC)")
         await db.execute("""
@@ -465,7 +465,7 @@ async def init_db():
         # 迁移：为 book_annotations 添加 annotator 字段（aion/connor）
         try:
             await db.execute("ALTER TABLE book_annotations ADD COLUMN annotator TEXT DEFAULT 'aion'")
-        except:
+        except Exception:
             pass
         # 迁移：去掉旧的 UNIQUE(book_id, chapter_index, segment_index) 约束
         # SQLite 不支持 DROP CONSTRAINT，需要重建表
@@ -527,11 +527,11 @@ async def init_db():
         # 迁移：为 book_highlights 添加 annotator 和 connor_answer 字段
         try:
             await db.execute("ALTER TABLE book_highlights ADD COLUMN annotator TEXT DEFAULT 'aion'")
-        except:
+        except Exception:
             pass
         try:
             await db.execute("ALTER TABLE book_highlights ADD COLUMN connor_answer TEXT DEFAULT ''")
-        except:
+        except Exception:
             pass
         # ── 小剧场对话表 ──
         await db.execute("""
@@ -560,7 +560,7 @@ async def init_db():
         """)
         try:
             await db.execute("ALTER TABLE theater_messages ADD COLUMN reasoning_content TEXT DEFAULT ''")
-        except:
+        except Exception:
             pass
         await db.execute("CREATE INDEX IF NOT EXISTS idx_theater_msg_conv ON theater_messages(conv_id, created_at)")
         await db.execute("""
@@ -588,7 +588,7 @@ async def init_db():
             )
         """)
         await db.execute("CREATE INDEX IF NOT EXISTS idx_date_sessions_updated ON date_sessions(updated_at DESC)")
-        for col_name, ddl in (
+        for _col_name, ddl in (
             ("prompt", "ALTER TABLE date_sessions ADD COLUMN prompt TEXT DEFAULT ''"),
             ("outline", "ALTER TABLE date_sessions ADD COLUMN outline TEXT DEFAULT ''"),
             ("opening", "ALTER TABLE date_sessions ADD COLUMN opening TEXT DEFAULT ''"),
@@ -598,7 +598,7 @@ async def init_db():
         ):
             try:
                 await db.execute(ddl)
-            except:
+            except Exception:
                 pass
         await migrate_schedule_history(db)
         await db.execute("""
@@ -629,7 +629,7 @@ async def init_db():
         # gifts 表新增字段（向后兼容迁移）
         try:
             await db.execute("ALTER TABLE gifts ADD COLUMN sender TEXT DEFAULT 'aion'")
-        except:
+        except Exception:
             pass
         # ── 基金持仓表 ──
         await db.execute("""
@@ -659,7 +659,7 @@ async def init_db():
         """)
         try:
             await db.execute("ALTER TABLE playground_logs ADD COLUMN summary TEXT DEFAULT ''")
-        except:
+        except Exception:
             pass
         await db.execute("CREATE INDEX IF NOT EXISTS idx_playground_logs_created ON playground_logs(created_at DESC)")
         # ── 聊天室房间表 ──
@@ -699,7 +699,7 @@ async def init_db():
         ]:
             try:
                 await db.execute(f"ALTER TABLE chatroom_messages ADD COLUMN {col} {defn}")
-            except:
+            except Exception:
                 pass
         await db.execute("CREATE INDEX IF NOT EXISTS idx_chatroom_msg_room ON chatroom_messages(room_id, created_at)")
         from peer_dm import init_storage as init_peer_dm
@@ -742,7 +742,7 @@ async def init_db():
         ]:
             try:
                 await db.execute(f"ALTER TABLE persona_evolution_runs ADD COLUMN {col} {defn}")
-            except:
+            except Exception:
                 pass
         await db.execute("""
             CREATE TABLE IF NOT EXISTS persona_evolution_items (
@@ -785,23 +785,23 @@ async def init_db():
         await db.execute("CREATE INDEX IF NOT EXISTS idx_chatroom_mem_scope ON chatroom_memories(scope)")
         try:
             await db.execute("ALTER TABLE chatroom_memories ADD COLUMN source_msg_id TEXT")
-        except:
+        except Exception:
             pass
         try:
             await db.execute("ALTER TABLE chatroom_memories ADD COLUMN memory_kind TEXT DEFAULT 'long_term'")
-        except:
+        except Exception:
             pass
         try:
             await db.execute("ALTER TABLE chatroom_memories ADD COLUMN compression_stage INTEGER DEFAULT 0")
-        except:
+        except Exception:
             pass
         try:
             await db.execute("ALTER TABLE chatroom_memories ADD COLUMN evidence_summary TEXT DEFAULT ''")
-        except:
+        except Exception:
             pass
         try:
             await db.execute("ALTER TABLE chatroom_memories ADD COLUMN evidence_detail_level TEXT DEFAULT 'summary'")
-        except:
+        except Exception:
             pass
         for col, defn in [
             ("archive_state", "TEXT DEFAULT 'active'"),
@@ -814,7 +814,7 @@ async def init_db():
         ]:
             try:
                 await db.execute(f"ALTER TABLE chatroom_memories ADD COLUMN {col} {defn}")
-            except:
+            except Exception:
                 pass
         await db.execute(
             "UPDATE chatroom_memories SET memory_kind='daily' "
@@ -886,7 +886,7 @@ async def init_db():
         ]:
             try:
                 await db.execute(f"ALTER TABLE wishes ADD COLUMN {col} {defn}")
-            except:
+            except Exception:
                 pass
         await db.execute("CREATE INDEX IF NOT EXISTS idx_wishes_status ON wishes(status, created_at DESC)")
         await db.execute("CREATE INDEX IF NOT EXISTS idx_wishes_author_status ON wishes(author, status, created_at DESC)")

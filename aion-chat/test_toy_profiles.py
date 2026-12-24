@@ -37,7 +37,6 @@ def test_selection_limits_prompts_and_invalidates_old_reply(isolated_data_dir, m
 
 def test_selection_api_persists_and_rejects_unknown_profile(isolated_data_dir):
     import config
-    import toy_profiles
     from main import app
     from fastapi.testclient import TestClient
     config.update_config({'toy_profile': 'sosexy'})
@@ -81,7 +80,6 @@ def test_ankni_validation_and_stop_priority(monkeypatch):
 
 def test_custom_phases_survive_settings_reload(isolated_data_dir):
     import config
-    import toy_profiles
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from routes.capabilities import router

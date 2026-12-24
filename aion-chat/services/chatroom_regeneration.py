@@ -10,7 +10,6 @@ imports no FastAPI types and contains no SQL.
 from __future__ import annotations
 
 import asyncio
-import json
 import time
 
 from active_window_state import record_chatroom_active

@@ -7,10 +7,6 @@ from pydantic import BaseModel
 
 from chatroom import load_chatroom_config
 from services import chatroom_ambient_voice, chatroom_settings
-from services.chatroom_settings import (
-    apply_config_update as _apply_config_update,
-    public_config as _public_chatroom_config,
-)
 from sync_events import broadcast_synced
 from ws import manager
 

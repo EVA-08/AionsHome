@@ -6,6 +6,7 @@ import json
 import logging
 from pathlib import Path
 import sqlite3
+from typing import ClassVar
 from urllib.parse import urlsplit, urlunsplit
 from uuid import uuid4
 
@@ -80,7 +81,7 @@ class OutboundFriends:
 
 
 class OutboundBoard:
-    TOOL_NAMES = {"list_message_threads", "read_message_thread", "start_message_thread",
+    TOOL_NAMES: ClassVar[set[str]] = {"list_message_threads", "read_message_thread", "start_message_thread",
                   "reply_message_thread", "close_message_thread"}
 
     def __init__(self, friends: OutboundFriends, database: Database) -> None:

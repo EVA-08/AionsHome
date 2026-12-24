@@ -237,7 +237,6 @@ class CodexCliChatContractTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_cancel_event_terminates_stream_and_records_cancelled(self):
         closed = asyncio.Event()
-        gate = asyncio.Event()
         sink = CollectingUsageSink()
         registry = _registry(_factory([CliEvent("text_delta", text="first")], on_close=closed), sink)
         cancel_event = asyncio.Event()
@@ -411,7 +410,8 @@ class CliTransportBoundaryTests(unittest.IsolatedAsyncioTestCase):
             "assert 'config' not in sys.modules, 'config imported';"
             "print('ok')"
         )
-        result = subprocess.run(
+        result = await asyncio.to_thread(
+            subprocess.run,
             [sys.executable, "-I", "-c", code],
             capture_output=True,
             text=True,

@@ -8,7 +8,6 @@ from typing import Any
 import config
 from expressive_voice_markup import LEGACY_OPEN, OPEN, VOICE_SPAN
 from providers import ProviderError, build_registry
-from providers.search.tavily import TAVILY_EXTRACT_URL, TAVILY_SEARCH_URL
 WEB_SEARCH_CMD_PATTERN = re.compile(r"\[WEB_SEARCH\s*[：:]\s*([^\]]+)\]", re.IGNORECASE)
 WEB_EXTRACT_CMD_PATTERN = re.compile(r"\[WEB_EXTRACT\s*[：:]\s*([^\]]+)\]", re.IGNORECASE)
 _WEB_CMD_START_RE = re.compile(

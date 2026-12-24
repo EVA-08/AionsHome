@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from email.parser import BytesParser
 from email.policy import default
 from pathlib import Path
+from typing import ClassVar
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -83,7 +84,7 @@ def preset_env(presets, *, provider="existing", active_id="default", extra=None)
 
 class FakeImageGenResponse:
     status_code = 200
-    headers = {}
+    headers: ClassVar[dict] = {}
 
     def raise_for_status(self):
         return None

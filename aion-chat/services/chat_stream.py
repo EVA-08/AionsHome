@@ -46,7 +46,7 @@ from ws import manager
 
 MOMENT_CMD_PATTERN = re.compile(r'\[MOMENT:(.+?)(?:\|(true|false))?\]')
 MEMORY_CMD_PATTERN = re.compile(
-    r'\[\s*M[​‌‍﻿]*E[​‌‍﻿]*M[​‌‍﻿]*O[​‌‍﻿]*R[​‌‍﻿]*Y\s*[：:]\s*([^\]]+)\]',
+    r'\[\s*M[\u200b\u200c\u200d\ufeff]*E[\u200b\u200c\u200d\ufeff]*M[\u200b\u200c\u200d\ufeff]*O[\u200b\u200c\u200d\ufeff]*R[\u200b\u200c\u200d\ufeff]*Y\s*[：:]\s*([^\]]+)\]',
     re.IGNORECASE,
 )
 SELFIE_CMD_PATTERN = re.compile(r'\[SELFIE:\s*([^\]]+)\]')

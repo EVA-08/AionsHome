@@ -8,6 +8,7 @@ import time
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
+from typing import ClassVar
 from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
@@ -183,7 +184,7 @@ class ImageStudioTests(unittest.IsolatedAsyncioTestCase):
             # Gemini mocked HTTP response even though SETTINGS has codex + custom OpenAI API
             class FakeResp:
                 status_code = 200
-                headers = {}
+                headers: ClassVar[dict] = {}
                 def raise_for_status(self): return None
                 async def aread(self):
                     import json as _json

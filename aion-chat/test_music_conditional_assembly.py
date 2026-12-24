@@ -14,7 +14,6 @@ is genuinely not installed.
 from __future__ import annotations
 
 import ast
-import asyncio
 import importlib.util
 import subprocess
 import sys

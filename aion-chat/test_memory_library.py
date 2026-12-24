@@ -1,5 +1,4 @@
 """Small integration checks for the shared memory manager (temporary database only)."""
-import json
 import tempfile
 import unittest
 from pathlib import Path

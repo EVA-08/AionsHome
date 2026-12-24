@@ -84,7 +84,7 @@ class WebCardStreamTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_disabled_switch_omits_guidance_edits_and_new_cards_for_both_actors(self):
         from chat_web_cards import split_reply
-        from capabilities import CAPABILITY_SETTINGS_KEY, SETTINGS, capabilities_payload
+        from capabilities import CAPABILITY_SETTINGS_KEY, capabilities_payload
         from context_builder import render_merged_timeline
         raw = '前文' + STAR + '后文'
         body, card = split_reply(raw)

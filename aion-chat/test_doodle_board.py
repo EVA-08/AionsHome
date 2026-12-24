@@ -371,7 +371,7 @@ def test_undo_delete_and_redo_stack_plus_http(tmp_path: Path, monkeypatch: pytes
     isolated = db_mod.DoodleBoardStore(tmp_path / "redo_doodle")
     board = isolated.get_or_create_active_board()
 
-    s1 = isolated.add_item(board["id"], "stroke", "user", {"points": [[10, 10], [80, 80]]})
+    isolated.add_item(board["id"], "stroke", "user", {"points": [[10, 10], [80, 80]]})
     connor_note = isolated.add_item(board["id"], "note", "connor", {"text": "Connor的便签", "x": 300, "y": 300})
 
     # Accidentally delete Connor's note -> redo restores it with original author & id.

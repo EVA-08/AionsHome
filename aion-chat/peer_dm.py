@@ -135,6 +135,8 @@ async def _continue(exchange):
                 if not row or not row[1] or row[0] >= MAX_MESSAGES:
                     return
                 count, actor, opener = row
+                transcript = []
+                used_model = ""
                 if count:
                     transcript = await db.execute_fetchall(
                         "SELECT id,sender,content FROM chatroom_messages WHERE room_id=? AND id GLOB ? ORDER BY id",

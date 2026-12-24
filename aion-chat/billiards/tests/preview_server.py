@@ -16,7 +16,6 @@ sys.modules['chatroom'] = chatroom
 
 from billiards import service
 from billiards.routes import install
-from billiards.companionship import append_message
 
 tmp = tempfile.TemporaryDirectory(prefix='aions-billiards-qa-')
 service._service = service.BilliardsService(Path(tmp.name), companionship=False)

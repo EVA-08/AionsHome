@@ -407,7 +407,6 @@ class PostSentinelTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data['last_error'], '')
 
     async def test_background_luna_does_not_wait_for_busy_chat_slots(self):
-        import chat_runtime
         from types import SimpleNamespace
         async def stream(*args, **kwargs):
             yield SimpleNamespace(kind='text_delta', text='{"updates":[],"state":null}')

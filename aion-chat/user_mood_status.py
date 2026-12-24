@@ -9,7 +9,7 @@ from typing import Any
 import aiosqlite
 
 import config
-from config import DB_PATH, SETTINGS, update_config
+from config import DB_PATH, update_config
 
 
 HISTORY_LIMIT = 20

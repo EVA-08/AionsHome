@@ -9,7 +9,7 @@ from pydantic import BaseModel
 import httpx
 
 from music import search_songs, get_song_detail, get_audio_url
-from music_commands import MUSIC_CMD_PATTERN
+from music_commands import MUSIC_CMD_PATTERN  # noqa: F401 - shared command pattern identity
 
 router = APIRouter()
 

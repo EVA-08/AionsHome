@@ -125,7 +125,8 @@ def missing_modules(
     for module in group.modules:
         try:
             present = bool(probe(module))
-        except Exception:  # any probe failure is reported as "not installed"
+        except Exception:
+            # any probe failure is reported as "not installed"
             present = False
         if not present:
             missing.append(module)

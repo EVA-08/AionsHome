@@ -11,7 +11,6 @@ from typing import Optional
 import aiosqlite
 import config
 from database import get_db
-from ws import manager
 from fund import (
     load_fund_config,
     run_fund_analysis, fetch_only,

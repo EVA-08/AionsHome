@@ -4,14 +4,14 @@
 """
 
 import json, time, asyncio, uuid
-from datetime import datetime
 from typing import Optional, List
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from config import default_model_key, DATA_DIR, SETTINGS, THEATER_TTS_CACHE_DIR, THEATER_TTS_SEGMENT_DELETE_DELAY_SECONDS
+from config import default_model_key, DATA_DIR, THEATER_TTS_CACHE_DIR, THEATER_TTS_SEGMENT_DELETE_DELAY_SECONDS
+from background_tasks import spawn_background_task
 from database import get_db
 from ws import manager
 import theater_studio
@@ -706,7 +706,7 @@ async def send_message(conv_id: str, body: MsgCreate):
                     _unregister_theater_tts(ai_msg_id, tts_streamer)
             await _q.put({"type": "done"})
 
-    asyncio.create_task(_bg_generate())
+    spawn_background_task(_bg_generate())
 
     async def generate():
         while True:
@@ -883,7 +883,7 @@ async def regenerate_message(conv_id: str, body: TheaterRegenerateRequest,
                     _unregister_theater_tts(ai_msg_id, tts_streamer)
             await _q.put({"type": "done"})
 
-    asyncio.create_task(_bg_generate())
+    spawn_background_task(_bg_generate())
 
     async def generate():
         while True:

@@ -341,7 +341,7 @@ async def _run_seeky_interaction(actor: str) -> dict:
 
 
 async def _run_home_group_tease(actor: str, result: dict, items: list[dict], text: str) -> dict | None:
-    from services.chatroom_ai_turns import _load_room_and_messages, _reply_aion, _reply_connor, _save_msg
+    from services.chatroom_ai_turns import _load_room_and_messages, _reply_aion, _reply_connor
 
     room_id = await autonomy._latest_group_room_id()
     if not room_id:
@@ -785,7 +785,7 @@ async def _run_wish_pool(actor: str) -> dict:
     if song_prompt:
         visible_response = clean_song_visible_reply(visible_response)
     if not visible_response:
-        visible_response = f"我刚刚打捞起了你的愿望，先让我认真试试看。"
+        visible_response = "我刚刚打捞起了你的愿望，先让我认真试试看。"
 
     force_private = wish.get("visibility") == "private"
     card = _wish_fulfillment_attachment(wish, "active", actor)
@@ -902,6 +902,7 @@ async def _run_wish_pool(actor: str) -> dict:
 
     if music_keyword:
         songs = []
+        get_audio_url = None
         try:
             # Call-site import: the optional music group may be missing (#102).
             from music import get_audio_url, search_songs
@@ -911,7 +912,7 @@ async def _run_wish_pool(actor: str) -> dict:
             songs = []
         completed = bool(songs)
         attachments = [card]
-        if songs:
+        if songs and get_audio_url is not None:
             song = songs[0]
             try:
                 song["audio_url"] = get_audio_url(song["id"])

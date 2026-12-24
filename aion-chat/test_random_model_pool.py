@@ -1,4 +1,3 @@
-import sqlite3
 import tempfile
 import unittest
 from contextlib import asynccontextmanager
@@ -7,12 +6,10 @@ from unittest.mock import AsyncMock, patch
 
 import aiosqlite
 import chatroom
-import database
 from repositories.chat_repository import insert_private_assistant_message
 from routes.chatroom import ai_turns as chatroom_turn_routes
 from services import connor as connor_service
 from routes.chatroom import memory as chatroom_memory_routes
-from services import connor as connor_service
 import services.chat_attachments as chat_attachments_service
 from services import chatroom_ai_turns as chatroom_turn_service
 from services import chatroom_replies as chatroom_reply_service
@@ -532,7 +529,6 @@ class PlanARandomPoolAndBadgeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_other_plan_a_modules_use_random_pool(self):
         import doodle_board_ai
-        import kitchen_chat
         import peer_dm
         from routes import book as book_routes
         from routes import moments as moments_routes

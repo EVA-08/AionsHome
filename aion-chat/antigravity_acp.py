@@ -10,6 +10,7 @@ import shutil
 import tempfile
 import time
 from collections.abc import Mapping
+from background_tasks import spawn_background_task
 from pathlib import Path
 
 import antigravity_cli as agy
@@ -346,7 +347,7 @@ class _Worker:
 
 def _schedule_idle_close(target, token):
     if _worker is target and target.idle_token == token:
-        asyncio.create_task(_close_idle_worker(target, token))
+        spawn_background_task(_close_idle_worker(target, token))
 
 
 async def _close_idle_worker(target, token):

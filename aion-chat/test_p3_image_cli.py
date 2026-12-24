@@ -23,7 +23,6 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import album
 import image_gen
 from album import AlbumStore
 from providers import (
@@ -484,7 +483,8 @@ class CliImageTransportTests(unittest.IsolatedAsyncioTestCase):
             "assert 'flowai_image_gen' not in sys.modules, 'flowai_image_gen imported';"
             "print('ok')"
         )
-        result = subprocess.run(
+        result = await asyncio.to_thread(
+            subprocess.run,
             [sys.executable, "-I", "-c", code],
             capture_output=True,
             text=True,

@@ -60,14 +60,14 @@ from services import chatroom_connor
 from services.chat_commands import process_home_commands as _process_home_commands
 from services.chatroom_messages import save_message
 from services.chatroom_turn_helpers import (
-    _append_system_message_attachment,
+    _append_system_message_attachment,  # noqa: F401 - re-exported facade
     _chatroom_sys_msg,
-    _complete_chatroom_memory_search_status,
-    _luckin_attachments_from_triggered,
-    _music_attachments_from_triggered,
-    _render_recent_room_messages_for_ai,
+    _complete_chatroom_memory_search_status,  # noqa: F401 - re-exported facade
+    _luckin_attachments_from_triggered,  # noqa: F401 - re-exported facade
+    _music_attachments_from_triggered,  # noqa: F401 - re-exported facade
+    _render_recent_room_messages_for_ai,  # noqa: F401 - re-exported facade
     _save_main_memory_from_chatroom,
-    _toy_attachments_from_triggered,
+    _toy_attachments_from_triggered,  # noqa: F401 - re-exported facade
 )
 from services.chatroom_turn_stream import (
     TRANSFER_CMD_PATTERN,
@@ -513,7 +513,7 @@ async def _process_chatroom_commands(
 
     # ── 钱包转账（AI 侧） ──
     transfer_matches = TRANSFER_CMD_PATTERN.findall(full_text)
-    for t_recipient, t_amount_str in transfer_matches:
+    for _t_recipient, t_amount_str in transfer_matches:
         try:
             t_val = float(t_amount_str)
             if t_val > 0:

@@ -27,6 +27,8 @@ try:
     _RequiredResult.model_validate({"value": "not-an-integer"})
 except ValidationError as error:
     INSTALLED_PYDANTIC_VALIDATION_ERROR = error
+else:
+    raise AssertionError("pydantic validation should reject a non-integer value")
 
 
 def test_ephemeral_connection_never_persists_bearer_key(

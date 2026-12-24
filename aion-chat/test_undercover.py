@@ -178,7 +178,7 @@ class UndercoverApiTests(unittest.IsolatedAsyncioTestCase):
         api._thinking = None
 
     async def test_seeky_ai_step_is_stateless_and_retries_forbidden_word(self):
-        res = await self.api.new_game(self.api.NewUndercover(include_seeky=True, with_blank=False, category="food"))
+        await self.api.new_game(self.api.NewUndercover(include_seeky=True, with_blank=False, category="food"))
         state = self.api._load()
         state["roles"] = {"user": "civilian", "aion": "civilian", "connor": "undercover", "seeky": "civilian"}
         state["words"] = {"user": "奶茶", "aion": "奶茶", "connor": "咖啡", "seeky": "奶茶"}

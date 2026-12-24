@@ -40,7 +40,7 @@ def read_monitor_logs(date_str: str = None) -> list:
             if line:
                 try:
                     entries.append(json.loads(line))
-                except:
+                except Exception:
                     pass
     return entries
 
@@ -65,7 +65,7 @@ def read_logs_since(since_ts: float) -> list:
                     entry = json.loads(line)
                     if entry.get("timestamp", 0) >= since_ts:
                         result.append(entry)
-                except:
+                except Exception:
                     pass
     return result
 
@@ -78,7 +78,7 @@ def cleanup_old_logs(keep_days: int = 3):
             file_date = datetime.date.fromisoformat(logfile.stem)
             if file_date < cutoff:
                 logfile.unlink()
-        except:
+        except Exception:
             pass
 
 

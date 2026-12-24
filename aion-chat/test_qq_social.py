@@ -166,10 +166,8 @@ class QQContextTests(unittest.TestCase):
 class QQProviderTests(unittest.IsolatedAsyncioTestCase):
     async def test_qq_calls_agy_and_vertex_through_their_existing_providers(self):
         from unittest.mock import patch
-        import chat_runtime
         from chat_runtime import entrypoints as chat_entrypoints
         from qq_social.context import call_model
-        from stream_safety import StreamActivity
 
         from providers import StatusChunk, TextChunk
 
@@ -840,7 +838,6 @@ class QQManagementTests(unittest.TestCase):
             self.assertEqual(home, {'aion_model':'home-c', 'connor_model':'home-c'})
 
     def test_stopped_connection_survives_worker_restart_until_manual_connect(self):
-        import json
         from unittest.mock import patch
         from fastapi.testclient import TestClient
         from qq_social.worker import create_app
@@ -1016,7 +1013,6 @@ class QQCredentialSetupTests(unittest.TestCase):
         self.assertFalse(Store(self.directory/'social.db').settings()['enabled'])
 
     def test_worker_reloads_changed_credentials_without_restarting_home(self):
-        import json
         from unittest.mock import patch
         from fastapi.testclient import TestClient
         from qq_social.worker import create_app

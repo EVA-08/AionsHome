@@ -11,7 +11,6 @@ import asyncio
 import logging
 import re
 import time
-from calendar import monthrange
 from datetime import datetime, timedelta
 from typing import Iterable
 
@@ -20,6 +19,7 @@ import aiosqlite
 from chat_runtime import simple_ai_call
 from config import model_catalog_entries, is_model_deprecated, load_worldbook
 from database import get_db
+from background_tasks import spawn_background_task
 
 
 DAY_START_HOUR = 5
@@ -1183,7 +1183,7 @@ async def create_calendar_compression_job(
     _ACTIVE_JOB_TASKS[job_id] = task
     def done(_task):
         _ACTIVE_JOB_TASKS.pop(job_id, None)
-        asyncio.create_task(_notify_job_changed(target))
+        spawn_background_task(_notify_job_changed(target))
     task.add_done_callback(done)
     await _notify_job_changed(target)
     return {

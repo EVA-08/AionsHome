@@ -2,14 +2,13 @@
 高德地图定位模块：坐标转换、距离计算、高德 API 调用、状态机管理、哨兵联动
 """
 
-import json, time, math, asyncio, re
-from pathlib import Path
+import json, time, math, re
 
 import httpx, aiosqlite
 
 from config import (
     DATA_DIR, default_model_key, SETTINGS, clear_secret, get_integration,
-    get_key, get_secret, get_sentinel_config, load_worldbook, save_chat_status,
+    get_secret, get_sentinel_config, load_worldbook, save_chat_status,
     set_secret, update_integration,
 )
 from database import get_db
@@ -567,9 +566,9 @@ async def process_heartbeat(lng: float, lat: float, accuracy: float = 0.0, is_gc
             if fresh_weather.get("live") or fresh_weather.get("forecast"):
                 weather_data = fresh_weather
                 weather_fetched_at = now
-                print(f"[Location] 轻量处理: 天气已过期，刷新天气数据")
+                print("[Location] 轻量处理: 天气已过期，刷新天气数据")
             else:
-                print(f"[Location] 轻量处理: 天气刷新失败，继续使用缓存")
+                print("[Location] 轻量处理: 天气刷新失败，继续使用缓存")
         else:
             print(f"[Location] 轻量处理: moved={moved_distance:.0f}m, 复用缓存数据")
 
@@ -667,8 +666,6 @@ async def _on_state_change(old_state: str, new_state: str, status: dict, cfg: di
     """位置状态发生变化时：更新 chat_status + 通知哨兵"""
     wb = load_worldbook()
     user_name = (wb.get("user_name") or "你").strip() or "你"
-    ai_name = (wb.get("ai_name") or "AI").strip() or "AI"
-    now_str = time.strftime("%Y年%m月%d日 %H:%M:%S")
 
     # 1. 更新 chat_status
     if new_state == "outside":

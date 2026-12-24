@@ -52,7 +52,6 @@ from services.chatroom_turn_commands import (
     _deliver_group_peer_reply,
     _luckin_attachments_from_triggered,
     _music_attachments_from_triggered,
-    _name_for_identity,
     _process_chatroom_commands,
     _toy_attachments_from_triggered,
 )
@@ -80,7 +79,6 @@ async def _generate_connor_reply(room_id, room, msgs, _q, context_limit, *, conn
     """Connor 单聊回复（Codex CLI 流式调用）"""
     if not _connor_enabled():
         return None
-    connor_label = _name_for_identity("connor")
     query_text = stamp_context or (msgs[-1]["content"] if msgs else "")
     target_user_msg_id = "" if stamp_context else latest_user_msg_id(msgs)
     allow_emoji = False if stamp_context else is_capability_enabled(EMOJI_REACTION_CAPABILITY_KEY)
@@ -371,7 +369,6 @@ async def _generate_group_replies(room_id, room, msgs, model_key, connor_model_k
 
 @_chatroom_reply_guard("aion")
 async def _reply_aion(room_id, msgs, context_limit, query_text, model_key, _q, *, tts_enabled=False, tts_voice="", digest_result=None, whisper_mode=False, ambient_context: str = "", reading_context: str = "", stamp_context: str = "", random_pool: bool = False, allow_no_reply_override: bool | None = None):
-    ai_label = _name_for_identity("aion")
     target_user_msg_id = "" if stamp_context else latest_user_msg_id(msgs)
     allow_emoji = False if stamp_context else is_capability_enabled(EMOJI_REACTION_CAPABILITY_KEY)
     allow_no_reply = (
@@ -577,7 +574,6 @@ async def _reply_aion(room_id, msgs, context_limit, query_text, model_key, _q, *
 async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_model_key="Codex", tts_enabled=False, tts_voice="", digest_result=None, whisper_mode=False, ambient_context: str = "", reading_context: str = "", stamp_context: str = "", random_pool: bool = False, allow_no_reply_override: bool | None = None):
     if not _connor_enabled():
         return None
-    connor_label = _name_for_identity("connor")
     target_user_msg_id = "" if stamp_context else latest_user_msg_id(msgs)
     allow_emoji = False if stamp_context else is_capability_enabled(EMOJI_REACTION_CAPABILITY_KEY)
     allow_no_reply = (

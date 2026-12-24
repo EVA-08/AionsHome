@@ -65,6 +65,17 @@ if ! "$python" -c 'import pytest, pytest_timeout' >/dev/null 2>&1; then
     exit 2
 fi
 
+if ! "$python" -c 'import importlib.util as u, sys; sys.exit(0 if u.find_spec("ruff") and u.find_spec("pyright") else 1)' >/dev/null 2>&1; then
+    echo "check.sh: ruff and pyright are required (see aion-chat/requirements-lint.txt)." >&2
+    exit 2
+fi
+
+echo "==> Ruff"
+(cd "$repo_root" && "$python" -m ruff check .)
+
+echo "==> Pyright"
+(cd "$repo_root" && "$python" -m pyright)
+
 # OS-level watchdog: pytest-timeout's thread mode cannot interrupt a hung
 # subprocess child (for example `node -e`), so run pytest with a hard limit.
 run_with_timeout() {

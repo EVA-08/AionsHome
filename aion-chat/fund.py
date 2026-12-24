@@ -324,8 +324,6 @@ async def run_fund_analysis(manual: bool = False):
 
     # 4. 调用 AI（复用现有聊天的上下文模式）
     wb = load_worldbook()
-    user_name = wb.get("user_name", "你")
-    ai_name = wb.get("ai_name", "AI")
 
     async with get_db() as db:
         db.row_factory = aiosqlite.Row

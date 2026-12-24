@@ -11,7 +11,6 @@ from uuid import uuid4
 
 import aiosqlite
 
-import config
 from config import SETTINGS, update_config
 from database import get_db
 

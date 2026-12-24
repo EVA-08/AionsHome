@@ -17,7 +17,7 @@ if str(ROOT) not in sys.path:
 from lounge_friends import LoungeFriendStore
 from lounge_visit import LoungeVisitResult
 from lounge_receptions import LoungeReceptionHistory
-from test_lounge_receptions import reception_path
+from test_lounge_receptions import reception_path  # noqa: F401 - pytest fixture
 
 
 ACTORS = [
@@ -166,7 +166,7 @@ class FakeCoordinator:
 
 
 @contextmanager
-def _make_route_env(tmp_path, reception_path, *, integration_enabled):
+def _make_route_env(tmp_path, reception_path, *, integration_enabled):  # noqa: F811 - pytest fixture
     store = LoungeFriendStore(tmp_path / "lounge_friends.json", clock=lambda: 10.0)
     manager = FakeMCPManager()
     repository = FakeRepository()
@@ -215,7 +215,7 @@ def _make_route_env(tmp_path, reception_path, *, integration_enabled):
 
 
 @pytest.fixture
-def route_env(tmp_path, reception_path):
+def route_env(tmp_path, reception_path):  # noqa: F811 - pytest fixture
     with _make_route_env(
         tmp_path, reception_path, integration_enabled=lambda _name: True
     ) as env:
@@ -223,7 +223,7 @@ def route_env(tmp_path, reception_path):
 
 
 @pytest.fixture
-def disabled_route_env(tmp_path, reception_path):
+def disabled_route_env(tmp_path, reception_path):  # noqa: F811 - pytest fixture
     with _make_route_env(
         tmp_path, reception_path, integration_enabled=lambda _name: False
     ) as env:

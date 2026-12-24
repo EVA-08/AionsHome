@@ -388,7 +388,7 @@ async def _save_private_message(
 
 
 async def _run_role_chat(actor: str, selected: dict | None = None) -> dict:
-    from services.chatroom_ai_turns import _load_room_and_messages, _reply_aion, _reply_connor, _save_msg
+    from services.chatroom_ai_turns import _load_room_and_messages, _reply_aion, _reply_connor
 
     selected = selected or {}
     room_id = selected.get("room_id") or await autonomy._latest_group_room_id()

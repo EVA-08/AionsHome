@@ -16,8 +16,7 @@ import aiosqlite
 from config import get_sentinel_config, load_worldbook
 from database import get_db
 from user_profile_policy import (CATEGORIES, SUBCATEGORIES, KINDS, STATUSES, PHASES, PROMPT_LIMIT,
-                                 MAX_ENTRIES, MAX_SAVED_CHARS, estimate_tokens, subcategory, relevant_fact,
-                                 category, timestamp, normalize, lifecycle, maintain, active_entries,
+                                 MAX_ENTRIES, estimate_tokens, subcategory, category, timestamp, normalize, lifecycle, maintain, active_entries,
                                  live_current_state, retires_at, render_context, unfinished_task,
                                  personalize_text, remove_manual_protection)
 from user_profile_policy import STATE_MAX_CHARS

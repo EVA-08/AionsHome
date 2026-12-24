@@ -2,7 +2,7 @@
 from contextvars import ContextVar
 from uuid import uuid4
 import config
-from config import SETTINGS, update_config
+from config import update_config
 
 
 PROFILES = ('sosexy', 'svakom', 'ankni')

@@ -1101,9 +1101,9 @@ class ScheduleManager:
         trigger_prompt += user_dynamics_block
         trigger_prompt += heart_rate_block
         if fname:
-            trigger_prompt += f"\n请根据画面内容、设备活动动态、心率摘要和之前的对话上下文，自然地回应。"
+            trigger_prompt += "\n请根据画面内容、设备活动动态、心率摘要和之前的对话上下文，自然地回应。"
         else:
-            trigger_prompt += f"\n请根据设备活动动态、心率摘要和之前的对话上下文，自然地回应。"
+            trigger_prompt += "\n请根据设备活动动态、心率摘要和之前的对话上下文，自然地回应。"
         trigger_prompt += "\n" + PEER_DM_HINT
 
         # 根据来源构建不同的上下文

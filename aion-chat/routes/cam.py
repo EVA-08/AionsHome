@@ -10,7 +10,6 @@ from pydantic import BaseModel
 from typing import Optional
 
 from config import (
-    SCREENSHOTS_DIR,
     MONITOR_LOGS_DIR,
     normalize_camera_wake_mode,
     save_cam_config,

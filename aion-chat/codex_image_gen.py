@@ -12,14 +12,14 @@ from contextlib import aclosing
 from functools import lru_cache
 
 from chat_runtime import (
-    _CODEX_SCRIPT, _build_codex_chat_command, _build_codex_chat_environment,
+    _CODEX_SCRIPT,
+    _build_codex_chat_command,
+    _build_codex_chat_environment,  # noqa: F401 - patch target used by tests
 )
 from album import save_generated_image
 from codex_app_server import CodexAppServerError, stream_codex_app_server
 from codex_image_support import (
-    REFERENCE_BYTE_LIMIT,
-    _compress_reference,
-    _prepare_reference_paths,
+    _prepare_reference_paths,  # noqa: F401 - re-exported for chatroom_image_retry
 )
 from config import integration_enabled
 from providers.cli import CliEvent, CliTransportError

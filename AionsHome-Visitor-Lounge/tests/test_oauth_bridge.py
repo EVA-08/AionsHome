@@ -4,7 +4,7 @@ import asyncio
 import base64
 import hashlib
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlparse
 
 from cryptography.fernet import Fernet
