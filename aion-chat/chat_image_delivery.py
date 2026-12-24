@@ -93,5 +93,6 @@ async def deliver_chat_image(target, prompt, is_selfie, *, sender=None, user_ref
         return await finish(error, attachments, snapshot)
     except asyncio.CancelledError:
         # Deliver the terminal update outside the stopped turn's WS event filter.
-        await asyncio.create_task(finish('画图已取消', [], event='updated'), context=contextvars.Context())
+        finish_task = asyncio.create_task(finish('画图已取消', [], event='updated'), context=contextvars.Context())
+        await finish_task
         raise

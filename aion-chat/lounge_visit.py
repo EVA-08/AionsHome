@@ -425,7 +425,7 @@ class LoungeVisitCoordinator:
                 )
                 self._require_status(ended, {"ok"})
                 status = "completed"
-        except asyncio.CancelledError:
+        except asyncio.CancelledError:  # NOSONAR - intentional interruption path
             status = "interrupted"
             reason = (
                 "request_timeout"

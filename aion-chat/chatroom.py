@@ -1652,6 +1652,6 @@ async def _connor_1v1_auto_digest_loop():
             # 总结完成后解除 armed，避免没有新消息时重复总结
             _connor_digest_armed = False
         except asyncio.CancelledError:
-            break
+            raise
         except Exception as e:
             print(f"[chatroom_auto_digest] ❌ 异常: {e}")

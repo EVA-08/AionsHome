@@ -156,10 +156,7 @@ class WeChatModeDispatcher:
             except asyncio.TimeoutError:
                 log.warning("WeChat mode shutdown drain timed out")
             task.cancel()
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
+            await asyncio.wait({task})
         self._task = None
 
     def offer(self, event: dict[str, Any]) -> bool:

@@ -225,7 +225,8 @@ def decrypt_image_bytes(data: bytes, image_item: dict[str, Any]) -> bytes:
         return data
     if len(key) != 16:
         raise ValueError("Invalid Weixin image AES key")
-    decryptor = Cipher(algorithms.AES(key), modes.ECB()).decryptor()
+    # The Weixin CDN image envelope is AES-128-ECB by protocol.
+    decryptor = Cipher(algorithms.AES(key), modes.ECB()).decryptor()  # NOSONAR
     padded = decryptor.update(data) + decryptor.finalize()
     unpadder = padding.PKCS7(128).unpadder()
     return unpadder.update(padded) + unpadder.finalize()

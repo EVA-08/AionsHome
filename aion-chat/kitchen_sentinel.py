@@ -459,7 +459,7 @@ async def _loop():
                 await kitchen.cleanup_menus(db)
                 await db.commit()
         except asyncio.CancelledError:
-            return
+            raise
         except Exception as error:
             log.warning('Kitchen worker unavailable: %s', type(error).__name__)
             await asyncio.sleep(2)

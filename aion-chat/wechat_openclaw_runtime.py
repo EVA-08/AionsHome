@@ -197,10 +197,7 @@ class OpenClawWeixinBridgeRuntime:
         if not self._task:
             return
         self._task.cancel()
-        try:
-            await self._task
-        except asyncio.CancelledError:
-            pass
+        await asyncio.wait({self._task})
         self._task = None
 
     async def _run_loop(self) -> None:

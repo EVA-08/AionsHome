@@ -713,7 +713,7 @@ class IdleAutonomyManager:
                 await asyncio.sleep(30)
                 await asyncio.gather(*(self.run_actor_once(actor, manual=False) for actor in ACTOR_IDS))
             except asyncio.CancelledError:
-                break
+                raise
             except Exception as exc:
                 print(f"[idle_autonomy] error: {exc}")
 

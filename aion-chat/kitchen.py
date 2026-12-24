@@ -156,7 +156,7 @@ def amount_value(value):
 
 
 def amount_text(number) -> str:
-    if number == .5:
+    if math.isclose(number, 0.5, rel_tol=0.0, abs_tol=1e-9):
         return '半'
     return format(number, 'g')
 

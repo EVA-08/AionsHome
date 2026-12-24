@@ -556,7 +556,7 @@ def _compile_ai_persona_sections(sections: dict, actor: str = ACTOR_MAIN_AI) -> 
 
 def _clean_section_heading(heading: str) -> str:
     label = re.sub(r"^#{1,6}\s*", "", heading or "").strip()
-    label = re.sub(r"^\*\*|\*\*$", "", label).strip()
+    label = label.removeprefix("**").removesuffix("**").strip()
     return label.lower()
 
 
@@ -1447,7 +1447,7 @@ async def persona_evolution_loop(actor: str):
             result = await run_persona_evolution(actor, trigger="scheduled", window_mode="previous")
             print(f"[persona_evolution] {actor} {result.get('status')}: {result.get('message')}")
         except asyncio.CancelledError:
-            break
+            raise
         except Exception as exc:
             print(f"[persona_evolution] {actor} scheduled error: {exc}")
             await asyncio.sleep(60)

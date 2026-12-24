@@ -24,6 +24,10 @@ MAX_UPLOAD_BYTES = 300 * 1024 * 1024
 ALLOWED_AUDIO_EXTENSIONS = {".mp3", ".m4a", ".aac", ".wav", ".flac", ".ogg"}
 
 
+def _open_binary_writer(path: Path):
+    return path.open("wb")
+
+
 def validate_audio_upload(filename: str, content_type: str, size: int) -> str:
     ext = Path(filename or "").suffix.lower()
     if ext not in ALLOWED_AUDIO_EXTENSIONS:
@@ -584,6 +588,7 @@ class MusicStationStore:
 
         temp_path = destination.with_suffix(destination.suffix + ".part")
         total = 0
+        handle = None
         try:
             async with httpx.AsyncClient(timeout=120, follow_redirects=True) as client:
                 async with client.stream("GET", url, headers={
@@ -592,16 +597,20 @@ class MusicStationStore:
                 }) as response:
                     response.raise_for_status()
                     mime_type = response.headers.get("content-type", "audio/mpeg").split(";", 1)[0]
-                    with temp_path.open("wb") as handle:
-                        async for chunk in response.aiter_bytes(64 * 1024):
-                            total += len(chunk)
-                            if total > 500 * 1024 * 1024:
-                                raise ValueError("歌曲缓存超过 500MB 限制")
-                            handle.write(chunk)
-            os.replace(temp_path, destination)
+                    handle = await asyncio.to_thread(_open_binary_writer, temp_path)
+                    async for chunk in response.aiter_bytes(64 * 1024):
+                        total += len(chunk)
+                        if total > 500 * 1024 * 1024:
+                            raise ValueError("歌曲缓存超过 500MB 限制")
+                        await asyncio.to_thread(handle.write, chunk)
+            await asyncio.to_thread(handle.close)
+            handle = None
+            await asyncio.to_thread(os.replace, temp_path, destination)
             return mime_type
         finally:
-            temp_path.unlink(missing_ok=True)
+            if handle is not None:
+                await asyncio.to_thread(handle.close)
+            await asyncio.to_thread(temp_path.unlink, missing_ok=True)
 
     async def update_trim(self, track_id: str, start_ms: int, end_ms: int) -> dict[str, Any]:
         start_ms = int(start_ms)

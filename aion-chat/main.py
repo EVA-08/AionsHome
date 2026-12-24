@@ -165,7 +165,7 @@ async def _auto_digest_loop():
             result = await auto_digest()
             print(f"[auto_digest] {result.get('message', '')}")
         except asyncio.CancelledError:
-            break
+            raise
         except Exception as e:
             print(f"[auto_digest] ❌ 异常: {e}")
 
@@ -758,9 +758,13 @@ async def websocket_endpoint(ws: WebSocket):
 
 
 if __name__ == "__main__":
+    import os
     import uvicorn
     import sys
+    # LAN access from phones is a documented feature, so all interfaces are the
+    # default; set AIONSHOME_HOST=127.0.0.1 to restrict to the local machine.
+    host = os.environ.get("AIONSHOME_HOST", "0.0.0.0").strip() or "0.0.0.0"
     if "--reload" in sys.argv:
-        uvicorn.run("main:app", host="0.0.0.0", port=8080, reload=True)
+        uvicorn.run("main:app", host=host, port=8080, reload=True)
     else:
-        uvicorn.run("main:app", host="0.0.0.0", port=8080, reload=False)
+        uvicorn.run("main:app", host=host, port=8080, reload=False)

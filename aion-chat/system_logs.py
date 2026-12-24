@@ -224,7 +224,7 @@ def logged_ai_call(provider, *, model=None):
                     entry["reasoning_content"] = meta["reasoning_content"]
             try:
                 await _publish(entry)
-            except asyncio.CancelledError:
+            except asyncio.CancelledError:  # NOSONAR - intentional interruption path
                 # Saving happens before broadcasting, even during cancellation.
                 pass
 

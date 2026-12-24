@@ -237,7 +237,8 @@ def encrypt_route_bundle(
     wrapped_key = public_key.encrypt(
         aes_key,
         padding.OAEP(
-            mgf=padding.MGF1(algorithm=hashes.SHA1()),
+            # RSA-OAEP-256-MGF1-SHA1 is the AionApp wire contract.
+            mgf=padding.MGF1(algorithm=hashes.SHA1()),  # NOSONAR
             algorithm=hashes.SHA256(),
             label=None,
         ),

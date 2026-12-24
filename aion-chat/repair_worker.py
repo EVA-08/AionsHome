@@ -27,6 +27,15 @@ def ensure_worker(store):
                          env=work_environment())
 
 
+def _launch_restarted_home(log_path: Path, base: Path, flags: int):
+    from repair_codex import work_environment
+    with log_path.open("ab") as log:
+        return subprocess.Popen([sys.executable, "-u", str(base / "main.py")], cwd=base,
+                                stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                                creationflags=flags, start_new_session=os.name != "nt",
+                                close_fds=True, env=work_environment())
+
+
 async def restart_home(store, task_id):
     import httpx
     import psutil
@@ -47,12 +56,12 @@ async def restart_home(store, task_id):
     launched = None
     if "--scheduled" not in args:
         flags = (subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == "nt" else 0
-        from repair_codex import work_environment
-        with (store.directory / "home-restart.log").open("ab") as log:
-            launched = subprocess.Popen([sys.executable, "-u", str(base / "main.py")], cwd=base,  # noqa: ASYNC220 - launch detached
-                                        stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-                                        creationflags=flags, start_new_session=os.name != "nt", close_fds=True,
-                                        env=work_environment())
+        launched = await asyncio.to_thread(
+            _launch_restarted_home,
+            store.directory / "home-restart.log",
+            base,
+            flags,
+        )
         store.runtime("home_process", json.dumps({"pid": launched.pid, "created": psutil.Process(launched.pid).create_time()}))
     async with httpx.AsyncClient(timeout=3) as client:
         for _ in range(45):
@@ -195,6 +204,8 @@ async def run(store):
         except asyncio.CancelledError:
             state = "interrupted"
             store.event(job["task_id"], "status", {"text": "已停止；已发生的修改没有自动撤销。"})
+            if asyncio.current_task() is not None and asyncio.current_task().cancelling():
+                raise
         except Exception as exc:
             state = "failed"
             store.event(job["task_id"], "error", {"text": str(exc)})

@@ -382,6 +382,7 @@ class StudioJobManager:
                 job["status"] = "cancelled"
                 job["error"] = "已取消生图"
                 job["finished_at"] = time.time()
+                raise
             except Exception as exc:
                 job["status"] = "error"
                 job["error"] = str(exc) or f"生图失败（{type(exc).__name__}）"

@@ -471,7 +471,9 @@ def test_wechat_split_switches_report_independent_readiness(app_client, isolated
     assert "wechat_last_route" not in Path(config.CONFIG_PATH).read_text(
         encoding="utf-8"
     )
-    assert wechat_runtime.state() == wechat_runtime.state()
+    runtime_state = wechat_runtime.state()
+    assert isinstance(runtime_state, dict)
+    assert runtime_state is wechat_runtime.state()
 
 
 def test_wechat_inbound_auth_reads_the_store_secret(app_client, isolated_data_dir):

@@ -714,7 +714,7 @@ async def write_chapter(key, instruction):
             raise RuntimeError('未生成正文，请重试')
         # A clean transport end does not establish that the story chapter is complete.
         await change(key, content=text, status='draft', error='', needs_review=False)
-    except asyncio.CancelledError:
+    except asyncio.CancelledError:  # NOSONAR - intentional interruption path
         await change(key, content=text, status='interrupted', error='已停止写作，可续写')
     except Exception as e:
         await change(key, content=text, status='interrupted', error=str(e)[:500])
@@ -1151,7 +1151,7 @@ async def run_speech(key, aid):
                 segment['duration'] = seconds
             audio['segments'].append(segment)
             await change(aid, segments=audio['segments'], offset=audio['offset']+len(raw))
-    except asyncio.CancelledError:
+    except asyncio.CancelledError:  # NOSONAR - intentional interruption path
         await change(aid, status='stopped')
     except Exception:
         await change(aid, status='failed', error='语音合成中断，可重试继续')

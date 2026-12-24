@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 import uuid
 from typing import Any
@@ -54,7 +55,7 @@ def normalize_duration_hours(value: Any, *, fallback: float | None = None) -> fl
         hours = float(value)
     except (TypeError, ValueError) as exc:
         raise ValueError("持续时长必须是数字") from exc
-    if hours != hours or hours < MIN_DURATION_HOURS or hours > MAX_DURATION_HOURS:
+    if math.isnan(hours) or hours < MIN_DURATION_HOURS or hours > MAX_DURATION_HOURS:
         raise ValueError(f"持续时长需在 {MIN_DURATION_HOURS:g}～{int(MAX_DURATION_HOURS)} 小时之间")
     return round(hours, 2)
 

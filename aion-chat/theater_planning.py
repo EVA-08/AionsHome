@@ -100,7 +100,7 @@ async def reply(cid, message_id):
         if not text.strip():
             raise RuntimeError('讨论未返回内容')
         await s.change(doc['id'], status='idle', error='')
-    except asyncio.CancelledError:
+    except asyncio.CancelledError:  # NOSONAR - intentional interruption path
         if await s.load('discussion_'+cid):
             await s.change('discussion_'+cid, status='interrupted', error='讨论已停止')
     except Exception:

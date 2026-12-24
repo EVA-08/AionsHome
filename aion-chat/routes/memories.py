@@ -314,7 +314,7 @@ async def trigger_digest():
 @router.post("/api/memories/compress-daily/{review_id}/apply")
 @router.patch("/api/memories/compress-daily/{review_id}")
 @router.post("/api/memories/compress-daily/{review_id}/discard")
-async def retired_daily_compression():
+async def retired_daily_compression(review_id: str | None = None):
     raise HTTPException(status_code=410, detail="旧版草稿压缩已停用，请使用记忆压缩工作台 /memory-compression")
 
 

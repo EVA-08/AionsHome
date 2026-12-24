@@ -28,6 +28,16 @@ XHS_CARD_IMAGES_DIR = UPLOADS_DIR / "xhs-cards"
 # ── Image download, compression & cache ──
 
 
+def _write_atomic_image(target_dir: Path, dest: Path, data: bytes) -> None:
+    with tempfile.NamedTemporaryFile(dir=target_dir, suffix=".tmp", delete=False) as tmp:
+        pending_file = Path(tmp.name)
+        tmp.write(data)
+    try:
+        pending_file.replace(dest)
+    finally:
+        pending_file.unlink(missing_ok=True)
+
+
 def _compress_image_bytes_to_jpeg(
     raw_bytes: bytes,
     *,
@@ -151,13 +161,7 @@ async def _download_xhs_images_as_attachments(
                     continue
                 try:
                     jpeg_bytes = await asyncio.to_thread(_compress_image_bytes_to_jpeg, raw_bytes)
-                    with tempfile.NamedTemporaryFile(dir=target_dir, suffix=".tmp", delete=False) as tmp:
-                        pending_file = Path(tmp.name)
-                        tmp.write(jpeg_bytes)
-                    try:
-                        pending_file.replace(dest)
-                    finally:
-                        pending_file.unlink(missing_ok=True)
+                    await asyncio.to_thread(_write_atomic_image, target_dir, dest, jpeg_bytes)
                     attachments.append({"type": "image", "url": f"{url_prefix}/{filename}"})
                 except Exception:
                     continue

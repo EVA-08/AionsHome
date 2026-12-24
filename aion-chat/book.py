@@ -206,8 +206,11 @@ def _extract_chapter_title(body: Tag, ch_idx: int) -> str:
     """从 body 中提取章节标题"""
     for tag_name in ['h1', 'h2', 'h3']:
         h = body.find(tag_name)
-        if h and h.get_text(strip=True):
-            return h.get_text(strip=True)
+        if h is None:
+            continue
+        title = h.get_text(strip=True)
+        if title:
+            return title
     # fallback: 第一个有文字的 p 或 div
     for p in body.find_all(['p', 'div'], limit=3):
         txt = p.get_text(strip=True)

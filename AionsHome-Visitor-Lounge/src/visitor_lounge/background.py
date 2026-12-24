@@ -451,7 +451,7 @@ class BackgroundCoordinator:
         while not task.done():
             try:
                 await asyncio.shield(task)
-            except asyncio.CancelledError:
+            except asyncio.CancelledError:  # NOSONAR - keep waiting for the leased task
                 task.cancel()
             except Exception:
                 break

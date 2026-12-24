@@ -300,7 +300,7 @@ def cancellable(surface, save_partial):
             }
             try:
                 return await scope.start(function(*args, **kwargs))
-            except asyncio.CancelledError:
+            except asyncio.CancelledError:  # NOSONAR - intentional interruption path
                 if not scope.cancelled:
                     raise
                 return StreamingResponse(iter(['data: {"type":"stopped"}\n\n']), media_type='text/event-stream')

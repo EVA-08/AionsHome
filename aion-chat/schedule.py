@@ -538,7 +538,7 @@ class ScheduleManager:
 
         now2 = time.time()
         music_atts = await with_band_vibration_attachment(ai_msg_id, music_atts)
-        att_json = json.dumps(music_atts, ensure_ascii=False) if music_atts else "[]"
+        ai_att_json = json.dumps(music_atts, ensure_ascii=False) if music_atts else "[]"
         async with get_db() as db:
             from chatroom import insert_private_assistant_message
             await insert_private_assistant_message(
@@ -547,7 +547,7 @@ class ScheduleManager:
                 conv_id=conv_id,
                 content=ai_text,
                 created_at=now2,
-                attachments_json=att_json,
+                attachments_json=ai_att_json,
                 reasoning_content=reasoning_content,
                 model_key=model_key,
             )
@@ -612,19 +612,19 @@ class ScheduleManager:
 
         now2 = time.time()
         music_atts = await with_band_vibration_attachment(ai_msg_id, music_atts)
-        att_json = json.dumps(music_atts, ensure_ascii=False) if music_atts else "[]"
+        ai_att_json = json.dumps(music_atts, ensure_ascii=False) if music_atts else "[]"
         async with get_db() as db:
             col_cur = await db.execute("PRAGMA table_info(chatroom_messages)")
             cols = {r[1] for r in await col_cur.fetchall()}
             if ("model_key" in cols) or (not cols and model_key):
                 await db.execute(
                     "INSERT INTO chatroom_messages (id, room_id, sender, content, created_at, attachments, reasoning_content, model_key) VALUES (?,?,?,?,?,?,?,?)",
-                    (ai_msg_id, room_id, sender, ai_text, now2, att_json, reasoning_content, model_key or ""),
+                    (ai_msg_id, room_id, sender, ai_text, now2, ai_att_json, reasoning_content, model_key or ""),
                 )
             else:
                 await db.execute(
                     "INSERT INTO chatroom_messages (id, room_id, sender, content, created_at, attachments, reasoning_content) VALUES (?,?,?,?,?,?,?)",
-                    (ai_msg_id, room_id, sender, ai_text, now2, att_json, reasoning_content),
+                    (ai_msg_id, room_id, sender, ai_text, now2, ai_att_json, reasoning_content),
                 )
             await db.execute("UPDATE chatroom_rooms SET updated_at=? WHERE id=?", (now2, room_id))
             await db.commit()

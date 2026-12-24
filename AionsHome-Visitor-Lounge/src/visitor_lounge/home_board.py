@@ -246,7 +246,8 @@ async def _inspect_thread(actor_id: str, item: dict, choices: list[dict], visit:
     )})
     raw = await _call_actor(actor_id, messages)
     try:
-        clean = re.sub(r"^```(?:json)?|```$", "", raw.strip()).strip()
+        clean = re.sub(r"^```(?:json)?\s*", "", raw.strip())
+        clean = re.sub(r"\s*```$", "", clean).strip()
         decision = json.loads(clean)
     except (ValueError, TypeError, AttributeError) as error:
         raise ValueError("留言板回应格式无效，下次巡看会重试") from error
@@ -400,7 +401,9 @@ async def _visit_friend_board(actor_id: str, friend_id: str, friend: dict, names
     )})
     raw = await _call_actor(actor_id, messages)
     try:
-        decision = json.loads(re.sub(r"^```(?:json)?|```$", "", raw.strip()).strip())
+        clean = re.sub(r"^```(?:json)?\s*", "", raw.strip())
+        clean = re.sub(r"\s*```$", "", clean).strip()
+        decision = json.loads(clean)
     except (ValueError, TypeError, AttributeError) as error:
         raise BoardInvalidInput("留言板回应格式无效") from error
     if not isinstance(decision, dict) or decision.get("action") not in {"reply", "start", "none"}:

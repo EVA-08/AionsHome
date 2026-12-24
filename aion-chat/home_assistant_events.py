@@ -60,10 +60,7 @@ class HomeAssistantEventListener:
             self._stop_event.set()
         if self._task:
             self._task.cancel()
-            try:
-                await self._task
-            except asyncio.CancelledError:
-                pass
+            await asyncio.wait({self._task})
         self._task = None
         self._stop_event = None
         self._active_repeats.clear()
