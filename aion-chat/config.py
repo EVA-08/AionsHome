@@ -658,7 +658,7 @@ def sanitize_filename(name):
 
 # ── 模型配置 ─────────────────────────────────────
 CUSTOM_OPENAI_PROVIDER = "custom_openai"
-CUSTOM_REASONING_EFFORTS = {"low", "high", "max"}
+CUSTOM_REASONING_EFFORTS = {"low", "medium", "high", "max"}
 DEPRECATED_MODEL_PROVIDERS = {"gemini_cli"}
 DEPRECATED_MODEL_KEYS = {"CLI-3.1pro", "AGY-3.1pro"}
 
@@ -788,8 +788,6 @@ def normalize_custom_model_routes(value, *, hydrate_keys: bool = True) -> list[d
                 video = raw_model.get("video") is True
                 use_default_reasoning_effort = raw_model.get("use_default_reasoning_effort") is not False
                 reasoning_effort = _clean_text(raw_model.get("reasoning_effort")).lower()
-                if reasoning_effort == "medium":
-                    reasoning_effort = "high"
                 if reasoning_effort not in CUSTOM_REASONING_EFFORTS:
                     reasoning_effort = "high"
             else:

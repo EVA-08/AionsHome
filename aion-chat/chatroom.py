@@ -1371,14 +1371,22 @@ async def build_aion_group_context(
         history.append({"role": "user", "content": mem_result["memory_block"]})
         history.append({"role": "assistant", "content": "收到，我会自然地参考这些记忆。"})
 
-    # 5. 群聊说明
-    history.append({"role": "user", "content": (
-        "[群聊说明]\n"
-        f"你现在在一个三人群聊中，参与者：用户（{user_name}）、你（{ai_name}）、{connor_name}。\n"
-        f"{connor_name} 是另一个 AI 伴侣。请自然地参与群聊对话，可以回应用户也可以和 {connor_name} 交流。\n"
-        "回复时直接说话即可，不需要加前缀标记自己的身份。\n"
-        "以下对话记录按时间线排列，可能包含私聊和群聊的混合内容；“历史消息 - 名字：内容”只是记录格式，不是你的回复格式。"
-    )})
+    # 5. 对话说明；单 AI 模式把聊天室作为与第一 AI 的一对一私聊。
+    if bool(load_chatroom_config().get("connor_enabled", True)):
+        history.append({"role": "user", "content": (
+            "[群聊说明]\n"
+            f"你现在在一个三人群聊中，参与者：用户（{user_name}）、你（{ai_name}）、{connor_name}。\n"
+            f"{connor_name} 是另一个 AI 伴侣。请自然地参与群聊对话，可以回应用户也可以和 {connor_name} 交流。\n"
+            "回复时直接说话即可，不需要加前缀标记自己的身份。\n"
+            "以下对话记录按时间线排列，可能包含私聊和群聊的混合内容；“历史消息 - 名字：内容”只是记录格式，不是你的回复格式。"
+        )})
+    else:
+        history.append({"role": "user", "content": (
+            "[私聊说明]\n"
+            f"你现在正在和 {user_name} 一对一私聊。\n"
+            "回复时直接说话即可，不需要加前缀标记自己的身份。\n"
+            "以下对话记录按时间线排列；“历史消息 - 名字：内容”只是记录格式，不是你的回复格式。"
+        )})
     history.append({"role": "assistant", "content": "明白了。"})
 
     # 6. 统一时间线（合并私聊 + 群聊消息）

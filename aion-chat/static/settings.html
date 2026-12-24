@@ -1422,9 +1422,7 @@ function normalizeRoutesForUi(routes, collapsedState, secretState) {
               audio: model.audio === true,
               video: model.video === true,
               use_default_reasoning_effort: model.use_default_reasoning_effort !== false,
-              reasoning_effort: model.reasoning_effort === "medium"
-                ? "high"
-                : (["low", "high", "max"].includes(model.reasoning_effort) ? model.reasoning_effort : "high")
+              reasoning_effort: ["low", "medium", "high", "max"].includes(model.reasoning_effort) ? model.reasoning_effort : "high"
             };
           })
         : [newCustomModel()]
@@ -1475,6 +1473,7 @@ function renderCustomRoutes() {
               (model.use_default_reasoning_effort !== false ? '' :
               '<select class="form-input reasoning-select" onchange="updateCustomRouteModel(' + routeIndex + ', ' + modelIndex + ', \'reasoning_effort\', this.value)">' +
                 '<option value="low" ' + (model.reasoning_effort === "low" ? "selected" : "") + '>低</option>' +
+                '<option value="medium" ' + (model.reasoning_effort === "medium" ? "selected" : "") + '>中</option>' +
                 '<option value="high" ' + (model.reasoning_effort === "high" ? "selected" : "") + '>高</option>' +
                 '<option value="max" ' + (model.reasoning_effort === "max" ? "selected" : "") + '>最大</option>' +
               '</select>') +
@@ -1594,9 +1593,7 @@ function collectCustomRoutes() {
         audio: model.audio === true,
         video: model.video === true,
         use_default_reasoning_effort: model.use_default_reasoning_effort !== false,
-        reasoning_effort: model.reasoning_effort === "medium"
-          ? "high"
-          : (["low", "high", "max"].includes(model.reasoning_effort) ? model.reasoning_effort : "high")
+        reasoning_effort: ["low", "medium", "high", "max"].includes(model.reasoning_effort) ? model.reasoning_effort : "high"
       });
     });
     if (!models.length) throw new Error("第 " + (routeIndex + 1) + " 条线路至少需要一个模型");

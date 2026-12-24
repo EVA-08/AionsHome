@@ -41,6 +41,19 @@ class WidgetControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(snapshot["connor"]["states"], ["不耐烦", "平静"])
         self.assertTrue(snapshot["aion"]["assets"]["困倦"]["path"].endswith("Main-困倦.PNG"))
 
+    def test_catalog_falls_back_to_shipped_actor_names_after_rename(self):
+        root = Path(self.tmp.name) / "legacy"
+        states = root / "状态"
+        states.mkdir(parents=True)
+        (states / "Aion-平静.png").write_bytes(b"a")
+        (states / "Connor-查岗.png").write_bytes(b"c")
+        catalog = WidgetAssetCatalog(
+            root, name_provider=lambda: {"aion": "AI", "connor": "第二AI"}
+        )
+        snapshot = catalog.snapshot()
+        self.assertEqual(snapshot["aion"]["states"], ["平静"])
+        self.assertEqual(snapshot["connor"]["states"], ["查岗"])
+
     def test_catalog_exposes_versioned_banner_from_widget_root(self):
         banner = self.catalog.banner_asset()
         self.assertTrue(banner["path"].endswith("横幅.png"))

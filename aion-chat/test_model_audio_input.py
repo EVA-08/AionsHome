@@ -92,7 +92,7 @@ class ModelVideoCapabilityConfigTests(unittest.TestCase):
 
 
 class ModelReasoningEffortConfigTests(unittest.TestCase):
-    def test_reasoning_effort_defaults_to_api_and_migrates_medium_to_high(self):
+    def test_reasoning_effort_defaults_to_api_and_preserves_medium(self):
         routes = normalize_custom_model_routes([{
             "id": "route-1",
             "name": "test",
@@ -111,7 +111,7 @@ class ModelReasoningEffortConfigTests(unittest.TestCase):
         models = routes[0]["models"]
         self.assertEqual(
             [(model["use_default_reasoning_effort"], model["reasoning_effort"]) for model in models],
-            [(True, "high"), (False, "high")],
+            [(True, "high"), (False, "medium")],
         )
 
 

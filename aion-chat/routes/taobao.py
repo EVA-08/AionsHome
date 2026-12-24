@@ -11,6 +11,7 @@ from taobao_shopping import (
     ACTIVE_TRIPS, SHOPPING_LOCK, check_connection, get_store,
     normalize_connection_settings, roam, search_and_record,
 )
+from widget_control import widget_asset_catalog
 
 router = APIRouter(prefix="/api/taobao", tags=["taobao"])
 _tasks: set[asyncio.Task] = set()
@@ -44,10 +45,14 @@ async def state():
     from chatroom import get_chatroom_names
     _, first, second = get_chatroom_names()
     store = await get_store()
+    portraits = {}
+    for actor, state_name in (("aion", "索吻"), ("connor", "查岗")):
+        if widget_asset_catalog.asset(actor, state_name):
+            portraits[actor] = f"/api/widget-control/assets/{actor}/{state_name}"
     return {"names": {"aion": first, "connor": second}, "items": await store.list_items(),
             "settings": await store.settings(), "busy": SHOPPING_LOCK.locked(), "last_run": _last_run,
             "trips": await store.list_trips(), "active_trips": list(ACTIVE_TRIPS.values()),
-            "portraits": {"aion": "/api/widget-control/assets/aion/索吻", "connor": "/api/widget-control/assets/connor/查岗"},
+            "portraits": portraits,
             "avatars": {"aion": "/public/gropicon1.png", "connor": "/public/codexicon.png"}}
 
 

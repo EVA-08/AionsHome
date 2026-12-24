@@ -676,6 +676,11 @@ async def service_worker():
 async def manifest():
     return FileResponse(BASE_DIR / "static" / "manifest.json", media_type="application/manifest+json")
 
+@app.get("/favicon.ico")
+async def favicon():
+    # Pages without an explicit <link rel="icon"> still request the root favicon.
+    return FileResponse(PUBLIC_DIR / "icon-192.png", media_type="image/png")
+
 # WebSocket
 @app.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket):

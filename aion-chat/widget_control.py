@@ -14,6 +14,10 @@ from config import DATA_DIR, PUBLIC_DIR
 
 
 ACTOR_IDS = ("aion", "connor")
+# The shipped widget artwork uses these names. Keep matching it after the
+# user renames either companion in the worldbook, otherwise the catalog goes
+# empty and every widget state/portrait lookup fails.
+LEGACY_ACTOR_NAMES = {"aion": "Aion", "connor": "Connor"}
 COMMAND_PATTERN = re.compile(r"[【\[](小组件|横幅)[:：]([^】\]]*)[】\]]")
 
 
@@ -48,17 +52,24 @@ class WidgetAssetCatalog:
                     continue
                 stem = path.stem
                 for actor_id in ACTOR_IDS:
-                    prefix = result[actor_id]["name"] + "-"
-                    if not stem.startswith(prefix):
-                        continue
-                    state = stem[len(prefix):].strip()
-                    if not state or state in result[actor_id]["assets"]:
+                    legacy_name = LEGACY_ACTOR_NAMES.get(actor_id)
+                    for actor_name in (result[actor_id]["name"], legacy_name):
+                        if not actor_name:
+                            continue
+                        prefix = actor_name + "-"
+                        if not stem.startswith(prefix):
+                            continue
+                        state = stem[len(prefix):].strip()
+                        if not state or state in result[actor_id]["assets"]:
+                            break
+                        stat = path.stat()
+                        result[actor_id]["assets"][state] = {
+                            "path": str(path.resolve()),
+                            "version": f"{stat.st_mtime_ns:x}-{stat.st_size:x}",
+                        }
                         break
-                    stat = path.stat()
-                    result[actor_id]["assets"][state] = {
-                        "path": str(path.resolve()),
-                        "version": f"{stat.st_mtime_ns:x}-{stat.st_size:x}",
-                    }
+                    else:
+                        continue
                     break
         for actor in result.values():
             actor["states"] = sorted(actor["assets"])
