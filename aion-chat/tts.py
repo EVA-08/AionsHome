@@ -134,7 +134,7 @@ _STRIP_PATTERNS = [
     re.compile(r'\[MEMORY:[^\]]*\]'),
     re.compile(r'\[微信消息[：:][^\]]*\]'),
     re.compile(r'\[拍拍抱枕:(?:拍打开关|拍拍调慢|拍拍调快)\]'),
-    re.compile(r'\[PAT\s*[：:][^\]]*\]', re.IGNORECASE),
+    re.compile(r'[\[［【]\s*[：:]*\s*PAT\s*[：:]+[^\]］】]*[\]］】]', re.IGNORECASE),
     re.compile(r'\[\s*猜拳\s*[：:][^\]]*(?:\]|$)'),
     re.compile(r'\[\s*小游戏\s*[：:][^\]]*(?:\]|$)'),
     re.compile(r'\[\s*小家氛围\s*[：:][^\]]*(?:\]|$)'),

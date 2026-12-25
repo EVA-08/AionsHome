@@ -206,6 +206,71 @@ class RelayProviderErrorPassthroughTests(unittest.IsolatedAsyncioTestCase):
                                  f"locations/global/publishers/google/models/{model}:streamGenerateContent?alt=sse")
                 self.assertEqual(kwargs["headers"], {"Authorization": "Bearer test-token"})
 
+    async def test_vertex_endpoint_retries_once_on_transport_error(self):
+        from unittest.mock import Mock
+        from google.auth.exceptions import TransportError
+        from providers.chat.vertex import VertexChatProvider
+
+        credentials = Mock(project_id="test-project", token="test-token", valid=False)
+        seen_requests = []
+
+        def refresh_side_effect(request):
+            seen_requests.append(request)
+            if len(seen_requests) == 1:
+                raise TransportError("proxy reset")
+            credentials.valid = True
+
+        credentials.refresh.side_effect = refresh_side_effect
+        provider = VertexChatProvider(credentials_path="unused")
+        with (
+            patch.object(provider, "_service_account", return_value=credentials),
+            patch("providers.chat.vertex.time.sleep") as sleep_mock,
+        ):
+            url, headers = provider._build_endpoint("gemini-3.8-flash")
+
+        self.assertIn("/projects/test-project/", url)
+        self.assertEqual(headers, {"Authorization": "Bearer test-token"})
+        self.assertEqual(credentials.refresh.call_count, 2)
+        self.assertIsNot(seen_requests[0], seen_requests[1])
+        sleep_mock.assert_called_once_with(0.6)
+
+    async def test_vertex_endpoint_stops_after_second_transport_error(self):
+        from unittest.mock import Mock
+        from google.auth.exceptions import TransportError
+        from providers.chat.vertex import VertexChatProvider
+
+        credentials = Mock(project_id="test-project", token="test-token", valid=False)
+        credentials.refresh.side_effect = TransportError("proxy down")
+        provider = VertexChatProvider(credentials_path="unused")
+        with (
+            patch.object(provider, "_service_account", return_value=credentials),
+            patch("providers.chat.vertex.time.sleep") as sleep_mock,
+        ):
+            with self.assertRaises(Exception) as caught:
+                provider._build_endpoint("gemini-3.8-flash")
+
+        self.assertIsInstance(caught.exception, TransportError)
+        self.assertEqual(credentials.refresh.call_count, 2)
+        sleep_mock.assert_called_once_with(0.6)
+
+    async def test_vertex_endpoint_does_not_retry_non_transport_error(self):
+        from unittest.mock import Mock
+        from google.auth.exceptions import RefreshError
+        from providers.chat.vertex import VertexChatProvider
+
+        credentials = Mock(project_id="test-project", token="test-token", valid=False)
+        credentials.refresh.side_effect = RefreshError("invalid_grant")
+        provider = VertexChatProvider(credentials_path="unused")
+        with (
+            patch.object(provider, "_service_account", return_value=credentials),
+            patch("providers.chat.vertex.time.sleep") as sleep_mock,
+        ):
+            with self.assertRaises(RefreshError):
+                provider._build_endpoint("gemini-3.8-flash")
+
+        self.assertEqual(credentials.refresh.call_count, 1)
+        sleep_mock.assert_not_called()
+
     async def test_gemini_thought_summaries_stay_off_unless_requested(self):
         import chat_runtime
         factory = fake_client_factory(FakeStreamResponse())

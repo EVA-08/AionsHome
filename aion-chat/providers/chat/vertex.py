@@ -13,6 +13,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import sys
+import time
 from pathlib import Path
 from threading import Lock
 from typing import Any, AsyncIterator, Callable, Mapping
@@ -32,6 +34,7 @@ __all__ = ["VertexChatProvider"]
 
 _VERTEX_BASE_URL = "https://aiplatform.googleapis.com/v1"
 _SCOPES = ("https://www.googleapis.com/auth/cloud-platform",)
+_VERTEX_REFRESH_RETRY_DELAY = 0.6
 
 
 def _is_cancelled(cancel_event: Any) -> bool:
@@ -87,12 +90,22 @@ class VertexChatProvider:
         return self._credentials
 
     def _build_endpoint(self, model: str) -> tuple[str, dict[str, str]]:
+        from google.auth.exceptions import TransportError
         from google.auth.transport.requests import Request
 
         with self._lock:
             credentials = self._service_account()
             if not credentials.valid:
-                credentials.refresh(Request())
+                try:
+                    credentials.refresh(Request())
+                except TransportError as first_error:
+                    print(
+                        f"[vertex] 认证刷新失败（{type(first_error).__name__}: {first_error}），"
+                        f"{_VERTEX_REFRESH_RETRY_DELAY:.1f}s 后重试一次",
+                        file=sys.stderr,
+                    )
+                    time.sleep(_VERTEX_REFRESH_RETRY_DELAY)
+                    credentials.refresh(Request())
             token = credentials.token
             project_id = credentials.project_id
         url = (
@@ -129,6 +142,7 @@ class VertexChatProvider:
         except ProviderError:
             raise
         except Exception as error:  # missing file, invalid JSON, network, ...
+            print(f"[vertex] 认证失败: {type(error).__name__}: {error}", file=sys.stderr)
             raise ConfigError(
                 "Vertex 凭证不可用",
                 provider=self.provider_id,

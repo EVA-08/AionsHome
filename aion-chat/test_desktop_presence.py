@@ -15,7 +15,6 @@ import capabilities
 import desktop_presence
 from desktop_presence import (
     DesktopPresenceManager,
-    PRESET_SHAPES,
     parse_desktop_command,
     resolve_shape_name,
 )
@@ -31,6 +30,32 @@ class _FakeWs:
         if self.fail:
             raise RuntimeError("socket closed")
         self.sent.append(json.loads(text))
+
+
+@pytest.fixture(autouse=True)
+def fake_freehand_doodle(monkeypatch):
+    async def fake_generate(
+        *,
+        subject="",
+        actor="aion",
+        context_text="",
+        canonical_shape="",
+        preset_shapes=None,
+        **kwargs,
+    ):
+        if canonical_shape and preset_shapes and canonical_shape in preset_shapes:
+            return {
+                "title": desktop_presence.SHAPE_LABELS.get(canonical_shape, canonical_shape),
+                "strokes": preset_shapes[canonical_shape],
+                "source": "fallback",
+            }
+        return {
+            "title": subject or "随手涂鸦",
+            "strokes": [[[0.2, 0.4], [0.5, 0.2], [0.8, 0.4]]],
+            "source": "fallback",
+        }
+
+    monkeypatch.setattr("desktop_doodle_ai.generate_freehand_doodle", fake_generate)
 
 
 @pytest.fixture
@@ -89,7 +114,8 @@ def test_desktop_presence_capability_is_default_enabled_and_board_prompt(
     assert "休息" in prompt
     assert "涂鸦:" in prompt
     assert "[桌面互动:涂鸦|" in prompt
-    assert "形状或短话" in prompt
+    assert "任意想画的画面" in prompt
+    assert "实时手绘" in prompt
     assert "[桌面互动:抢鼠标|" in prompt
     assert "拉拽/拔河" in prompt
     assert "只移动不点击" in prompt
@@ -152,6 +178,7 @@ def test_board_command_parser_supports_text_shape_and_rest_mode():
         "payload": {
             "text": "少喝冰的",
             "shape": "fox",
+            "subject": "狐狸",
             "rest_mode": False,
             "rest_message": "",
         },
@@ -164,12 +191,15 @@ def test_board_command_parser_supports_text_shape_and_rest_mode():
 
     only_shape = parse_desktop_command("board|shape:star")
     assert only_shape["payload"]["shape"] == "star"
+    assert only_shape["payload"]["subject"] == "star"
     assert only_shape["payload"]["text"] == ""
 
     only_rest = parse_desktop_command("弹板|休息:该起来活动了")
     assert only_rest["payload"]["rest_mode"] is True
     assert only_rest["payload"]["rest_message"] == "该起来活动了"
     assert only_rest["payload"]["text"] == "该起来活动了"
+    assert only_rest["payload"]["subject"] == ""
+    assert only_rest["payload"]["shape"] == ""
 
     assert parse_desktop_command("") is None
     assert parse_desktop_command("弹板") is None
@@ -186,26 +216,29 @@ def test_board_command_parser_supports_text_shape_and_rest_mode():
 def test_doodle_command_parser_supports_preset_aliases_and_text():
     assert parse_desktop_command("涂鸦|heart") == {
         "action": "doodle",
-        "payload": {"shape": "heart", "text": ""},
+        "payload": {"subject": "heart", "shape": "heart", "text": ""},
     }
     assert parse_desktop_command("涂鸦") == {
         "action": "doodle",
-        "payload": {"shape": "heart", "text": ""},
+        "payload": {"subject": "", "shape": "", "text": ""},
     }
     clock = parse_desktop_command("屏幕涂鸦|clock|去休息")
     assert clock["action"] == "doodle"
-    assert clock["payload"] == {"shape": "clock", "text": "去休息"}
+    assert clock["payload"] == {"subject": "clock", "shape": "clock", "text": "去休息"}
 
     alias = parse_desktop_command("画画|小狐狸|早点睡")
-    assert alias["payload"] == {"shape": "fox", "text": "早点睡"}
+    assert alias["payload"] == {"subject": "小狐狸", "shape": "fox", "text": "早点睡"}
 
+    # A freehand subject is kept verbatim when it is not a preset alias.
     text_only = parse_desktop_command("涂鸦|记得喝水")
-    assert text_only["payload"]["shape"] == "heart"
-    assert text_only["payload"]["text"] == "记得喝水"
+    assert text_only["payload"] == {
+        "subject": "记得喝水",
+        "shape": "记得喝水",
+        "text": "",
+    }
 
-    # Ambiguous short phrases that merely contain a shape character stay text.
     ambiguous = parse_desktop_command("doodle|开心点")
-    assert ambiguous["payload"] == {"shape": "heart", "text": "开心点"}
+    assert ambiguous["payload"] == {"subject": "开心点", "shape": "开心点", "text": ""}
 
     for alias, canonical in (
         ("爱心", "heart"),
@@ -216,7 +249,9 @@ def test_doodle_command_parser_supports_preset_aliases_and_text():
         ("箭头", "arrow"),
     ):
         parsed = parse_desktop_command(f"涂鸦|{alias}")
+        assert parsed["payload"]["subject"] == alias
         assert parsed["payload"]["shape"] == canonical
+        assert parsed["payload"]["text"] == ""
 
 
 def test_manager_doodle_dispatch_duration_notice_and_toggle(
@@ -251,7 +286,9 @@ def test_manager_doodle_dispatch_duration_notice_and_toggle(
     assert cmd["actor_name"] == "Connor"
     assert cmd["shape"] == "clock"
     assert cmd["text"] == "去休息"
-    assert cmd["strokes"] == PRESET_SHAPES["clock"]
+    assert cmd["doodle_title"] == "时钟"
+    assert cmd["strokes"] and isinstance(cmd["strokes"][0], dict)
+    assert cmd["strokes"][0]["points"]
     assert cmd["color"] == desktop_presence.ACTOR_COLORS["connor"]
     assert cmd["duration_sec"] == 12.0
     assert len(notices) == 1
@@ -283,8 +320,9 @@ def test_manager_doodle_dispatch_duration_notice_and_toggle(
     )
     assert short_res["ok"] is True
     cmd = next(m["data"] for m in desktop_ws.sent if m.get("type") == "desktop_command")
-    assert cmd["shape"] == "heart"
-    assert cmd["strokes"] == PRESET_SHAPES["heart"]
+    assert cmd["shape"] == "不存在的形状"
+    assert cmd["doodle_title"] == "不存在的形状"
+    assert cmd["strokes"] and isinstance(cmd["strokes"][0], dict)
     assert cmd["text"] == "陪着我"
     assert cmd["duration_sec"] == 4.0
 
@@ -380,7 +418,8 @@ def test_manager_board_action_dispatch_and_notice(
     assert cmd["actor"] == "aion"
     assert cmd["entries"][0]["text"] == "少喝冰的"
     assert cmd["shape"] == "fox"
-    assert cmd["strokes"] == PRESET_SHAPES["fox"]
+    assert cmd["doodle_title"] == "小狐狸"
+    assert cmd["strokes"] and isinstance(cmd["strokes"][0], dict)
     assert cmd["rest_mode"] is False
     assert len(notices) == 1
     assert "在电脑屏幕上甩了大字" in notices[0]
@@ -750,11 +789,12 @@ def test_routes_status_config_and_trigger_board(
     )
     assert cmd["action"] == "board"
     assert cmd["shape"] == "fox"
+    assert cmd["doodle_title"] == "小狐狸"
     assert cmd["rest_mode"] is True
     assert cmd["rest_message"] == "休息两分钟"
     assert [entry["actor"] for entry in cmd["entries"]] == ["aion", "connor"]
     assert [entry["text"] for entry in cmd["entries"]] == ["去喝水", "我也来提醒一句"]
-    assert cmd["strokes"] == PRESET_SHAPES["fox"]
+    assert cmd["strokes"] and isinstance(cmd["strokes"][0], dict)
 
 
 def test_routes_trigger_skips_unimplemented_and_offline_actions(route_client):
@@ -803,9 +843,10 @@ def test_routes_trigger_doodle_forwards_shape_text_and_duration(
     assert cmd["action"] == "doodle"
     assert cmd["actor"] == "connor"
     assert cmd["shape"] == "fox"
+    assert cmd["doodle_title"] == "小狐狸"
     assert cmd["text"] == "记得喝水"
     assert cmd["duration_sec"] == 7.5
-    assert cmd["strokes"] == PRESET_SHAPES["fox"]
+    assert cmd["strokes"] and isinstance(cmd["strokes"][0], dict)
 
     # Missing duration uses default 12s; oversized duration is clamped to 20s.
     desktop_ws.sent.clear()
@@ -1188,7 +1229,8 @@ def test_private_send_executes_board_command_and_strips_visible_stream(
     assert cmd["action"] == "board"
     assert cmd["entries"][0]["text"] == "快去喝水"
     assert cmd["shape"] == "fox"
-    assert cmd["strokes"] == PRESET_SHAPES["fox"]
+    assert cmd["doodle_title"] == "小狐狸"
+    assert cmd["strokes"] and isinstance(cmd["strokes"][0], dict)
 
 
 def test_private_regenerate_edit_and_read_stamp_paths_process_desktop_commands(
@@ -1930,3 +1972,65 @@ def test_routes_quiet_endpoint_validation_clear_and_mouse_trigger(
         m.get("type") == "desktop_presence_config_changed"
         for m in desktop_ws.sent
     )
+
+def test_freehand_doodle_parsing_and_subject_flow(
+    desktop_ws, tmp_path, isolated_data_dir, monkeypatch
+):
+    capabilities.set_capability_enabled("desktop_presence", True)
+    assert resolve_shape_name("开心的小太阳") == ""
+    assert resolve_shape_name("星巴克拿铁") == ""
+    assert resolve_shape_name("狐狸") == "fox"
+
+    calls: list[dict] = []
+
+    async def recording_generate(
+        *, subject="", actor="aion", context_text="", canonical_shape="", preset_shapes=None
+    ):
+        calls.append({"subject": subject, "actor": actor, "context": context_text})
+        return {
+            "title": subject or "随手涂鸦",
+            "strokes": [[[0.2, 0.4], [0.5, 0.2], [0.8, 0.4]]],
+            "source": "fake",
+        }
+
+    mgr = DesktopPresenceManager(
+        state_path=tmp_path / "desktop_presence.json",
+        doodle_generator=recording_generate,
+    )
+    monkeypatch.setattr(desktop_presence, "desktop_presence_mgr", mgr)
+    notices: list[str] = []
+
+    async def save_notice(text: str):
+        notices.append(text)
+
+    cleaned = _run(
+        mgr.process_commands(
+            "歇会儿 [桌面互动:弹板|喝口热茶|涂鸦:冒热气的抹茶拿铁]",
+            sender="aion",
+            save_system_message=save_notice,
+        )
+    )
+    assert cleaned == "歇会儿"
+    assert calls[-1]["subject"] == "冒热气的抹茶拿铁"
+    board_cmd = next(m["data"] for m in desktop_ws.sent if m.get("type") == "desktop_command")
+    assert board_cmd["doodle_title"] == "冒热气的抹茶拿铁"
+    assert isinstance(board_cmd["strokes"][0], dict)
+    assert "冒热气的抹茶拿铁" in notices[-1]
+
+    desktop_ws.sent.clear()
+    notices.clear()
+    calls.clear()
+    cleaned = _run(
+        mgr.process_commands(
+            "送你 [桌面互动:涂鸦|一只戴墨镜的小鬣狗|快休息]",
+            sender="connor",
+            save_system_message=save_notice,
+        )
+    )
+    assert cleaned == "送你"
+    assert calls[-1]["subject"] == "一只戴墨镜的小鬣狗"
+    doodle_cmd = next(m["data"] for m in desktop_ws.sent if m.get("type") == "desktop_command")
+    assert doodle_cmd["doodle_title"] == "一只戴墨镜的小鬣狗"
+    assert doodle_cmd["text"] == "快休息"
+    assert "一只戴墨镜的小鬣狗" in notices[-1]
+    assert "快休息" in notices[-1]

@@ -115,6 +115,7 @@ from visitor_lounge.board_patrol import board_patrol_mgr
 from persona_evolution import main_ai_persona_evolution_loop, connor_persona_evolution_loop
 from asset_manifest import get_client_asset_manifest
 from home_assistant_events import ha_event_listener
+from ble_scale import ble_scale_listener
 from wechat_openclaw_runtime import openclaw_weixin_runtime
 from wechat_mode_dispatcher import wechat_mode_dispatcher
 from qq_social_process import supervise as supervise_qq_social
@@ -239,6 +240,7 @@ async def lifespan(app: FastAPI):
     # Event listening has its own switch, independent from HA control (#44).
     if get_integration("home_assistant").get("events_enabled"):
         ha_event_listener.start()
+    ble_scale_listener.start()
     wechat_mode_dispatcher.start()
     openclaw_weixin_runtime.start()
     qq_social_task = asyncio.create_task(supervise_qq_social())
@@ -271,6 +273,7 @@ async def lifespan(app: FastAPI):
             await openclaw_weixin_runtime.stop()
             await wechat_mode_dispatcher.stop()
             await ha_event_listener.stop()
+            await ble_scale_listener.stop()
             idle_autonomy_mgr.stop()
             await board_patrol_mgr.stop()
             connor_persona_evolution_task.cancel()

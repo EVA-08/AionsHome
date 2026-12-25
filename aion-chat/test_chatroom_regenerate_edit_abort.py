@@ -87,7 +87,7 @@ def _fake_stream(text: str):
     return stream
 
 
-def test_regenerate_deletes_target_and_later_messages_and_streams_new_reply(app_client):
+def test_regenerate_deletes_only_target_and_preserves_later_messages(app_client):
     room_id = _open_room(app_client, "group")
     asyncio.run(_insert_message("u1", room_id, "user", "第一句", 1.0))
     asyncio.run(_insert_message("a1", room_id, "aion", "旧回复", 2.0))
@@ -115,10 +115,10 @@ def test_regenerate_deletes_target_and_later_messages_and_streams_new_reply(app_
     assert kinds[-1] == "debug"
 
     rows = _message_rows(room_id)
-    assert [row[1] for row in rows] == ["user", "aion"]
-    assert rows[0][0] == "u1"
-    assert rows[1][0] == start["id"]
-    assert rows[1][2] == "重新生成"
+    assert [row[1] for row in rows] == ["user", "user", "aion"]
+    assert [row[0] for row in rows[:2]] == ["u1", "u2"]
+    assert rows[2][0] == start["id"]
+    assert rows[2][2] == "重新生成"
 
 
 def test_edit_resend_replaces_followups_and_streams_new_reply(app_client):

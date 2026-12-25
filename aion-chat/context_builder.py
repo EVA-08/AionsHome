@@ -155,7 +155,7 @@ async def build_health_summary() -> str:
             mi_band = await build_mi_band_summary(db)
             heart_cfg = await get_heart_config(db)
             cur = await db.execute(
-                "SELECT weight_kg FROM health_weight_entries ORDER BY date DESC LIMIT 1"
+                "SELECT weight_kg, note FROM health_weight_entries ORDER BY date DESC LIMIT 1"
             )
             weight_row = await cur.fetchone()
             cur = await db.execute(
@@ -218,7 +218,11 @@ async def build_health_summary() -> str:
                 parts.append(" | ".join(sleep_stage_parts))
 
         if weight_row:
-            parts.append(f"体重:{weight_row['weight_kg']}kg")
+            note = str(weight_row["note"] or "").strip()
+            if note:
+                parts.append(f"体重:{weight_row['weight_kg']}kg({note})")
+            else:
+                parts.append(f"体重:{weight_row['weight_kg']}kg")
 
         if period_row:
             start = period_row["start_date"]

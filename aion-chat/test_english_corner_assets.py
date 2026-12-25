@@ -199,7 +199,7 @@ class EnglishCornerAssetTests(unittest.TestCase):
 
         self.assertEqual(
             topbar.get("grid-template-columns"),
-            "5.75rem minmax(0, 1fr) 2.75rem",
+            "5.5rem minmax(0, 1fr) 2.75rem",
         )
         self.assertEqual(topbar.get("gap"), "0.25rem")
         self.assertGreaterEqual(_pixel_value(left_actions, "min-width"), 44)
@@ -207,19 +207,19 @@ class EnglishCornerAssetTests(unittest.TestCase):
         self.assertGreaterEqual(_pixel_value(generate, "width"), 44)
 
     def test_learning_card_typography_is_compact_without_shrinking_audio_targets(self):
-        sentence = _css_declarations(self.css, ".sentence-button")
+        sentence = _css_declarations(self.css, ".sentence-words")
         dialogue = _css_declarations(self.css, ".dialogue")
         translation = _css_declarations(self.css, ".translation")
         audio = _css_declarations(self.css, ".audio-button")
 
         self.assertEqual(
             sentence.get("font-size"),
-            "clamp(0.98rem, 3.5vw, 1.18rem)",
+            "clamp(0.96rem, 3.3vw, 1.12rem)",
         )
-        self.assertEqual(sentence.get("line-height"), "1.45")
+        self.assertEqual(sentence.get("line-height"), "1.55")
         self.assertEqual(
             dialogue.get("gap"),
-            "clamp(0.78rem, 2.4vw, 1.08rem)",
+            "clamp(0.72rem, 2.2vw, 1rem)",
         )
         self.assertEqual(translation.get("margin"), "0.28rem 0 0")
         self.assertGreaterEqual(

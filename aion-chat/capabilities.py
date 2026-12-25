@@ -173,7 +173,10 @@ def build_pat_ability_text(user_name: str) -> str:
     )
 
 
-PAT_COMMAND_PATTERN = re.compile(r"\[PAT\s*[：:]\s*([^\]]*)\]", re.IGNORECASE)
+PAT_COMMAND_PATTERN = re.compile(
+    r"[\[［【]\s*[：:]*\s*PAT\s*[：:]+\s*([^\]］】]*)[\]］】]",
+    re.IGNORECASE,
+)
 pat_router = APIRouter(prefix="/api/pat", tags=["pat"])
 
 
@@ -336,7 +339,7 @@ async def process_pat_commands(
         return cleaned
     for match, position in zip(matches, positions):
         phrase = match.group(1).strip()
-        if "[" in phrase:
+        if any(ch in phrase for ch in "[［【"):
             continue
         try:
             body = PatTextRequest(scope=source_type, source_id=source_id, text=phrase)
@@ -676,7 +679,6 @@ async def build_capability_prompt_items(
     if is_capability_enabled("schedule"):
         abilities.extend([
             "[ALARM:YYYY-MM-DDTHH:MM|内容] — 设置闹铃，到时间系统会主动提醒用户。日期时间用ISO格式。",
-            "[REMINDER:YYYY-MM-DD|内容] — 设置日程提醒（不闹铃），你在合适时机自然提起即可。",
             (
                 f"[Monitor:YYYY-MM-DDTHH:MM|内容] — 设置定时监督查看。到时间后系统自动截取摄像头画面发送给你，"
                 f"你可以查看{user_name}的状态。例如检查{user_name}是否去运动了、是否关灯睡觉了、"

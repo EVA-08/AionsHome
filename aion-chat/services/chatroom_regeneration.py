@@ -131,33 +131,31 @@ async def edit_resend_message(msg_id: str, body):
 
 
 async def regenerate_message(msg_id: str, body):
-    """重新生成一条 AI 消息：删除该消息及其后的消息，再让同一位 AI 重答。"""
+    """重新生成一条 AI 消息：仅删除该条 AI 消息，保留其后的其他消息，再让同一位 AI 重答。"""
     async with get_db() as db:
         target = await repository.get_message(db, msg_id)
         if not target:
             return {"error": "message not found"}
-        if target["sender"] not in ("aion", "connor"):
+        sender = str(target["sender"] or "").strip().lower()
+        if sender not in ("aion", "connor"):
             return {"error": "only AI messages can be regenerated"}
-        if target["sender"] == "connor" and not _connor_enabled():
+        if sender == "connor" and not _connor_enabled():
             return {"error": "第二 AI 已关闭"}
         room_id = target["room_id"]
-        msg_created_at = target["created_at"]
-        later_ids = await repository.message_ids_after(
-            db, room_id, msg_created_at, inclusive=True
-        )
-        await repository.delete_messages_after(
-            db, room_id, msg_created_at, inclusive=True
-        )
+        await repository.delete_message(db, msg_id)
+        await clear_message_reactions_and_reads(db, "chatroom", [msg_id])
         await repository.touch_room(db, room_id, time.time())
         await db.commit()
 
-    for later_id in later_ids:
-        await broadcast_synced(manager, {"type": "chatroom_msg_deleted", "data": {"id": later_id, "room_id": room_id}})
+    await broadcast_synced(manager, {"type": "chatroom_msg_deleted", "data": {"id": msg_id, "room_id": room_id}})
 
     room, msgs = await _load_room_and_messages(room_id)
     if not room:
         return {"error": "房间不存在"}
 
+    room_type = room["type"]
+    if room_type == "group":
+        cam.reset_patrol_timer()
     context_limit = room.get("context_minutes", 30)
     query_text = msgs[-1]["content"] if msgs else ""
     model_key, aion_from_pool = _resolve_aion_chat_model(body.model, allow_random=True)
@@ -166,7 +164,19 @@ async def regenerate_message(msg_id: str, body):
 
     async def _bg_generate():
         try:
-            if target["sender"] == "aion":
+            if room_type == "connor_1v1":
+                if not _connor_enabled():
+                    return
+                await _generate_connor_reply(
+                    room_id, room, msgs, _q, context_limit,
+                    connor_model_key=connor_model_key,
+                    tts_enabled=body.tts_enabled,
+                    tts_connor_voice=body.tts_connor_voice,
+                    whisper_mode=body.whisper_mode,
+                    random_pool=connor_from_pool,
+                    allow_no_reply_override=False,
+                )
+            elif sender == "aion":
                 await _reply_aion(
                     room_id, msgs, context_limit, query_text, model_key, _q,
                     tts_enabled=body.tts_enabled,

@@ -305,7 +305,12 @@ def test_companion_controller_handles_board_and_doodle_messages_and_callbacks():
     url, payload = posted[-1]
     assert url.endswith("/api/desktop-presence/trigger")
     assert payload["action"] == "board"
-    assert payload["shape"] == "fox"
+    assert payload["subject"] in {
+        "冒热气的小咖啡杯",
+        "戴墨镜的小鬣狗",
+        "趴在键盘上的小猫",
+        "飘着星星的弯月亮",
+    }
     assert "text" in payload and "duo_text" in payload
 
     controller.trigger_test_action("rest_board")
@@ -319,7 +324,7 @@ def test_companion_controller_handles_board_and_doodle_messages_and_callbacks():
     url, payload = posted[-1]
     assert url.endswith("/api/desktop-presence/trigger")
     assert payload["action"] == "doodle"
-    assert payload["shape"] == "heart"
+    assert payload["subject"] == ""
     assert payload["text"]
 
 
@@ -1213,3 +1218,61 @@ def test_desktop_graffiti_has_bubble_helpers_and_no_click_api():
     assert "MOUSEEVENTF_LEFTDOWN" not in source
     assert "MOUSEEVENTF_RIGHTDOWN" not in source
     assert "mouse_event" not in source
+
+def test_normalize_render_strokes_legacy_and_rich():
+    legacy = desktop_companion.normalize_render_strokes(
+        [[[0.1, 0.2], [0.9, 0.8]]],
+        default_color="#4CE09B",
+        default_width=9,
+    )
+    assert len(legacy) == 1
+    assert legacy[0]["color"] == "#4CE09B"
+    assert legacy[0]["width"] == 9
+    assert legacy[0]["smooth"] is True
+
+    rich = desktop_companion.normalize_render_strokes(
+        [
+            {"points": [[0.5, 0.5]], "color": "#010203", "width": 12, "smooth": False},
+            {"points": [[0.2, 0.3], [0.8, 0.3]], "color": "#fd6", "width": 30, "smooth": True},
+            {"points": []},
+        ],
+        default_color="#62B0FF",
+    )
+    assert len(rich) == 2
+    assert len(rich[0]["points"]) == 2
+    assert rich[0]["color"] == "#62B0FF"
+    assert rich[0]["smooth"] is False
+    assert rich[1]["color"] == "#FFDD66"
+    assert rich[1]["width"] == 16
+
+
+def test_graffiti_history_and_merge_preserve_doodle_title(tmp_path):
+    aion_cmd = {
+        "action": "board",
+        "actor": "aion",
+        "actor_name": "Aion",
+        "entries": [{"actor": "aion", "name": "Aion", "text": "喝口水"}],
+        "shape": "热拿铁",
+        "doodle_title": "冒热气的热拿铁",
+        "strokes": [
+            {"points": [[0.2, 0.4], [0.8, 0.4]], "color": "#FFF3D6", "width": 8, "smooth": True},
+        ],
+        "rest_mode": False,
+    }
+    connor_text_only = {
+        "action": "board",
+        "actor": "connor",
+        "actor_name": "Connor",
+        "entries": [{"actor": "connor", "name": "Connor", "text": "我加点奶"}],
+        "shape": "",
+        "strokes": [],
+        "rest_mode": False,
+    }
+    merged = desktop_companion.merge_duo_board_cmd(aion_cmd, connor_text_only)
+    assert merged is not None
+    assert merged["doodle_title"] == "冒热气的热拿铁"
+
+    store = desktop_companion.GraffitiHistoryStore(tmp_path / "h.json")
+    item = store.add("board", merged)
+    assert item["doodle_title"] == "冒热气的热拿铁"
+    assert "冒热气的热拿铁" in item["summary"]

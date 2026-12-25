@@ -244,6 +244,14 @@ class KnownCommandStreamFilter:
         memory_prefix = re.fullmatch(r"[\[［【]\s*([A-Za-z_]*)\s*", candidate)
         if memory_prefix and "MEMORY_SEARCH".startswith(memory_prefix.group(1).upper()):
             return False, True
+        if re.match(r"^[\[［【]\s*[：:]*\s*PAT\s*[：:]", candidate, re.I):
+            self._any_close_bracket = True
+            self._close_token = "]"
+            self._active_limit = SAFE_LIVE_MAX_PENDING_COMMAND_CHARS
+            return True, False
+        pat_prefix = re.fullmatch(r"[\[［【]\s*[：:]*\s*([A-Za-z]*)\s*", candidate)
+        if pat_prefix and "PAT".startswith(pat_prefix.group(1).upper()):
+            return False, True
         upper = candidate.upper()
         prefixes = self._prefixes_for(candidate[0])
         matched_prefix = next((prefix for prefix in prefixes if upper.startswith(prefix)), "")

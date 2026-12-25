@@ -181,6 +181,7 @@ class CoreConfig(_StrictModel):
     home_layout: HomeLayoutConfig = Field(default_factory=HomeLayoutConfig)
     capabilities: dict[str, Any] = Field(default_factory=dict)
     edge_tts_favorites: list[str] = Field(default_factory=list)
+    siliconflow_voice_aliases: dict[str, str] = Field(default_factory=dict)
     toy_profile: str | None = None
     ankni_custom_phases: Any = None
     idle_autonomy: IdleAutonomyConfig = Field(default_factory=IdleAutonomyConfig)
@@ -316,11 +317,17 @@ class DashscopeAsrConfig(_StrictModel):
     enabled: bool = False
 
 
+class MinimaxExtraVoiceConfig(_StrictModel):
+    name: str = ""
+    voice_id: str = ""
+
+
 class MinimaxTtsConfig(_StrictModel):
     enabled: bool = False
     model: str = "speech-2.8-hd"
     aion_voice_id: str = ""
     connor_voice_id: str = ""
+    extra_voices: list[MinimaxExtraVoiceConfig] = Field(default_factory=list)
 
 
 class ElevenLabsConfig(_StrictModel):
@@ -588,6 +595,7 @@ _FLAT_CONFIG_PATHS: dict[str, tuple[str, ...]] = {
     "home_layout": ("core", "home_layout"),
     "ai_prompt_capabilities": ("core", "capabilities"),
     "edge_tts_favorites": ("core", "edge_tts_favorites"),
+    "siliconflow_voice_aliases": ("core", "siliconflow_voice_aliases"),
     "toy_profile": ("core", "toy_profile"),
     "ankni_custom_phases": ("core", "ankni_custom_phases"),
     "idle_autonomy_enabled": ("core", "idle_autonomy", "enabled"),
@@ -619,6 +627,7 @@ _FLAT_CONFIG_PATHS: dict[str, tuple[str, ...]] = {
     "minimax_tts_model": ("integrations", "minimax_tts", "model"),
     "minimax_aion_voice_id": ("integrations", "minimax_tts", "aion_voice_id"),
     "minimax_connor_voice_id": ("integrations", "minimax_tts", "connor_voice_id"),
+    "minimax_extra_voices": ("integrations", "minimax_tts", "extra_voices"),
     "elevenlabs_tts_model": ("integrations", "elevenlabs", "model"),
     "elevenlabs_aion_voice_id": ("integrations", "elevenlabs", "aion_voice_id"),
     "elevenlabs_connor_voice_id": ("integrations", "elevenlabs", "connor_voice_id"),
