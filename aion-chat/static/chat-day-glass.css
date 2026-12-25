@@ -498,3 +498,24 @@ body:not([data-theme="light"]) :is(.modal-overlay, .settings-overlay, .memory-ov
     -webkit-backdrop-filter: none;
   }
 }
+
+
+/* Private chat page keeps the original calm starry/aurora wallpaper. */
+body.private-chat::before {
+  background: url('/public/chat-page-bg-dark.jpg') center/100% 100% no-repeat;
+}
+body.private-chat[data-theme="light"]::before {
+  background: url('/public/chat-page-bg-light.jpg') center/100% 100% no-repeat;
+}
+body.private-chat .chat-area::before {
+  background:
+    linear-gradient(180deg, rgba(4, 7, 25, 0.08), rgba(4, 7, 25, 0.18)),
+    url('/public/chat-page-bg-dark.jpg') center/100% 100% no-repeat;
+  opacity: 0.78;
+}
+body.private-chat[data-theme="light"] .chat-area::before {
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.04), rgba(255, 250, 247, 0.10)),
+    url('/public/chat-page-bg-light.jpg') center/100% 100% no-repeat;
+  opacity: 1;
+}

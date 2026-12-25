@@ -30,7 +30,9 @@
   const RAINBOW_TEXT_INTERVAL = 250;
   const STATE_VERSION = 2;
   const TAU = Math.PI * 2;
-  const BG_URLS = { dark: '/public/chat-bg-dark.jpg', light: '/public/chat-bg-light.jpg' };
+  const BG_URLS = document.body.classList.contains('private-chat')
+    ? { dark: '/public/chat-page-bg-dark.jpg', light: '/public/chat-page-bg-light.jpg' }
+    : { dark: '/public/chat-bg-dark.jpg', light: '/public/chat-bg-light.jpg' };
   const BG_MAX_HEIGHT = { dark: 1280, light: 1120 };
   const IS_LITTLE_ENDIAN = (() => {
     const buf = new ArrayBuffer(4);
