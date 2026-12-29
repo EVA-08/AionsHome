@@ -56,6 +56,8 @@ _LEADING_CLI_ROLE_HEADER_RE = re.compile(
 _STRUCTURED_ATTACHMENT_TYPES = {
     "link_preview",
     "xhs_note_card",
+    "autonomy_activity_card",
+    "taobao_trip",
     "music",
     "luckin_payment",
     "wish_fulfillment",

@@ -16,6 +16,13 @@ from config import default_model_key, SETTINGS, load_worldbook
 from context_builder import fetch_merged_timeline, render_merged_timeline
 from database import get_db
 from active_window_state import last_user_private_conversation
+from autonomy_cards import (
+    build_album_browse_card,
+    build_book_read_card,
+    build_doodle_board_card,
+    build_web_roam_card,
+    deliver_autonomy_card,
+)
 from link_preview import build_link_preview_attachments, strip_urls_for_message
 from lounge_friends import LoungeFriend, redact_visitor_key
 from lounge_visit_reporting import publish_outbound_report
@@ -450,6 +457,17 @@ async def _run_web_journey(actor: str, session_id: str):
         generate_image=make_image,
         actor_name=_actor_label(actor),
         user_name=_actor_label("user"),
+        build_share_attachments=lambda niche_card, trace: (
+            [web_card]
+            if (web_card := build_web_roam_card(
+                actor,
+                _actor_label(actor),
+                session_id=session_id,
+                card=niche_card,
+                trace=trace,
+            ))
+            else []
+        ),
     )
 
 
@@ -659,6 +677,45 @@ async def _run_actor_once(actor: str, *, manual: bool = False, idle_minutes: int
             title = f"{actor_name}邀请{other_name}打台球（对方婉拒了）"
         if result.get("message"):
             detail_parts = [result["message"]]
+    chat_card_msg_id = ""
+    if ok:
+        activity_card_payload = None
+        if action == "web_roam" and card:
+            shared_msg = getattr(result, "message", None)
+            if isinstance(shared_msg, dict) and shared_msg.get("id"):
+                chat_card_msg_id = str(shared_msg["id"])
+            else:
+                activity_card_payload = build_web_roam_card(
+                    actor, actor_name, session_id=session_id, card=card, trace=trace,
+                )
+        elif action == "book_read" and isinstance(result, dict) and result.get("title"):
+            if result.get("shared") and result.get("shared_message_id"):
+                chat_card_msg_id = str(result["shared_message_id"])
+            elif not result.get("shared"):
+                activity_card_payload = result.get("activity_card") or build_book_read_card(
+                    actor, actor_name, session_id=session_id, reading=result,
+                )
+        elif action == "album_browse" and isinstance(result, dict) and album_photos and result.get("reflection"):
+            shared_msg = result.get("message")
+            if isinstance(shared_msg, dict) and shared_msg.get("id"):
+                chat_card_msg_id = str(shared_msg["id"])
+            else:
+                activity_card_payload = result.get("activity_card") or build_album_browse_card(
+                    actor, actor_name, session_id=session_id,
+                    photos=album_photos, reflection=result.get("reflection", ""),
+                )
+        elif action == "doodle_board" and isinstance(result, dict) and result.get("acted"):
+            activity_card_payload = build_doodle_board_card(
+                actor, actor_name, session_id=session_id, result=result,
+            )
+        if activity_card_payload and not chat_card_msg_id:
+            try:
+                delivered = await deliver_autonomy_card(actor, activity_card_payload)
+                if isinstance(delivered, dict) and delivered.get("id"):
+                    chat_card_msg_id = str(delivered["id"])
+            except Exception as exc:
+                print(f"[autonomy_card] deliver failed ({action}): {exc}")
+
     if error:
         detail_parts.append(f"中断原因：{error}")
     event = await reports.append_idle_event(
@@ -677,6 +734,7 @@ async def _run_actor_once(actor: str, *, manual: bool = False, idle_minutes: int
             "outcome": outcome,
             "shared": shared,
             "manual": manual,
+            **({"chat_card_msg_id": chat_card_msg_id} if chat_card_msg_id else {}),
             **({"album_photos": album_photos, "album_reflection": result.get("reflection", "")}
                if action == "album_browse" else {}),
         },

@@ -11,6 +11,7 @@ import aiosqlite
 
 from config import load_worldbook
 from database import get_db, timeline_created_at_sql
+from autonomy_cards import activity_card, render_activity_card_context
 from taobao_context import trip_card, load_trip_products, render_trip_context
 from schedule import get_active_schedules, build_schedule_prompt
 from schedule_timeline import build_routine_prompt
@@ -727,7 +728,7 @@ def _is_model_visible_timeline_message(message: dict) -> bool:
         return False
     if any(isinstance(a, dict) and a.get('type') in ('svakom_command_notice', 'ankni_command_notice') for a in attachments):
         return False
-    if trip_card(attachments) is not None:
+    if trip_card(attachments) is not None or activity_card(attachments) is not None:
         return True
     explicitly_model_visible = any(
         isinstance(attachment, dict)
@@ -1030,7 +1031,7 @@ async def family_dynamics_since(since_ts: float, until_ts: float = None) -> list
     for item in reversed(items[:FAMILY_DYNAMICS_LIMIT]):
         kind = item.get("kind") or ""
         action = item.get("action")
-        if action in _FAMILY_CHAT_ACTIONS:
+        if action in _FAMILY_CHAT_ACTIONS or item.get("has_chat_card"):
             continue
         suffix = _FAMILY_ACTOR_TITLES.get(kind)
         title = f"{item.get('actor') or ''}{suffix}" if suffix else str(item.get("title") or "")
@@ -1203,6 +1204,16 @@ def render_merged_timeline(
             content = render_trip_context(
                 card, msg.get("taobao_products"), {"aion": ai_name, "connor": connor_name},
             )
+
+        acard = activity_card(message_attachments)
+        if acard is not None:
+            rendered_acard = render_activity_card_context(
+                acard, {"aion": ai_name, "connor": connor_name},
+            )
+            if sender == "system":
+                content = rendered_acard
+            elif sender in ("assistant", "aion", "connor"):
+                content = (content + "\n" + rendered_acard).strip()
 
         is_family = source == "family"
 

@@ -4187,6 +4187,7 @@ function msgHTML(m, nextMessage = null) {
         ${crMsgMenuHtml('system', msgId)}
       </div>
       ${window.TaobaoCards ? window.TaobaoCards.render(m.attachments, {returnTo: '/chatroom?room=' + encodeURIComponent(m.room_id || currentRoom?.id || '')}) : ''}
+      ${window.AutonomyCards ? window.AutonomyCards.render(m.attachments, {returnTo: '/chatroom?room=' + encodeURIComponent(m.room_id || currentRoom?.id || '')}) : ''}
     </div>`;
   }
 
@@ -7106,6 +7107,14 @@ function connectWS() {
       }
       if (data.type === 'pong') return;
 
+      if (data.type === 'schedule_alarm' || data.type === 'schedule_alarm_dismissed') {
+        import('/static/home-popups.js?v=20261223-alarm3').then(() => {
+          window.AionHomePopups?.setSocketProvider?.(() => crWs);
+          window.AionHomePopups?.handleEvent(data);
+        });
+        return;
+      }
+
       if (data.type === 'proactive_companionship_changed') {
         crApplyProactiveCompanionshipStatus(data.data);
         return;
@@ -7781,6 +7790,8 @@ function renderAttachments(atts, options = {}) {
       html += crBuildLinkPreviewCard(item);
     } else if (type === 'xhs_note_card') {
       html += window.XhsCards?.render(item) || '';
+    } else if (type === 'autonomy_activity_card') {
+      html += window.AutonomyCards?.render(item) || '';
     } else if (type === 'wish_fulfillment') {
       wishHtml += crBuildWishFulfillmentCard(item);
     } else if (type === 'music') {

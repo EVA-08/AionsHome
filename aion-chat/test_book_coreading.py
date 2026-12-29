@@ -65,11 +65,15 @@ class CoreadingTests(unittest.IsolatedAsyncioTestCase):
              patch.object(autonomy.planner, '_recent_actor_actions', AsyncMock(return_value=[])), \
              patch.object(autonomy, '_ask_actor_json', decision), \
              patch.object(autonomy, '_latest_group_room_id', AsyncMock(return_value='group')), \
-             patch.object(autonomy.actions, '_save_autonomy_chatroom_message', AsyncMock()) as group, \
+             patch.object(autonomy, 'deliver_autonomy_card', AsyncMock()) as deliver_card, \
+             patch.object(autonomy.actions, '_save_autonomy_chatroom_message', AsyncMock(return_value={'id': 'cm_book_1'})) as group, \
              patch('services.chatroom_ai_turns._load_room_and_messages', AsyncMock(return_value=({}, []))), \
              patch('services.chatroom_ai_turns._reply_connor', AsyncMock()) as reply, \
+             patch.object(autonomy.actions, 'append_idle_event', AsyncMock()), \
              patch.object(autonomy.reports, 'append_idle_event', AsyncMock()):
             result = await autonomy._run_actor_once('aion', manual=True)
+            deliver_card.assert_not_awaited()
+            self.assertEqual(group.await_args.kwargs['attachments'][0]['type'], 'autonomy_activity_card')
             self.assertEqual(result['action'], 'book_read')
             self.assertTrue(result['ok'], result)
             self.assertEqual(decision.await_count, 2)
@@ -119,8 +123,10 @@ class CoreadingTests(unittest.IsolatedAsyncioTestCase):
              patch.object(autonomy.planner, '_recent_actor_actions', AsyncMock(return_value=[])), \
              patch.object(autonomy, '_ask_actor_json', decision), \
              patch.object(autonomy, '_latest_group_room_id', AsyncMock(return_value=None)), \
+             patch.object(autonomy, 'deliver_autonomy_card', AsyncMock(return_value={'id': 'autocard_book_2'})) as deliver_card, \
              patch.object(autonomy.reports, 'append_idle_event', AsyncMock()):
             result = await autonomy._run_actor_once('aion', manual=True)
+            deliver_card.assert_awaited_once()
         self.assertTrue(result['ok'])
         self.assertEqual(3, decision.await_count)
         self.assertNotIn('另一本书', decision.await_args_list[0].args[1])

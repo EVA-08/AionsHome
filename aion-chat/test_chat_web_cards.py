@@ -1,3 +1,4 @@
+from datetime import datetime
 import asyncio
 import json
 import tempfile
@@ -314,7 +315,7 @@ class WebCardPromptOrderTests(unittest.IsolatedAsyncioTestCase):
                         item = {
                             'id': 'sched-1',
                             'type': PROACTIVE_TYPE if is_proactive else ('alarm' if method_name == '_fire_alarm' else 'monitor'),
-                            'trigger_at': '2026-11-24 18:00',
+                            'trigger_at': datetime.now().strftime('%Y-%m-%d %H:%M'),
                             'content': '' if is_proactive else '喝水',
                             'origin': origin,
                         }

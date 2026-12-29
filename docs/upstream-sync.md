@@ -2,8 +2,8 @@
 
 - Upstream repository: <https://github.com/death34018-hue/AionsHome>
 - Fork point: `bdbe101325dd159d86d245ff20a4a3305007bdaf` (2026-12-07)
-- Last reviewed upstream `main`: `93edb5cd3fec5b1ca24da923a98e58fc451d319b` (2026-12-14)
-- Reviewed on: 2026-12-17
+- Last reviewed upstream `main`: `53c090292ddd27316c687c52877defddfcc94ac6` (2026-12-26)
+- Reviewed on: 2026-12-29
 - Sync policy: [ADR 0003](adr/0003-upstream-sync-without-merge.md)
 - Tracking issue: #137
 
@@ -49,6 +49,26 @@ Note: `ac1592b` only adds the omitted `desktop_companion.py` file and is folded
 into #148. All 16 upstream feature ports have landed on
 `integration/upstream-sync`; the sync PR to `main` remains pending.
 
+## Batch 2 (reviewed 2026-12-29)
+
+Ported by hand from `7a6db37` / `53c0902`. Only the four features the operator
+asked for were taken.
+
+| Feature | Upstream commit(s) | Status |
+| --- | --- | --- |
+| 闹铃语音、弹出界面与 Android 闹铃浮层 | `7a6db37`, `53c0902` | done |
+| 夜间时段监控提示音静音 | `7a6db37` | done |
+| 自助行动同步卡片到聊天窗口 | `7a6db37` | done |
+| 用户画像过期记录清理 | `7a6db37` | done |
+
+`349a6da` on `main` already ported upstream batch 1 from `0707198` / `062c713`
+(English Corner v2, extra TTS voices, BLE scale, freehand doodles and small
+fixes).
+
+Not ported, by operator decision: AGY handoff and surprise cards, AGY session
+reuse, Codex/AGY prompt-cache changes, phone-ADB Xiaohongshu (`AionPhoneBridge`),
+ambient-listening wake words, settings backup, auto-digest loop rework, MiniMax
+sentinel support and autonomy wake jitter.
 ## Excluded upstream changes
 
 | Change | Reason |
