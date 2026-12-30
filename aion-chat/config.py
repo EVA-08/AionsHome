@@ -37,6 +37,7 @@ _DATA_DIR_NAMES = (
     "EXPRESSIVE_VOICE_DIR",
     "THEATER_TTS_CACHE_DIR",
     "DIARY_TTS_CACHE_DIR",
+    "ALARM_TTS_DIR",
 )
 
 # File-valued paths, relative to the data root.
@@ -84,6 +85,7 @@ def data_paths_for(root: Path) -> dict[str, Path]:
         "EXPRESSIVE_VOICE_DIR": root / "voice_keepsakes",
         "THEATER_TTS_CACHE_DIR": root / "theater_tts_cache",
         "DIARY_TTS_CACHE_DIR": root / "diary_tts_cache",
+        "ALARM_TTS_DIR": root / "alarm_tts",
     }
     paths.update({name: root / relative for name, relative in _DATA_FILE_PATHS.items()})
     return paths
@@ -135,6 +137,7 @@ TTS_CACHE_DIR = _data_paths["TTS_CACHE_DIR"]
 EXPRESSIVE_VOICE_DIR = _data_paths["EXPRESSIVE_VOICE_DIR"]
 THEATER_TTS_CACHE_DIR = _data_paths["THEATER_TTS_CACHE_DIR"]
 DIARY_TTS_CACHE_DIR = _data_paths["DIARY_TTS_CACHE_DIR"]
+ALARM_TTS_DIR = _data_paths["ALARM_TTS_DIR"]
 DB_PATH = _data_paths["DB_PATH"]
 SETTINGS_PATH = _data_paths["SETTINGS_PATH"]
 CONFIG_PATH = _data_paths["CONFIG_PATH"]
@@ -165,6 +168,7 @@ for _path in (
     EXPRESSIVE_VOICE_DIR,
     THEATER_TTS_CACHE_DIR,
     DIARY_TTS_CACHE_DIR,
+    ALARM_TTS_DIR,
 ):
     _path.mkdir(parents=True, exist_ok=True)
 if _OWNS_DATA_DIR:
@@ -173,6 +177,8 @@ if _OWNS_DATA_DIR:
 CODEX_UPLOADS_DIR = BASE_DIR.parent / "Connor-Codex" / "uploads"
 CODEX_UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 TTS_CACHE_MAX_BYTES = 500 * 1024 * 1024
+DEFAULT_ALARM_AUDIO_URL = "/public/alarm_default.mp3"
+DEFAULT_ALARM_VOICE_TEXT = "小鬣狗，闹铃响了，快起来看看，别耽误事儿了。"
 # Directed speech is a keepsake, not an evictable playback cache.
 THEATER_TTS_SEGMENT_DELETE_DELAY_SECONDS = 2 * 60 * 60
 
@@ -1044,10 +1050,26 @@ DEFAULT_CAM_CFG = {
     "quiet_hours_enabled": False,
     "quiet_hours_start": "00:00",
     "quiet_hours_end": "09:00",
+    "alert_sound_quiet_enabled": False,
+    "alert_sound_quiet_start": "23:00",
+    "alert_sound_quiet_end": "08:00",
     "wake_mode": "aion",
 }
 
 CAM_WAKE_MODES = {"aion", "connor", "smart"}
+
+
+def normalize_hhmm(value: object, default: str) -> str:
+    parts = str(value or "").strip().split(":")
+    if len(parts) != 2:
+        return default
+    try:
+        hour, minute = int(parts[0]), int(parts[1])
+    except ValueError:
+        return default
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        return default
+    return f"{hour:02d}:{minute:02d}"
 
 
 def normalize_camera_wake_mode(value: object) -> str:
@@ -1068,6 +1090,9 @@ def load_cam_config() -> dict:
         for k, v in DEFAULT_CAM_CFG.items():
             cfg.setdefault(k, v)
         cfg["wake_mode"] = normalize_camera_wake_mode(cfg.get("wake_mode"))
+        cfg["alert_sound_quiet_enabled"] = bool(cfg.get("alert_sound_quiet_enabled", False))
+        for key in ("alert_sound_quiet_start", "alert_sound_quiet_end"):
+            cfg[key] = normalize_hhmm(cfg.get(key), DEFAULT_CAM_CFG[key])
         return cfg
     return dict(DEFAULT_CAM_CFG)
 

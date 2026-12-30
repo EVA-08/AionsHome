@@ -294,6 +294,7 @@ async def acquire_monitor_image(
                 manager.send_to_client,
                 timeout_seconds=timeout_seconds,
                 retry_after_seconds=retry_after_seconds,
+                mute_alert_sound=_monitor_cam().is_alert_sound_muted(),
             )
         except RuntimeError as error:
             return MonitorImageResult(
@@ -421,6 +422,7 @@ def acquire_monitor_image_sync(
                 timeout_seconds=timeout_seconds,
                 retry_after_seconds=retry_after_seconds,
                 should_continue=should_continue,
+                mute_alert_sound=_monitor_cam().is_alert_sound_muted(),
             )
         except RuntimeError as error:
             return MonitorImageResult(

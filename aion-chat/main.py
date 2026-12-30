@@ -35,7 +35,7 @@ logging.getLogger("uvicorn.access").addFilter(_QuietCamFilter())
 logging.getLogger("asyncio").setLevel(logging.CRITICAL)
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 
-from config import BASE_DIR, DATA_DIR, PUBLIC_DIR, UPLOADS_DIR, ALBUM_IMAGES_DIR, IMAGE_ANCHORS_DIR, SONGS_DIR, CODEX_UPLOADS_DIR, SCREENSHOTS_DIR, get_integration
+from config import BASE_DIR, DATA_DIR, PUBLIC_DIR, UPLOADS_DIR, ALBUM_IMAGES_DIR, IMAGE_ANCHORS_DIR, SONGS_DIR, CODEX_UPLOADS_DIR, SCREENSHOTS_DIR, ALARM_TTS_DIR, get_integration
 from database import init_db, get_db
 from active_window_state import restore_active_windows
 from agy_usage import UsageMonitor, monitor as agy_usage_monitor
@@ -346,6 +346,7 @@ app.mount("/uploads", StaticFiles(directory=str(UPLOADS_DIR)), name="uploads")
 app.mount("/songs", StaticFiles(directory=str(SONGS_DIR)), name="songs")
 app.mount("/cr-uploads", StaticFiles(directory=str(CODEX_UPLOADS_DIR)), name="cr-uploads")
 app.mount("/public", StaticFiles(directory=str(PUBLIC_DIR)), name="public")
+app.mount("/alarm-tts", StaticFiles(directory=str(ALARM_TTS_DIR)), name="alarm-tts")
 app.mount("/screenshots", StaticFiles(directory=str(SCREENSHOTS_DIR)), name="screenshots")
 app.mount("/aion-pet", StaticFiles(directory=str(BASE_DIR.parent / "AionPet")), name="aion-pet")
 
@@ -741,6 +742,11 @@ async def websocket_endpoint(ws: WebSocket):
                 elif msg.get("type") == "step_diag":
                     # 手机回传的步数传感器诊断 → 转发给所有浏览器客户端
                     await manager.broadcast(msg, exclude=ws)
+                elif msg.get("type") == "alarm_dismissed":
+                    await manager.broadcast(
+                        {"type": "schedule_alarm_dismissed", "data": {"id": str(msg.get("id") or "")}},
+                        exclude=ws,
+                    )
             except (json.JSONDecodeError, Exception):
                 pass
     except WebSocketDisconnect:

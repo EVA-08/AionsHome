@@ -302,4 +302,6 @@ def build_monitor_alert_data(content: str, **extra) -> dict:
     data = {"content": content, **extra}
     if _monitor_cam().cfg.get("active_source", "local") == "phone":
         data["phone_camera_native_capture"] = True
+    if _monitor_cam().is_alert_sound_muted():
+        data["mute_alert_sound"] = True
     return data
