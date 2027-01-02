@@ -67,7 +67,10 @@ async def list_conversations():
 
 
 @router.post("/api/conversations")
-async def create_conversation(body: ConvCreate):
+async def create_conversation(body: Optional[ConvCreate] = None):
+    # Callers such as the voice/video call overlays POST without a body to
+    # create a default conversation; treat that the same as an empty object.
+    body = body or ConvCreate()
     conv = await chat_history.create_conversation(body.title, body.model)
     await export_conversation(conv["id"])
     return conv

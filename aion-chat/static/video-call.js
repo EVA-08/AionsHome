@@ -954,7 +954,7 @@ const videoCall = (() => {
     if (_convId) return _convId;
     if (typeof currentConvId !== 'undefined' && currentConvId) return currentConvId;
     if (typeof api !== 'function' || typeof conversations === 'undefined' || typeof selectConv !== 'function') return null;
-    const conv = await api("POST", "/api/conversations");
+    const conv = await api("POST", "/api/conversations", {});
     if (conv?.id) {
       if (!conversations.some(c => c.id === conv.id)) conversations.unshift(conv);
       await selectConv(conv.id);
@@ -1150,7 +1150,7 @@ const videoCall = (() => {
     try {
       if (!(typeof currentConvId !== 'undefined' && currentConvId)
           && typeof api === 'function' && typeof selectConv === 'function' && typeof conversations !== 'undefined') {
-        const conv = await api("POST", "/api/conversations");
+        const conv = await api("POST", "/api/conversations", {});
         if (conv?.id) {
           if (!conversations.some(c => c.id === conv.id)) conversations.unshift(conv);
           await selectConv(conv.id);
