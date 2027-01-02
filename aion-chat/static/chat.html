@@ -414,20 +414,32 @@ function syncSubPageLayout(overlay, path) {
   let startupPage = '/';
   try {
     const target = new URL(launchParams.get('page') || '/', location.origin);
-    if (target.origin === location.origin && !/^\/chat\/?$/.test(target.pathname)) {
-      startupPage = target.pathname + target.search + target.hash;
+    if (target.origin === location.origin) {
+      if (!/^\/chat\/?$/.test(target.pathname)) {
+        startupPage = target.pathname + target.search + target.hash;
+      } else if (!target.search && !target.hash) {
+        // An explicit bare /chat entry comes from the standalone desktop's
+        // Chat icon; keep the chat visible instead of reopening Home on top.
+        startupPage = '/chat';
+      }
     }
   } catch (_) {}
   const overlay = document.getElementById('subPageOverlay');
   const sandbox = 'allow-same-origin allow-scripts allow-forms allow-popups allow-modals';
-  let frame = document.createElement('iframe');
-  frame.className = 'sub-page-frame';
-  frame.dataset.startupFrame = '1';
-  frame.setAttribute('sandbox', sandbox);
-  frame.setAttribute('allow', 'autoplay');
-  frame.style.display = 'block';
-  document.getElementById('subPageFrames').appendChild(frame);
+  let frame = null;
+  function ensureFrame() {
+    if (frame) return frame;
+    frame = document.createElement('iframe');
+    frame.className = 'sub-page-frame';
+    frame.dataset.startupFrame = '1';
+    frame.setAttribute('sandbox', sandbox);
+    frame.setAttribute('allow', 'autoplay');
+    frame.style.display = 'block';
+    document.getElementById('subPageFrames').appendChild(frame);
+    return frame;
+  }
   window.openSubPage = url => {
+    ensureFrame();
     const target = new URL(url, location.origin);
     try { window.AionFloatingChat?.setVisiblePage?.(target.pathname); } catch(e) {}
     window.__aionStartupPage = url;
@@ -458,12 +470,16 @@ function syncSubPageLayout(overlay, path) {
   window.handleNativeBack = () => {
     if (window.__aionStartupPage === '/') return 'dialog';
     if (new URL(window.__aionStartupPage, location.origin).pathname === '/lounge-board') {
-      try { if (frame.contentWindow?.handleLoungeBoardBack?.()) return 'handled'; } catch(e) {}
+      try { if (frame?.contentWindow?.handleLoungeBoardBack?.()) return 'handled'; } catch(e) {}
     }
     window.openSubPage('/');
     return 'handled';
   };
-  window.openSubPage(startupPage);
+  if (startupPage === '/chat') {
+    window.__aionStartupPage = '/chat';
+  } else {
+    window.openSubPage(startupPage);
+  }
 })();
 </script>
 <script src="/static/hug_pillow_ai.js?v=hug-pillow-ai-20260726"></script>
