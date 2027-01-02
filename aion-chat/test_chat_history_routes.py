@@ -106,6 +106,18 @@ def test_conversation_crud_round_trip(app_client):
     assert conv["id"] not in remaining
 
 
+def test_conversation_create_accepts_empty_body(app_client):
+    # Voice/video call auto-create posts with no body (api("POST", "/api/conversations")).
+    created = app_client.post(
+        "/api/conversations", headers={"Content-Type": "application/json"}
+    )
+    assert created.status_code == 200
+    conv = created.json()
+    assert conv["id"].startswith("conv_")
+    assert conv["title"] == "新对话"
+    assert conv["model"]
+
+
 def test_message_listing_pagination_and_window(app_client):
     seed_conversation()
     for index, timestamp in enumerate((100.0, 200.0, 300.0, 400.0, 500.0), start=1):

@@ -916,7 +916,7 @@ const remoteVoice = {
     // 没有当前对话时自动创建一个
     if (!currentConvId) {
       try {
-        const conv = await api("POST", "/api/conversations");
+        const conv = await api("POST", "/api/conversations", {});
         conversations.unshift(conv);
         await selectConv(conv.id);
         console.log(`[RemoteVoice] Auto-created conversation: ${conv.id}`);
@@ -1171,7 +1171,7 @@ window.PrivateVoiceCallAdapter = {
     const content = String(text || "").trim();
     if (!content) return;
     if (!currentConvId) {
-      const conv = await api("POST", "/api/conversations");
+      const conv = await api("POST", "/api/conversations", {});
       conversations.unshift(conv);
       await selectConv(conv.id);
     }
