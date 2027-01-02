@@ -277,6 +277,16 @@ test('shell entry rejects external pages and recursive chat frames', () => {
   }
 });
 
+test('explicit bare chat entry skips the desktop overlay', () => {
+  const { context, frames, classes } = loadDesktopShell('?page=%2Fchat');
+  assert.equal(frames.length, 0);
+  assert.equal(classes.has('show'), false);
+  assert.equal(context.window.__aionStartupPage, '/chat');
+  assert.equal(context.window.handleNativeBack(), 'handled');
+  assert.equal(frames.length, 1);
+  assert.equal(frames[0].src, 'https://test.invalid/');
+});
+
 test('chat startup preserves a destination already chosen on the early desktop', async () => {
   for (const target of ['/settings', '/chat']) {
     const opened = [];

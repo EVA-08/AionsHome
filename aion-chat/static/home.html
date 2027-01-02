@@ -678,7 +678,10 @@ function openApp(url) {
   }
   const screen = document.getElementById('screen');
   screen.classList.add('navigating');
-  setTimeout(() => { window.location.href = url; }, 200);
+  // The shell opens Home in an overlay by default; ask it to start on Chat
+  // directly so the first click on the dock does not land back on Home.
+  const targetUrl = url === '/chat' ? '/chat?page=%2Fchat' : url;
+  setTimeout(() => { window.location.href = targetUrl; }, 200);
 }
 
 /* ── Toast ── */
